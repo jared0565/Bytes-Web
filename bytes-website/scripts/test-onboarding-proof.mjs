@@ -51,6 +51,13 @@ test('the details form stays hidden until a sign-in comes back', () => {
   assert.match(js, /getElementById\('signed-in-details'\)\.hidden = false/);
 });
 
+// The live site runs scripts late (Cloudflare's Rocket Loader), after the page-loaded event has
+// gone by. A script that waits for that event never picks up the sign-in, and the page looks dead.
+test('the sign-in is picked up without waiting for a page-loaded event', () => {
+  assert.doesNotMatch(js, /addEventListener\(\s*['"](DOMContentLoaded|load)['"]/);
+  assert.match(js, /\nhandleSignInReturn\(\);\s*$/);
+});
+
 test('the page no longer offers to use a typed email', () => {
   assert.doesNotMatch(html, /or use your email/i);
   assert.doesNotMatch(js, /use your email below/i);
