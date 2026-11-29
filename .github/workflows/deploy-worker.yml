@@ -4,14 +4,52 @@ on:
   push:
     branches:
       - main
+  pull_request:
 
 jobs:
-  deploy:
+  # Runs on every pull request and before every deploy. Nothing below is deployed unless all of it passes.
+  test:
     # Pinned: ubuntu-latest moves to Ubuntu 26 from 19 Oct 2026; deploys were last proven on 24.04
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      
+
+      # crm-api's tests use node:sqlite (Node 22.5 or later); 24 is the version they are run on locally
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Test Worker (API)
+        working-directory: 'chatbot-api'
+        run: |
+          npm ci
+          node test/run.mjs
+          npx tsc --noEmit -p .
+
+      - name: Test CRM API Worker
+        working-directory: 'bytes-website/crm-api-worker'
+        run: |
+          npm ci
+          node test/run.mjs
+
+      # The website's tests run inside its build
+      - name: Test and Build Website
+        working-directory: 'bytes-website'
+        run: |
+          npm ci
+          npm run build
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
       # chatbot-api first: crm-api binds to its LlmService entrypoint
       - name: Deploy Worker (API)
         uses: cloudflare/wrangler-action@v4
@@ -33,9 +71,9 @@ jobs:
       - name: Build Website
         working-directory: 'bytes-website'
         run: |
-          npm install
+          npm ci
           npm run build
-          
+
       - name: Deploy Website (Dashboard & Widget)
         uses: cloudflare/wrangler-action@v4
         with:
