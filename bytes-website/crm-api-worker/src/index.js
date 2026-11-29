@@ -246,8 +246,9 @@ async function changedBy(c) {
     }
     return { actor: user.role === 'client' ? 'owner' : String(user.role || 'unknown'), email, source };
 }
-// During sign-up nobody is signed in yet: the email is the one typed on the form, not yet confirmed
-const signUpBy = (c, email) => ({ actor: 'sign-up (unconfirmed email)', email: String(email || '').slice(0, 200), source: `${c.req.method} ${routePath(c)}` });
+// During sign-up nobody is signed in yet: the email is the one a Google, Facebook or LinkedIn sign-in
+// proved a moment before (rows written before that was required say "sign-up (unconfirmed email)")
+const signUpBy = (c, email) => ({ actor: 'sign-up', email: String(email || '').slice(0, 200), source: `${c.req.method} ${routePath(c)}` });
 
 let historyReady = false;
 async function ensureHistory(env) {
@@ -599,7 +600,7 @@ const BADGE_URL = 'https://web.bytesfx.com/ai-chatbot/?upgrade=free#pricing';
 app.post('/api/register', async (c) => {
     let body;
     try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
-    const { clientId, settings, ownerEmail } = body;
+    const { clientId, settings, signupProof } = body;
     if (!clientId || typeof clientId !== 'string') return c.json({ error: 'clientId is required' }, 400);
     if (!settings || typeof settings !== 'object') return c.json({ error: 'settings is required' }, 400);
     if (!/^[a-z0-9][a-z0-9\-]{2,60}$/.test(clientId)) return c.json({ error: 'Invalid clientId format' }, 400);
@@ -609,8 +610,16 @@ app.post('/api/register', async (c) => {
         return c.json({ error: 'Client already registered' }, 409);
     }
 
+    // The owner's email comes from the proof a Google, Facebook or LinkedIn sign-in left on the server
+    // (see /api/auth/exchange), never from the request: the email is linked to this client below, and
+    // that link is what a dashboard sign-in trusts. A typed email could be anyone's.
+    const proofKey = typeof signupProof === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(signupProof) ? `signup_proof:${signupProof}` : '';
+    let proof = null;
+    try { proof = proofKey ? JSON.parse(await c.env.OAUTH_TOKENS.get(proofKey) || 'null') : null; } catch (_) { proof = null; }
+    if (!proof) return c.json({ error: 'Sign in with Google, Facebook or LinkedIn to create your chatbot.', needsSignIn: true }, 401);
+
     // One account per email — an existing owner signs in instead (and their login can't be re-pointed)
-    const safeEmail = typeof ownerEmail === 'string' ? ownerEmail.toLowerCase().trim() : '';
+    const safeEmail = typeof proof.email === 'string' ? proof.email.toLowerCase().trim() : '';
     if (safeEmail && await c.env.OAUTH_TOKENS.get(`email_client:${safeEmail}`)) {
         return c.json({ error: 'This email already has a chatbot. Sign in to your dashboard instead.', hasSetup: true }, 409);
     }
@@ -649,15 +658,17 @@ app.post('/api/register', async (c) => {
     // Issue a short-lived setup token for post-onboarding settings (no auth required)
     const setupToken = crypto.randomUUID();
     // The email rides along so the settings history can say whose sign-up the follow-up save was
-    await c.env.OAUTH_TOKENS.put(`setup:${setupToken}`, JSON.stringify({ clientId, email: safeEmail }), { expirationTtl: 86400 }); // 24h
+    await c.env.OAUTH_TOKENS.put(`setup:${setupToken}`, JSON.stringify({ clientId, email: safeEmail }), { expirationTtl: 3600 }); // 1 hour, and one use
 
-    // Store email→clientId mapping for returning-user detection
     // Store email→clientId mapping: returning-user detection and client dashboard login
     if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
         await c.env.OAUTH_TOKENS.put(`email_client:${safeEmail}`, clientId);
     }
+    // The proof has done its job. It is kept until here so a sign-up refused above (a missing
+    // website, a taken ID) can be corrected and sent again without signing in a second time.
+    await c.env.OAUTH_TOKENS.delete(proofKey);
 
-    return c.json({ success: true, clientId, setupToken, trialEndsAt, trialDaysLeft: 7 });
+    return c.json({ success: true, clientId, setupToken, trialEndsAt, trialDaysLeft: PLAN_DATA.trial.days });
 });
 
 // Post-onboarding settings update — uses one-time setupToken, no session required
@@ -682,6 +693,8 @@ app.post('/api/register-settings', async (c) => {
     if (typeof settings.autoApproveCampaigns === 'boolean') {
         await savePlanRow(c.env, clientId, { auto_approve_campaigns: settings.autoApproveCampaigns ? 1 : 0 }, by, 'update');
     }
+    // One use: after the save, the token can no longer change this client's settings
+    await c.env.OAUTH_TOKENS.delete(`setup:${setupToken}`);
 
     return c.json({ success: true });
 });
@@ -1176,8 +1189,16 @@ app.get('/api/auth/exchange', async (c) => {
     let data;
     try { data = JSON.parse(raw); } catch { return c.json({ error: 'Token not found or already used' }, 404); }
     if (data.nonce && !(await safeEqual(cleanNonce(c.req.query('nonce')), data.nonce))) return c.json({ error: 'This sign-in link was started in another browser. Please sign in again.' }, 401);
+    // Proof that this sign-in owns the email. /api/register links a new client to the email in a
+    // proof and to no other, so nobody can sign up under an address that is not theirs. It is kept
+    // here, never sent as data the page could alter, works once, and lasts 30 minutes.
+    let signupProof = '';
+    if (data.email && data.verified === true) {
+        signupProof = crypto.randomUUID();
+        await c.env.OAUTH_TOKENS.put(`signup_proof:${signupProof}`, JSON.stringify({ email: String(data.email).toLowerCase().trim(), provider: data.provider }), { expirationTtl: 1800 });
+    }
     // With the ad tag the visitor arrived with, when the server kept one through the sign-in
-    return c.json({ name: data.name, email: data.email, provider: data.provider,
+    return c.json({ name: data.name, email: data.email, provider: data.provider, ...(signupProof && { signupProof }),
         ...(data.source && { source: data.source }), ...(data.campaign && { campaign: data.campaign }) });
 });
 
@@ -1359,6 +1380,9 @@ app.get('/api/auth/:provider/callback', async (c) => {
         await c.env.OAUTH_TOKENS.put(`exchange:${exchangeToken}`, JSON.stringify({
             name: userData.name || '',
             email: userData.email || '',
+            // Whether this sign-in may sign up under that email: the same rule a dashboard sign-in
+            // uses to find a client by email (an address the provider says is unconfirmed is refused)
+            verified: !!userData.email && userData.emailVerified !== false,
             provider,
             nonce,
             ...(await takeSigninTag(c, nonce))

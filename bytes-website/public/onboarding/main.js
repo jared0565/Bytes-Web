@@ -84,6 +84,9 @@ function starterPrompt(company, tone) {
 
 let currentStep = 1;
 let setupToken = '';
+// What a Google, Facebook or LinkedIn sign-in leaves with this page: the server's proof that the
+// email is the visitor's own. A sign-up is refused without it, so an email cannot be typed.
+let signupProof = '';
 let registrationData = {
     clientId: '',
     name: '',
@@ -145,8 +148,17 @@ window.addEventListener('DOMContentLoaded', async () => {
                 } catch { /* proceed with onboarding if check fails */ }
             }
 
+            // No proof means the provider did not confirm the account's email
+            if (!userData.signupProof || !email) {
+                showError('err-1', 'We could not confirm the email on that account. Sign in with a different Google, Facebook or LinkedIn account.');
+                window.history.replaceState({}, '', window.location.pathname);
+                return;
+            }
+            signupProof = userData.signupProof;
+            document.getElementById('signed-in-details').hidden = false;
+
             if (name) inputName.value = name;
-            if (email) inputEmail.value = email;
+            inputEmail.value = email;
 
             // Visual feedback — safe DOM construction to avoid XSS
             const formTitle = document.querySelector('#step-1 h1');
@@ -163,14 +175,14 @@ window.addEventListener('DOMContentLoaded', async () => {
                 setTimeout(() => { next1.click(); }, 1000);
             }
         } catch {
-            showError('err-1', 'Social sign-in failed. Please try again, or use your email below.');
+            showError('err-1', 'The sign-in did not finish. Please try again.');
         }
 
         // Remove token from URL so it can't be reused via browser history
         window.history.replaceState({}, '', window.location.pathname);
 
     } else if (params.get('social_error')) {
-        showError('err-1', 'Social sign-in was cancelled or failed. Please try again, or use your email below.');
+        showError('err-1', 'The sign-in was cancelled or did not finish. Please try again.');
         window.history.replaceState({}, '', window.location.pathname);
     }
 });
@@ -222,23 +234,10 @@ function goToStep(step) {
 
 // Step 1 -> 2
 next1.addEventListener('click', () => {
+    // The email is the signed-in account's own (the field is read-only); nothing is typed
+    if (!signupProof || !inputEmail.value.trim()) return showError('err-1', 'Sign in with Google, Facebook or LinkedIn to start.');
     if (!inputName.value.trim()) return showError('err-1', 'Please enter your name.', inputName);
-    if (!inputEmail.value.trim()) return showError('err-1', 'Please enter your email.', inputEmail);
-
-    // Strict Email Format Validation
-    const emailRegex = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
-    if (!emailRegex.test(inputEmail.value.trim())) {
-        return showError('err-1', 'Please enter a valid email address (e.g. name@company.com).', inputEmail);
-    }
     showError('err-1', '');
-
-    /* 
-     * TODO (Verification Placeholder): 
-     * Before proceeding to Step 2, we will eventually trigger an OTP (One Time Password) 
-     * flow here via API (e.g., POST /api/verify-email). 
-     * If unverified, show a modal to enter the 6-digit code sent to `inputEmail.value`.
-     * proceedToStep2() will only be called upon successful OTP validation.
-     */
 
     registrationData.name = inputName.value.trim();
     registrationData.email = inputEmail.value.trim().toLowerCase();
@@ -285,7 +284,7 @@ next2.addEventListener('click', async () => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 clientId: registrationData.clientId,
-                ownerEmail: registrationData.email,
+                signupProof,
                 settings: {
                     companyName: registrationData.company,
                     systemPrompt: prompt,
@@ -297,6 +296,16 @@ next2.addEventListener('click', async () => {
 
         if (!res.ok) {
             const err = await res.json().catch(() => ({}));
+            // The proof lasts 30 minutes: past that, the visitor signs in again and nothing is lost but the wait
+            if (err.needsSignIn) {
+                signupProof = '';
+                document.getElementById('signed-in-details').hidden = true;
+                next2.textContent = 'Create my chatbot';
+                next2.disabled = false;
+                goToStep(1);
+                showError('err-1', 'Your sign-in has expired. Sign in again to create your chatbot.');
+                return;
+            }
             if (err.hasSetup) {
                 next2.textContent = 'Create my chatbot';
                 next2.disabled = false;
