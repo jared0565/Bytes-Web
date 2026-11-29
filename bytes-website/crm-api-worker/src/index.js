@@ -3068,9 +3068,34 @@ function verificationEmail(env, name, token, reminder) {
 const textToHtml = (text) => emailShell(escapeHtml(text || '').replace(/\n/g, '<br>'));
 
 // Sends approved campaign emails that are due (moved here from chatbot-api, which has no mail settings)
+// A campaign email whose send fails is tried again after 15 minutes, 1 hour, 4 hours and 18 hours.
+// The fifth failure is the last: the email is marked 'failed' and left alone. Before this a failed
+// email kept its send time, so it was tried every minute without end, and since the job takes the
+// 50 oldest emails, 50 stuck ones kept every other client's emails from going out.
+const DRIP_MAX_TRIES = 5;
+const DRIP_RETRY_MS = [15 * 60e3, 3600e3, 4 * 3600e3, 18 * 3600e3];
+let dripReady = false;
+// The tries are counted in a column added here, the way ensureSales adds its own. If the database
+// refuses, sending still works; a failed email is then retried every minute as before.
+async function ensureDripColumns(env) {
+    if (dripReady) return;
+    try { await env.DB.prepare('ALTER TABLE email_sequences ADD COLUMN attempts INTEGER DEFAULT 0').run(); dripReady = true; }
+    catch (e) { if (/duplicate column/i.test(String(e?.message || e))) dripReady = true; }
+}
+async function dripFailed(env, seqId, error) {
+    console.warn(`[Mail] Sequence ${seqId} not sent: ${error}`);
+    const now = Date.now();
+    await env.DB.prepare(`UPDATE email_sequences SET
+            status = CASE WHEN COALESCE(attempts, 0) + 1 >= ? THEN 'failed' ELSE status END,
+            scheduled_for = CASE COALESCE(attempts, 0) WHEN 0 THEN ? WHEN 1 THEN ? WHEN 2 THEN ? ELSE ? END,
+            attempts = COALESCE(attempts, 0) + 1
+         WHERE id = ?`).bind(DRIP_MAX_TRIES, ...DRIP_RETRY_MS.map(ms => now + ms), seqId).run();
+}
+
 async function handleDripCron(env) {
     try {
         await ensureSales(env);
+        await ensureDripColumns(env);
         const { results } = await env.DB.prepare(
             `SELECT s.id AS seq_id, s.subject AS seq_subject, s.body AS seq_body, l.* FROM email_sequences s JOIN leads l ON l.id = s.lead_id
              WHERE s.status = 'approved' AND s.scheduled_for <= ? ORDER BY s.scheduled_for LIMIT 50`
@@ -3082,11 +3107,16 @@ async function handleDripCron(env) {
                 await env.DB.prepare("UPDATE email_sequences SET status = 'cancelled' WHERE id = ?").bind(row.seq_id).run();
                 continue;
             }
-            // Sent inside the lead's email thread, so replies come back to the same conversation
-            const lead = { ...row, id: row.id };
-            const result = await sendThreadEmail(env, lead, { kind: 'followup', body: row.seq_body || '' });
-            if (result.ok) await env.DB.prepare("UPDATE email_sequences SET status = 'sent' WHERE id = ?").bind(row.seq_id).run();
-            else console.warn(`[Mail] Sequence ${row.seq_id} not sent: ${result.error}`);
+            // One email that cannot be sent, or that throws, must not stop the rest of this run
+            try {
+                // Sent inside the lead's email thread, so replies come back to the same conversation
+                const lead = { ...row, id: row.id };
+                const result = await sendThreadEmail(env, lead, { kind: 'followup', body: row.seq_body || '' });
+                if (result.ok) await env.DB.prepare("UPDATE email_sequences SET status = 'sent' WHERE id = ?").bind(row.seq_id).run();
+                else await dripFailed(env, row.seq_id, result.error);
+            } catch (err) {
+                await dripFailed(env, row.seq_id, err?.message || err).catch(e => console.error(`[Mail] Sequence ${row.seq_id}:`, e));
+            }
         }
     } catch (err) {
         console.error('[Cron] Drip send error:', err);
