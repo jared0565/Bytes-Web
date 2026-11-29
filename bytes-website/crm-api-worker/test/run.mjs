@@ -21,6 +21,12 @@ writeFileSync(idx, readFileSync(idx, 'utf8').replace("from '../../public/plans.j
     // that only exists in a later commit and report a FAIL rather than crash the module
     + `\nexport const __internals = { ${['enforcePlanLimits', 'settingsDiff', 'handleVerificationCron', 'handleDripCron'].map(n => `${n}: typeof ${n} !== "undefined" ? ${n} : null`).join(', ')} };\n`);
 writeFileSync(join(build, 'package.json'), '{"type":"module"}');
+// No suite reaches the real network. A suite that needs an outside service plays it by setting
+// its own globalThis.fetch; one that does not gets this, which fails every request the way an
+// unreachable service would. Without it, the worker's website lookup asked a real DNS service
+// about the suites' made-up domains.
+const noNetwork = join(build, 'no-network.mjs');
+writeFileSync(noNetwork, "globalThis.fetch = async (u) => { throw new Error('no network in tests: ' + String(u).slice(0, 80)); };\n");
 
 const all = readdirSync(here).filter(f => f.endsWith('.mjs') && f !== 'run.mjs').map(f => f.slice(0, -4));
 const want = process.argv.slice(2).length ? process.argv.slice(2) : all;
@@ -28,7 +34,7 @@ let failed = 0;
 for (const name of want) {
     cpSync(join(here, `${name}.mjs`), join(build, `${name}.mjs`));
     let out = '', crashed = false;
-    try { out = execFileSync(process.execPath, [join(build, `${name}.mjs`)], { cwd: build, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+    try { out = execFileSync(process.execPath, ['--import', pathToFileURL(noNetwork).href, join(build, `${name}.mjs`)], { cwd: build, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { out = (e.stdout || '') + (e.stderr || ''); crashed = true; }
     const pass = (out.match(/^PASS/gm) || []).length, fail = (out.match(/^FAIL/gm) || []).length;
     // A suite that exits with an error, or runs no checks at all, did not pass, even with no FAIL line.
