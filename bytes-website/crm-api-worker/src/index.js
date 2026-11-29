@@ -4,6 +4,8 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { routePath } from 'hono/route';
 import { AuthProvider } from './auth.js';
 import PostalMime from 'postal-mime';
+// The public list of shared endings ("co.uk", "github.io"), for the website-rule check
+import { getPublicSuffix } from 'tldts';
 // The one list of plans (prices, limits, features), shared with the website and dashboard
 import PLAN_DATA from '../../public/plans.json';
 // Proof and offers settings, and the framework copy built from them
@@ -729,14 +731,8 @@ app.post('/api/installations', requireAuth, async (c) => {
     const { allowedDomains } = body;
     if (!Array.isArray(allowedDomains)) return c.json({ error: 'allowedDomains must be an array' }, 400);
 
-    // Basic domain / subdomain format validation (allows wildcard subdomains like *.example.com)
-    const domainRe = /^(\*\.)?[a-zA-Z0-9][a-zA-Z0-9\-\.]{0,252}[a-zA-Z0-9]$/;
-    const clean = allowedDomains
-        .filter(d => typeof d === 'string' && domainRe.test(d.trim()))
-        .map(d => d.trim().toLowerCase())
-        // "*.com" would let the chatbot run on every .com site: a wildcard needs a real domain after it
-        .filter(d => !d.startsWith('*.') || d.slice(2).includes('.'))
-        .slice(0, 50); // hard cap to prevent abuse
+    // Format check, wildcard check and the hard cap of 50: see cleanDomainList
+    const clean = cleanDomainList(allowedDomains);
 
     const ps = await getPlanStatus(c.env, clientId);
     const limits = installLimits(ps);
@@ -812,15 +808,22 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
         // Plan and campaign settings, chatbot config and email sender, with their change history
         // (one row is kept: deleted, when, by which admin)
         counts.crm_settings = await deleteClientSettings(c.env, clientId, await changedBy(c));
-        // KV: owner sign-in links that point to this client
-        let owners = 0, cursor;
+        // KV: owner sign-in links that point to this client, and the session of each of those owners.
+        // Without the second, an owner who is signed in could go on saving settings for a client
+        // that no longer exists (requireAuth refuses a token whose session is gone).
+        let owners = 0, sessions = 0, cursor;
         do {
             const page = await c.env.OAUTH_TOKENS.list({ prefix: 'email_client:', cursor, limit: 1000 });
-            for (const k of page.keys) if (await c.env.OAUTH_TOKENS.get(k.name) === clientId) { await c.env.OAUTH_TOKENS.delete(k.name); owners++; }
+            for (const k of page.keys) {
+                if (await c.env.OAUTH_TOKENS.get(k.name) !== clientId) continue;
+                await c.env.OAUTH_TOKENS.delete(k.name); owners++;
+                const owner = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(k.name.slice('email_client:'.length)).first().catch(() => null);
+                if (owner && await c.env.OAUTH_TOKENS.get(`active_session:${owner.id}`)) { await c.env.OAUTH_TOKENS.delete(`active_session:${owner.id}`); sessions++; }
+            }
             cursor = page.list_complete ? null : page.cursor;
         } while (cursor);
-        console.log(`[Admin] Deleted client ${clientId}`, counts, { owners });
-        return c.json({ success: true, deleted: { ...counts, ownerLogins: owners } });
+        console.log(`[Admin] Deleted client ${clientId}`, counts, { owners, sessions });
+        return c.json({ success: true, deleted: { ...counts, ownerLogins: owners, sessions } });
     } catch (err) {
         console.error('[Admin] Delete client error:', err);
         return c.json({ error: 'Could not delete this client. Try again.' }, 500);
@@ -2246,7 +2249,7 @@ app.post('/api/config', requireAuth, async (c) => {
     if (settings.widgetAvatar && !/^https:\/\/[^\s"'<>]{4,500}$/i.test(settings.widgetAvatar)) return bad('The avatar must be an https:// image address.');
     if (settings.allowedDomains !== undefined) {
         if (!Array.isArray(settings.allowedDomains)) return bad('allowedDomains must be a list.');
-        settings.allowedDomains = [...new Set(settings.allowedDomains.filter(d => typeof d === 'string').map(d => d.trim().toLowerCase()).filter(d => DOMAIN_RE.test(d)))].slice(0, 50);
+        settings.allowedDomains = cleanDomainList(settings.allowedDomains);
         // The plan's website limit applies to an admin's save as well, so a list cannot be
         // written past what the plan covers (a client is refused at /api/installations)
         const keptDomains = trimDomains(settings.allowedDomains, planStatus);
@@ -2324,6 +2327,17 @@ function cleanSocials(input) {
 }
 const SITE_MODES = BOT_MODES;
 const DOMAIN_RE = /^(\*\.)?[a-zA-Z0-9][a-zA-Z0-9\-\.]{0,252}[a-zA-Z0-9]$/;
+// One clean-up for every place a website list is saved: a client's own list, an admin's save for
+// a client, and the Bytes website's own. A wildcard must sit on a domain someone can own.
+// "*.com" and "*.co.uk" would let the chatbot run on every site under that ending, and so would
+// "*.github.io", where each subdomain belongs to a different person. Such an entry is dropped.
+// At most 50 entries are kept.
+function cleanDomainList(list) {
+    return [...new Set(list
+        .filter(d => typeof d === 'string').map(d => d.trim().toLowerCase())
+        .filter(d => DOMAIN_RE.test(d))
+        .filter(d => !d.startsWith('*.') || getPublicSuffix(d.slice(2), { allowPrivateDomains: true }) !== d.slice(2)))].slice(0, 50);
+}
 // "https://www.Shop.com/about" → "shop.com"; null unless it looks like a public hostname
 function siteDomain(v) {
     let t = String(v || '').trim().toLowerCase();
@@ -2392,9 +2406,7 @@ app.post('/api/site-settings', requireAuth, async (c) => {
     if (body.llmEffort !== undefined) update.llmEffort = ['low', 'medium', 'high'].includes(body.llmEffort) ? body.llmEffort : 'medium';
     if (body.allowedDomains !== undefined) {
         if (!Array.isArray(body.allowedDomains)) return c.json({ error: 'allowedDomains must be a list' }, 400);
-        update.allowedDomains = [...new Set(body.allowedDomains
-            .filter(d => typeof d === 'string' && d.includes('.') && DOMAIN_RE.test(d.trim()))
-            .map(d => d.trim().toLowerCase()))].slice(0, 50);
+        update.allowedDomains = cleanDomainList(body.allowedDomains.filter(d => typeof d === 'string' && d.includes('.')));
     }
     if (body.socials !== undefined) {
         const { socials, errors } = cleanSocials(body.socials);
@@ -2715,7 +2727,12 @@ app.get('/api/sequences', requireAuth, async (c) => {
 
 app.get('/api/templates', requireAuth, async (c) => {
     try {
-        const { results } = await c.env.DB.prepare('SELECT * FROM email_templates').all();
+        // A client gets its own templates and the standard ones (the Bytes website's and the agency
+        // account's, which every campaign already falls back to). Only an admin gets them all.
+        const user = c.get('user') || {};
+        const { results } = user.role === 'admin'
+            ? await c.env.DB.prepare('SELECT * FROM email_templates').all()
+            : await c.env.DB.prepare("SELECT * FROM email_templates WHERE client_id IN (?, ?, 'agency_demo')").bind(user.clientId || HOUSE_CLIENT_ID, HOUSE_CLIENT_ID).all();
         return c.json(results);
     } catch (err) {
         console.error('[Templates] Fetch error:', err);
