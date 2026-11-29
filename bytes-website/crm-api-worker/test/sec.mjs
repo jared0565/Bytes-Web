@@ -20,7 +20,8 @@ let r = await req('GET', '/api/auth/exchange?token=totp:secret'); ok('exchange a
 // H3 register
 r = await req('POST', '/api/register', { body: { clientId: 'default', settings: { systemPrompt: 'evil' } }, origin: 'https://web.bytesfx.com' }); ok('register default refused', r.status === 409 && CS.mp.get('client:default') === '{"mode":"ai"}');
 r = await req('POST', '/api/register', { body: { clientId: 'kvonly-1', settings: {} }, origin: 'https://web.bytesfx.com' }); ok('register KV-only client refused', r.status === 409);
-r = await req('POST', '/api/register', { body: { clientId: 'newco-1', settings: { systemPrompt: 'p', mode: 'elite', allowedDomains: ['x'], llmModel: 'opus', website: 'newco.com' } }, origin: 'https://web.bytesfx.com' }); const nc = JSON.parse(CS.mp.get('client:newco-1') || '{}'); ok('register whitelists settings', r.status === 200 && nc.mode === 'ai' && !nc.llmModel && nc.allowedDomains.join() === 'newco.com', JSON.stringify(nc));
+OT.mp.set('signup_proof:11111111-1111-4111-8111-111111111111', '{"email":"founder@newco.com"}'); // what a social sign-in leaves on the server
+r = await req('POST', '/api/register', { body: { clientId: 'newco-1', signupProof: '11111111-1111-4111-8111-111111111111', settings: { systemPrompt: 'p', mode: 'elite', allowedDomains: ['x'], llmModel: 'opus', website: 'newco.com' } }, origin: 'https://web.bytesfx.com' }); const nc = JSON.parse(CS.mp.get('client:newco-1') || '{}'); ok('register whitelists settings', r.status === 200 && nc.mode === 'ai' && !nc.llmModel && nc.allowedDomains.join() === 'newco.com', JSON.stringify(nc));
 // H4 CSRF
 const tok = await m.signJWT({ role: 'admin', clientId: 'agency_demo' }, 'x');
 r = await req('POST', '/api/site-settings', { body: { companyName: 'pwn' }, origin: 'https://evil.com', headers: { Authorization: 'Bearer ' + tok } }); ok('cross-site POST refused', r.status === 403);

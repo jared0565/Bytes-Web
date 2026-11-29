@@ -60,7 +60,9 @@ const ctx = { waitUntil: () => {} };
 const owner = await mod.signJWT({ role: 'client', clientId: 'acme', userId: 7 }, 'x');
 const admin = await mod.signJWT({ role: 'admin', clientId: 'agency_demo', userId: 9 }, 'x');
 const keyAdmin = await mod.signJWT({ role: 'admin', clientId: 'agency_demo' }, 'x'); // admin access key: no account
-const call = async (t, m, path, body) => { const h = { 'Content-Type': 'application/json' }; if (t) h.Authorization = 'Bearer ' + t; const r = await mod.__app.fetch(new Request('http://x' + path, { method: m, headers: h, body: body && JSON.stringify(body) }), env, ctx); return [r.status, await r.json().catch(() => ({}))]; };
+// A sign-up needs the proof a social sign-in leaves on the server: one is left here for the email it signs up with
+const proven = async (b) => { const id = crypto.randomUUID(); kv.set(`signup_proof:${id}`, JSON.stringify({ email: b.ownerEmail ?? '' })); const { ownerEmail, ...rest } = b; return { ...rest, signupProof: id }; };
+const call = async (t, m, path, body) => { if (path === '/api/register') body = await proven(body); const h = { 'Content-Type': 'application/json' }; if (t) h.Authorization = 'Bearer ' + t; const r = await mod.__app.fetch(new Request('http://x' + path, { method: m, headers: h, body: body && JSON.stringify(body) }), env, ctx); return [r.status, await r.json().catch(() => ({}))]; };
 const hist = (cid) => { try { return db.prepare('SELECT * FROM settings_history WHERE client_id = ? ORDER BY id').all(cid); } catch { return []; } };
 const val = (v) => v == null ? null : JSON.parse(v);
 const cfgOf = (id) => JSON.parse(kv.get(`client:${id}`) || '{}');
@@ -123,10 +125,10 @@ ok('a change to the Bytes website\'s bot is recorded', st === 200 && !!row && va
 h = hist('newco-1234');
 ok('the sign-up still works', st === 200 && !!j.setupToken, st);
 ok('the settings saved at sign-up are recorded', h.some(r => r.field === 'companyName' && val(r.new_value) === 'NewCo') && h.some(r => r.field === 'allowedDomains') && h.some(r => r.field === 'plan' && val(r.new_value) === 'free') && h.some(r => r.field === 'trial_ends_at'), h.map(r => r.field).join());
-ok('sign-up changes are recorded as sign-up, with the email given but not yet confirmed', h.length > 0 && h.every(r => r.actor === 'sign-up (unconfirmed email)' && r.actor_email === 'founder@newco.com'), JSON.stringify(h[0]));
+ok('sign-up changes are recorded as sign-up, with the email the sign-in proved', h.length > 0 && h.every(r => r.actor === 'sign-up' && r.actor_email === 'founder@newco.com'), JSON.stringify(h[0]));
 [st] = await call(null, 'POST', '/api/register-settings', { setupToken: j.setupToken, settings: { systemPrompt: 'Be very nice', autoApproveCampaigns: true } });
 row = hist('newco-1234').filter(r => r.field === 'systemPrompt').pop();
-ok('a bot instructions change at sign-up keeps the old and new text', st === 200 && !!row && val(row.old_value) === 'Be nice' && val(row.new_value) === 'Be very nice' && row.actor === 'sign-up (unconfirmed email)', JSON.stringify(row));
+ok('a bot instructions change at sign-up keeps the old and new text', st === 200 && !!row && val(row.old_value) === 'Be nice' && val(row.new_value) === 'Be very nice' && row.actor === 'sign-up', JSON.stringify(row));
 ok('the campaign choice at sign-up is recorded', hist('newco-1234').some(r => r.field === 'auto_approve_campaigns' && val(r.new_value) === 1));
 
 // Sign-up stays a strict create. A second sign-up racing for a client ID already taken must not get a setup

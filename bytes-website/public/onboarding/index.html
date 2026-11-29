@@ -88,23 +88,27 @@
                                 Continue with LinkedIn
                             </button>
                         </div>
+                        <p class="ob-hint" id="signin-hint">Your chatbot is linked to the email on the account you choose. You'll use the same account to sign in to your dashboard.</p>
+                        <p class="ob-error" id="err-1" role="alert" hidden></p>
 
-                        <div class="divider">
-                            <span>or use your email</span>
-                        </div>
+                        <!-- Shown once a sign-in comes back: the email is the account's own and cannot be typed -->
+                        <div id="signed-in-details" hidden>
+                            <div class="divider">
+                                <span>Check your details</span>
+                            </div>
 
-                        <div id="manual-registration-form">
-                            <div class="form-group">
-                                <label for="client-name">Your full name</label>
-                                <input type="text" id="client-name" placeholder="Jane Smith" autocomplete="name">
+                            <div id="manual-registration-form">
+                                <div class="form-group">
+                                    <label for="client-name">Your full name</label>
+                                    <input type="text" id="client-name" placeholder="Jane Smith" autocomplete="name">
+                                </div>
+                                <div class="form-group">
+                                    <label for="client-email">Email from your sign-in</label>
+                                    <input type="email" id="client-email" readonly aria-describedby="email-hint">
+                                    <p class="ob-hint" id="email-hint">Your chatbot is linked to this email. To use another, sign in above with a different account.</p>
+                                </div>
+                                <button id="btn-next-1" class="btn btn-primary">Start my free trial</button>
                             </div>
-                            <div class="form-group">
-                                <label for="client-email">Business email</label>
-                                <input type="email" id="client-email" placeholder="jane@company.com" autocomplete="email" required aria-describedby="email-hint">
-                                <p class="ob-hint" id="email-hint">You'll sign in to your dashboard with a Google, Facebook or LinkedIn account that uses this email.</p>
-                            </div>
-                            <p class="ob-error" id="err-1" role="alert" hidden></p>
-                            <button id="btn-next-1" class="btn btn-primary">Start my free trial</button>
                         </div>
                         <p class="ob-fineprint">Already set up? <a href="/dashboard/">Sign in to your dashboard</a></p>
                         <p class="ob-fineprint">By continuing you agree to our <a href="/terms-of-service.html">Terms</a> and <a href="/privacy-policy.html">Privacy Policy</a>.</p>

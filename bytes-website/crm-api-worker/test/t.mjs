@@ -12,7 +12,9 @@ const OT = kvs(), CS = kvs();
 const env = { DB: { prepare: prep, batch: async s => Promise.all(s.map(x => x.run())) }, JWT_SECRET: 'x', OAUTH_STATE_SECRET: 's', ADMIN_EMAILS: 'boss@bytesfx.com', GOOGLE_CLIENT_ID: 'g', OAUTH_TOKENS: OT, CLIENT_SETTINGS: CS, FRONTEND_DASHBOARD_URL: 'https://d/dashboard/' };
 let gUser = {};
 globalThis.fetch = async (u) => String(u).includes('token') ? new Response(JSON.stringify({ access_token: 'a' })) : new Response(JSON.stringify(gUser));
-const req = async (method, path, body, tok) => { const h = { 'Content-Type': 'application/json' }; if (tok) h.Authorization = 'Bearer ' + tok; const r = await m.__app.fetch(new Request('http://x' + path, { method, headers: h, body: body && JSON.stringify(body), redirect: 'manual' }), env, { waitUntil() {} }); return r; };
+// A sign-up needs the proof a social sign-in leaves on the server: one is left here for the email it signs up with
+const proven = async (b) => { const id = crypto.randomUUID(); OT.mp.set(`signup_proof:${id}`, JSON.stringify({ email: b.ownerEmail ?? '' })); const { ownerEmail, ...rest } = b; return { ...rest, signupProof: id }; };
+const req = async (method, path, body, tok) => { if (path === '/api/register') body = await proven(body); const h = { 'Content-Type': 'application/json' }; if (tok) h.Authorization = 'Bearer ' + tok; const r = await m.__app.fetch(new Request('http://x' + path, { method, headers: h, body: body && JSON.stringify(body), redirect: 'manual' }), env, { waitUntil() {} }); return r; };
 const ok = (label, cond, extra = '') => console.log(cond ? 'PASS' : 'FAIL', label, extra);
 
 // Register

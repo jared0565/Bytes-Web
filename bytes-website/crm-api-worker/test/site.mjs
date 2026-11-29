@@ -15,7 +15,9 @@ sent.length = 0; globalThis.fetch = async (u, o = {}) => { if (String(u).include
 const env = { DB: { prepare: prep, batch: async s => { for (const x of s) await x.run(); } }, JWT_SECRET: 'x', OAUTH_TOKENS: KV, CLIENT_SETTINGS: KV, RESEND_API_KEY: 're_x', ADMIN_EMAILS: 'boss@x.com' };
 const ctx = { waitUntil: p => p };
 const ok = (l, c, x = '') => console.log(c ? 'PASS' : 'FAIL', l, x);
-const post = async (path, body, ip = '1.1.1.1') => { const r = await mod.__app.fetch(new Request('http://x' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }), env, ctx); return [r.status, await r.json().catch(() => ({}))]; };
+// A sign-up needs the proof a social sign-in leaves on the server: one is left here for the email it signs up with
+const proven = async (b) => { const id = crypto.randomUUID(); kv.set(`signup_proof:${id}`, JSON.stringify({ email: b.ownerEmail ?? '' })); const { ownerEmail, ...rest } = b; return { ...rest, signupProof: id }; };
+const post = async (path, body, ip = '1.1.1.1') => { if (path === '/api/register') body = await proven(body); const r = await mod.__app.fetch(new Request('http://x' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }), env, ctx); return [r.status, await r.json().catch(() => ({}))]; };
 let [st, j] = await post('/api/register', { clientId: 'shop-abc123', ownerEmail: 'o@shop.com', settings: { companyName: 'Shop' } });
 ok('signup without a website is refused', st === 400 && j.field === 'website', j.error);
 [st, j] = await post('/api/register', { clientId: 'shop-abc123', ownerEmail: 'o@shop.com', settings: { companyName: 'Shop', website: 'https://www.Shop.com/about' } });

@@ -17,9 +17,11 @@ const ok = (l, c, x = '') => console.log(c ? 'PASS' : 'FAIL', l, x);
 
 let ip = 0;
 // What onboarding/main.js sends, from its own address each time (register allows 5 an hour per address)
-const register = (clientId, extra = {}, headers = {}) => mod.__app.fetch(new Request('http://x/api/register', { method: 'POST',
+// A sign-up needs the proof a social sign-in leaves on the server: one is left here for each sign-up
+const register = (clientId, extra = {}, headers = {}) => { const signupProof = crypto.randomUUID(); env.OAUTH_TOKENS.mp.set(`signup_proof:${signupProof}`, JSON.stringify({ email: `${clientId}@example.com` }));
+  return mod.__app.fetch(new Request('http://x/api/register', { method: 'POST',
   headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': `10.0.0.${++ip}`, ...headers },
-  body: JSON.stringify({ clientId, ownerEmail: `${clientId}@example.com`, settings: { companyName: clientId, website: `${clientId}.com` }, ...extra }) }), env, { waitUntil() {} });
+  body: JSON.stringify({ clientId, signupProof, settings: { companyName: clientId, website: `${clientId}.com` }, ...extra }) }), env, { waitUntil() {} }); };
 const stored = (id) => { try { return db.prepare('SELECT signup_source s, signup_campaign c FROM crm_settings WHERE client_id = ?').get(id) ?? null; } catch (_) { return null; } };
 const admin = await mod.signJWT({ role: 'admin' }, 'x');
 const visitors = async () => { const r = await mod.__app.fetch(new Request('http://x/api/analytics/visitors?days=30', { headers: { Authorization: `Bearer ${admin}` } }), env, { waitUntil() {} }); return [r.status, await r.json().catch(() => ({}))]; };

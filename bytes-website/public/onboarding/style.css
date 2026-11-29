@@ -295,6 +295,12 @@ select option {
     color: white;
 }
 
+/* The sign-up email comes from the sign-in and cannot be edited on this page */
+input[readonly] {
+    color: rgba(255, 255, 255, 0.65);
+    cursor: default;
+}
+
 input:focus,
 select:focus {
     border-color: rgba(139, 92, 246, 0.5);
