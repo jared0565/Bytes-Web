@@ -112,8 +112,10 @@ async function redirectIfAlreadySetUp() {
     return false;
 }
 
-// Check for social login success on page load
-window.addEventListener('DOMContentLoaded', async () => {
+// Pick up a sign-in that has just come back. Called once at the end of this file, not from a
+// page-loaded event: a loader that runs scripts late (Cloudflare's Rocket Loader on the live site)
+// starts this file after that event has gone by, and the sign-in would never be picked up.
+async function handleSignInReturn() {
     // Auth-aware routing: send returning users straight to the dashboard
     const redirected = await redirectIfAlreadySetUp();
     if (redirected) return;
@@ -185,7 +187,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         showError('err-1', 'The sign-in was cancelled or did not finish. Please try again.');
         window.history.replaceState({}, '', window.location.pathname);
     }
-});
+}
 
 // Social button click handlers
 document.querySelectorAll('.btn-social').forEach(btn => {
@@ -438,3 +440,6 @@ document.getElementById('btn-email-dev').addEventListener('click', () => {
         + `The chat bubble should appear in the bottom corner once it's live. Thanks!`;
     window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 });
+
+// Everything above is set up, and this file sits at the end of the page, so the page is ready
+handleSignInReturn();
