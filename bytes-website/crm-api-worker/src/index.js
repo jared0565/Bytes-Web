@@ -1606,6 +1606,16 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 const clientId = email && userData.emailVerified !== false ? await c.env.OAUTH_TOKENS.get(`email_client:${email}`) : null;
                 if (!clientId || clientId === 'agency_demo' || clientId === HOUSE_CLIENT_ID || adminEmails.includes(email)) {
                     console.warn(`[OAuth] Dashboard login refused for ${provider} user ${userId}`);
+                    // Someone new who pressed "Log in": the page asks whether to create a free trial
+                    // with this account. A yes takes this token to the onboarding page, which reads
+                    // the name and email from it as after a sign-in there, and sends the link that
+                    // verifies the address. It gives no session and no proof. Never for an admin
+                    // address, nor for one that has a client of any kind.
+                    if (email && !clientId && !adminEmails.includes(email)) {
+                        const signupToken = crypto.randomUUID();
+                        await c.env.OAUTH_TOKENS.put(`exchange:${signupToken}`, JSON.stringify({ name: userData.name || '', email: userData.email || '', provider, userId, nonce }), { expirationTtl: 900 });
+                        return c.redirect(`${dashUrl}?social_error=not_authorized&signup_token=${signupToken}`);
+                    }
                     return c.redirect(`${dashUrl}?social_error=not_authorized`);
                 }
                 const grant = await issueSessionGrant(c, { role: 'client', clientId, provider, userId, nonce }, thirtyDays);

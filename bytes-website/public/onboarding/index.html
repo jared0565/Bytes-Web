@@ -26,7 +26,7 @@
     <meta name="twitter:image" content="https://web.bytesfx.com/og-trial.jpg">
     <meta name="twitter:image:alt" content="BytesFX: Your website's best salesperson. Start your 7-day free trial at web.bytesfx.com.">
     <link rel="stylesheet" href="style.css?v=6">
-    <link rel="stylesheet" href="theme.css?v=4">
+    <link rel="stylesheet" href="theme.css?v=5">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
@@ -103,11 +103,10 @@
                         <form id="email-link-form" class="email-link" novalidate>
                             <label for="email-link-input">Continue with email</label>
                             <div class="email-link-row">
-                                <input type="email" id="email-link-input" placeholder="you@yourbusiness.com" autocomplete="email" inputmode="email" aria-describedby="email-link-status">
-                                <button type="submit" id="btn-email-link" class="btn btn-social">Email me a link</button>
+                                <input type="email" id="email-link-input" placeholder="you@yourbusiness.com" autocomplete="email" inputmode="email">
+                                <button type="submit" id="btn-email-link" class="btn btn-social">Verify my email</button>
                             </div>
                         </form>
-                        <p class="ob-status" id="email-link-status" role="status" aria-live="polite" hidden></p>
 
                         <p class="ob-hint" id="signin-hint">We email you a link to confirm your address, whichever way you start. Your chatbot is linked to that email, and you use it to sign in to your dashboard.</p>
                         </div>
@@ -276,6 +275,16 @@
         </main>
     </div>
 
+    <!-- Shown in the middle of the screen from the moment a link is asked for, after any of the four
+         ways in. It stays until the link is opened or another email is chosen. -->
+    <dialog id="verify-notice" class="ob-notice" aria-labelledby="verify-notice-title" aria-describedby="verify-notice-text">
+        <h2 id="verify-notice-title" tabindex="-1" autofocus>Verify your email</h2>
+        <p id="verify-notice-text" role="status"></p>
+        <p class="ob-notice-more" id="verify-notice-more">If it is not in your inbox, look in your spam folder. You can close this tab once you have opened the link.</p>
+        <button type="button" id="verify-again" class="btn btn-outline" disabled>Send again</button>
+        <button type="button" id="verify-change" class="btn btn-link">Use a different email</button>
+    </dialog>
+
     <!-- Shown at once when an email that has registered before asks to sign up again -->
     <dialog id="used-notice" class="ob-notice" aria-labelledby="used-notice-title" aria-describedby="used-notice-text">
         <h2 id="used-notice-title">This email has already been used</h2>
@@ -284,7 +293,7 @@
         <button type="button" id="used-notice-close" class="btn btn-primary">Use another email</button>
     </dialog>
 
-    <script src="main.js?v=8"></script>
+    <script src="main.js?v=9"></script>
 </body>
 
 </html>

@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>BytesFX Agency Dashboard</title>
     <link rel="icon" type="image/png" href="/favicon.png">
-    <link rel="stylesheet" href="style.css?v=6">
+    <link rel="stylesheet" href="style.css?v=7">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 
@@ -92,6 +92,14 @@
             </div>
 
             <p id="login-error" class="error"></p>
+
+            <!-- Shown when someone signs in here with an account that has no chatbot -->
+            <dialog id="trial-offer" class="login-dialog" aria-labelledby="trial-offer-title" aria-describedby="trial-offer-text">
+                <h2 id="trial-offer-title">Create a free trial with this account?</h2>
+                <p id="trial-offer-text">No chatbot is linked to the account you signed in with. You can create one now. We will email you a link to verify your address first.</p>
+                <button type="button" id="trial-offer-yes" class="btn btn-primary">Create my free trial</button>
+                <button type="button" id="trial-offer-no" class="btn btn-social"><span>Use another account</span></button>
+            </dialog>
 
             <!-- Admin TOTP fallback (?key=1 URL param) -->
             <div id="admin-key-section" style="display:none; margin-top:1.5rem;">

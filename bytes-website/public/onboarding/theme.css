@@ -181,7 +181,13 @@ input[aria-invalid="true"] { border-color: rgba(248, 113, 113, 0.6) !important; 
 .ob-notice p { margin: 0 0 1rem; color: var(--text-dim); font-size: 0.95rem; line-height: 1.6; overflow-wrap: anywhere; }
 .ob-notice .ob-notice-more { font-size: 0.88rem; }
 .ob-notice a { color: var(--amber); }
-.ob-notice .btn { width: 100%; border: 0; cursor: pointer; }
+.ob-notice .btn { width: 100%; cursor: pointer; }
+.ob-notice .btn-primary { border: 0; }
+.ob-notice .btn-outline { border: 1px solid var(--line-strong); padding: 0.85rem 1.25rem; font-size: 0.95rem; }
+.ob-notice .btn-link { margin-top: 0.5rem; padding: 0.6rem; background: none; border: 0; font-size: 0.9rem; text-decoration: underline; text-underline-offset: 3px; }
+.ob-notice .btn[disabled] { opacity: 0.45; cursor: default; transform: none; }
+.ob-notice [hidden] { display: none; }
+.ob-notice h2:focus { outline: none; } /* the heading takes focus when the notice opens, so no button is ringed before one is chosen */
 .ob-confirm-text { margin: 0 0 1.25rem; color: var(--text); font-size: 1rem; line-height: 1.6; overflow-wrap: anywhere; }
 
 /* Step 3: platform install tips */

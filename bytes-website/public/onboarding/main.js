@@ -210,14 +210,11 @@ function nameKeptFor(email) {
 
 // An email registers once. One that was used before, in this form or another, is told so here.
 function showUsedNotice(message) {
-    const box = document.getElementById('used-notice');
     document.getElementById('used-notice-text').textContent = message || 'This email address has already been used to create a BytesFX chatbot. It cannot be used to create another.';
-    if (typeof box.showModal === 'function') { if (!box.open) box.showModal(); }
-    else box.setAttribute('open', '');
+    openBox(document.getElementById('used-notice'));
 }
 document.getElementById('used-notice-close').addEventListener('click', () => {
-    const box = document.getElementById('used-notice');
-    if (typeof box.close === 'function') box.close(); else box.removeAttribute('open');
+    closeBox(document.getElementById('used-notice'));
     emailLinkInput.value = '';
     emailLinkInput.focus();
 });
@@ -230,54 +227,73 @@ function freshNonce() {
     return nonce;
 }
 
-// --- Continue with email: a link sent to a typed address ---
+// --- The email link: every sign-up confirms its address with it ---
 const emailLinkForm = document.getElementById('email-link-form');
 const emailLinkInput = document.getElementById('email-link-input');
-const emailLinkBtn = document.getElementById('btn-email-link');
-function emailLinkStatus(msg) {
-    const el = document.getElementById('email-link-status');
-    el.textContent = msg || '';
-    el.hidden = !msg;
-}
 
-// A sign-in gave an email: it is filled in, and the link confirms it
-function offerEmailLink(email, name) {
-    keepName(email, name);
-    emailLinkInput.value = email;
-    emailLinkStatus(`One more step: we need to confirm that ${email} is yours. Press "Email me a link", then open the link we send you.`);
-    emailLinkBtn.focus();
-}
+// The two notices are dialogs over the page
+function openBox(box) { if (typeof box.showModal === 'function') { if (!box.open) box.showModal(); } else box.setAttribute('open', ''); }
+function closeBox(box) { if (typeof box.close === 'function') { if (box.open) box.close(); } else box.removeAttribute('open'); }
 
-emailLinkForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const email = emailLinkInput.value.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return showError('err-1', 'Enter your email address, e.g. you@yourbusiness.com.', emailLinkInput);
+// "Verify your email": shown in the middle of the screen from the moment a link is asked for. The
+// way on is the link in the inbox, so it does not close on Escape or a click outside: only
+// "Use a different email" leaves it.
+const verifyBox = document.getElementById('verify-notice');
+const verifyAgain = document.getElementById('verify-again');
+let verifyEmail = '', verifyTimer = 0;
+function showVerifyNotice(email, sent) {
+    verifyEmail = email;
+    document.getElementById('verify-notice-title').textContent = sent ? 'Verify your email' : 'Sending your link';
+    document.getElementById('verify-notice-text').textContent = sent
+        ? `We sent a link to ${email}. Open it to carry on creating your chatbot. It works once and lasts 1 hour.`
+        : `We are sending a link to ${email}.`;
+    document.getElementById('verify-notice-more').hidden = !sent;
+    // A short wait before another can be asked for
+    verifyAgain.disabled = true;
+    clearTimeout(verifyTimer);
+    if (sent) verifyTimer = setTimeout(() => { verifyAgain.disabled = false; }, 20000);
+    openBox(verifyBox);
+}
+verifyBox.addEventListener('cancel', (e) => e.preventDefault());
+verifyAgain.addEventListener('click', () => { if (verifyEmail) sendEmailLink(verifyEmail); });
+document.getElementById('verify-change').addEventListener('click', () => {
+    closeBox(verifyBox);
+    emailLinkInput.value = '';
+    emailLinkInput.focus();
+});
+
+// Asks our server to send the link, with the notice up while it does
+async function sendEmailLink(email) {
     showError('err-1', '');
-    emailLinkStatus('');
-    emailLinkBtn.disabled = true;
-    emailLinkBtn.textContent = 'Sending…';
+    showVerifyNotice(email, false);
     try {
         const res = await fetch(`${API_BASE}/api/signup/email-link`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, ...signupTag }) });
         if (!res.ok) {
             const refused = await res.json().catch(() => ({}));
-            if (res.status === 409 && refused.used) {
-                emailLinkBtn.textContent = 'Email me a link';
-                emailLinkBtn.disabled = false;
-                return showUsedNotice(refused.error);
-            }
-            throw new Error(refused.error || 'We could not send the email. Please try again.');
+            closeBox(verifyBox);
+            if (res.status === 409 && refused.used) return showUsedNotice(refused.error);
+            return showError('err-1', refused.error || 'We could not send the email. Please try again.', emailLinkInput);
         }
-        emailLinkStatus(`Check your inbox. We sent a link to ${email}. It works once and lasts 1 hour. If it is not there, look in your spam folder.`);
-        emailLinkBtn.textContent = 'Send again';
-        // A short wait before another can be asked for
-        setTimeout(() => { emailLinkBtn.disabled = false; }, 20000);
-    } catch (err) {
-        showError('err-1', err.message === 'Failed to fetch' ? 'Could not reach our servers. Check your connection and try again.' : err.message, emailLinkInput);
-        emailLinkBtn.textContent = 'Email me a link';
-        emailLinkBtn.disabled = false;
+        showVerifyNotice(email, true);
+    } catch {
+        closeBox(verifyBox);
+        showError('err-1', 'Could not reach our servers. Check your connection and try again.', emailLinkInput);
     }
-});
+}
 
+// A sign-in gave an email: it is filled in and the link goes out at once, with nothing more to press
+function offerEmailLink(email, name) {
+    keepName(email, name);
+    emailLinkInput.value = email;
+    sendEmailLink(email);
+}
+
+emailLinkForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const email = emailLinkInput.value.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return showError('err-1', 'Enter your email address, e.g. you@yourbusiness.com.', emailLinkInput);
+    sendEmailLink(email);
+});
 // The page was opened from the link in the email. Nothing is used up until the button is pressed:
 // a mail scanner that opens every link must not spend it.
 async function showEmailConfirm(token) {
@@ -429,7 +445,7 @@ next2.addEventListener('click', async () => {
                 next2.disabled = false;
                 goToStep(1);
                 if (err.used) showUsedNotice(err.error);
-                else { emailLinkInput.value = registrationData.email || ''; showError('err-1', 'Your confirmation has expired. Press "Email me a link" to confirm your email again.'); }
+                else { emailLinkInput.value = registrationData.email || ''; showError('err-1', 'Your confirmation has expired. Press "Verify my email" to confirm your email again.'); }
                 return;
             }
             if (err.hasSetup) {
