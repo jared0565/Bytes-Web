@@ -43,7 +43,21 @@
                         <span>Continue with LinkedIn</span>
                     </button>
                 </div>
+                <!-- Sign in with a link sent by email: for accounts made with an email, not a provider -->
+                <div class="login-divider" style="margin:1.25rem 0 1rem;"><span>or</span></div>
+                <form id="email-signin-form" novalidate style="display:grid;gap:0.6rem;margin-bottom:1rem;">
+                    <input type="email" id="email-signin-input" placeholder="you@yourbusiness.com" autocomplete="email" inputmode="email" aria-label="Your email address" aria-describedby="email-signin-status" style="letter-spacing:normal;text-align:left;font-size:0.95rem;margin-bottom:0;">
+                    <button type="submit" id="email-signin-btn" class="btn btn-social"><span>Email me a sign-in link</span></button>
+                </form>
+                <p id="email-signin-status" role="status" aria-live="polite" style="display:none;font-size:0.85rem;line-height:1.5;color:rgba(255,255,255,0.75);margin:0 0 1rem;overflow-wrap:anywhere;"></p>
                 <p class="login-signup-link">New here? <a href="/onboarding/">Start for free →</a></p>
+            </div>
+
+            <!-- Shown when the page is opened from the link in a sign-in email -->
+            <div id="email-signin-section" style="display:none">
+                <h2>Sign in</h2>
+                <p id="email-signin-text" style="font-size:0.9rem;opacity:0.8;margin:0 0 1.5rem;overflow-wrap:anywhere;"></p>
+                <button id="email-signin-confirm" class="btn btn-primary" type="button">Sign in to my dashboard</button>
             </div>
 
             <!-- Section 2: Verify 2FA (returning member) -->

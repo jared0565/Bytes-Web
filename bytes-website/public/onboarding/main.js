@@ -122,8 +122,13 @@ async function handleSignInReturn() {
 
     const params = new URLSearchParams(window.location.search);
     const socialToken = params.get('social_token');
+    const emailToken = params.get('email_token');
 
-    if (socialToken) {
+    if (emailToken) {
+        // Opened from the link in a confirmation email. The token leaves the address bar at once.
+        window.history.replaceState({}, '', window.location.pathname);
+        await showEmailConfirm(emailToken);
+    } else if (socialToken) {
         try {
             // H3: Exchange the opaque token for user info — PII never travels in URL params
             let nonce = '';
@@ -150,32 +155,15 @@ async function handleSignInReturn() {
                 } catch { /* proceed with onboarding if check fails */ }
             }
 
-            // No proof means the provider did not confirm the account's email
+            // No proof means the provider did not confirm the account's email. Facebook never says
+            // whether it has, so a Facebook email is confirmed with a link sent to it.
             if (!userData.signupProof || !email) {
-                showError('err-1', 'We could not confirm the email on that account. Sign in with a different Google, Facebook or LinkedIn account.');
                 window.history.replaceState({}, '', window.location.pathname);
+                if (email) offerEmailLink(email, name);
+                else showError('err-1', 'That account did not share an email address. Use another account, or continue with email below.');
                 return;
             }
-            signupProof = userData.signupProof;
-            document.getElementById('signed-in-details').hidden = false;
-
-            if (name) inputName.value = name;
-            inputEmail.value = email;
-
-            // Visual feedback — safe DOM construction to avoid XSS
-            const formTitle = document.querySelector('#step-1 h1');
-            if (formTitle) {
-                formTitle.textContent = '';
-                formTitle.appendChild(document.createTextNode('Welcome back, '));
-                const span = document.createElement('span');
-                span.className = 'text-gradient';
-                span.textContent = ((name || '').split(' ')[0] || 'there') + '!';
-                formTitle.appendChild(span);
-            }
-
-            if (name && email) {
-                setTimeout(() => { next1.click(); }, 1000);
-            }
+            startWithProof({ name, email, signupProof: userData.signupProof });
         } catch {
             showError('err-1', 'The sign-in did not finish. Please try again.');
         }
@@ -189,14 +177,127 @@ async function handleSignInReturn() {
     }
 }
 
+// The email is proven, by a sign-in or by a confirmed link: keep the proof, show the details form
+// with the email filled in, and move on when the name is known too.
+let nameFromSignIn = '';
+function startWithProof({ name, email, signupProof: proof, byEmail = false }) {
+    signupProof = proof;
+    showError('err-1', '');
+    document.getElementById('signed-in-details').hidden = false;
+    name = name || nameFromSignIn;
+    if (name) inputName.value = name;
+    inputEmail.value = email;
+
+    if (byEmail) {
+        // Nothing above the form to go back to: the email came from the link, not from an account
+        document.getElementById('signin-options').hidden = true;
+        document.getElementById('email-confirm').hidden = true;
+        document.getElementById('client-email-label').textContent = 'Your confirmed email';
+        document.getElementById('email-hint').textContent = 'Your chatbot is linked to this email. You will sign in to your dashboard with it.';
+        if (!name) inputName.focus();
+    } else {
+        // Visual feedback — safe DOM construction to avoid XSS
+        const formTitle = document.querySelector('#step-1 h1');
+        if (formTitle) {
+            formTitle.textContent = '';
+            formTitle.appendChild(document.createTextNode('Welcome back, '));
+            const span = document.createElement('span');
+            span.className = 'text-gradient';
+            span.textContent = ((name || '').split(' ')[0] || 'there') + '!';
+            formTitle.appendChild(span);
+        }
+    }
+    if (name && email) setTimeout(() => { next1.click(); }, 1000);
+}
+
+// A random value kept in this tab and checked when a sign-in comes back, so someone else's
+// sign-in can't be finished in this browser
+function freshNonce() {
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join('');
+    try { sessionStorage.setItem('login_nonce', nonce); } catch (_) {}
+    return nonce;
+}
+
+// --- Continue with email: a link sent to a typed address ---
+const emailLinkForm = document.getElementById('email-link-form');
+const emailLinkInput = document.getElementById('email-link-input');
+const emailLinkBtn = document.getElementById('btn-email-link');
+function emailLinkStatus(msg) {
+    const el = document.getElementById('email-link-status');
+    el.textContent = msg || '';
+    el.hidden = !msg;
+}
+
+// A sign-in gave an email but no proof of it (Facebook): the same link confirms it
+function offerEmailLink(email, name) {
+    nameFromSignIn = name || '';
+    emailLinkInput.value = email;
+    emailLinkStatus(`One more step: we need to confirm that ${email} is yours. Press "Email me a link", then open the link we send you.`);
+    emailLinkBtn.focus();
+}
+
+emailLinkForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = emailLinkInput.value.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return showError('err-1', 'Enter your email address, e.g. you@yourbusiness.com.', emailLinkInput);
+    showError('err-1', '');
+    emailLinkStatus('');
+    emailLinkBtn.disabled = true;
+    emailLinkBtn.textContent = 'Sending…';
+    try {
+        const res = await fetch(`${API_BASE}/api/signup/email-link`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, ...signupTag }) });
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'We could not send the email. Please try again.');
+        emailLinkStatus(`Check your inbox. We sent a link to ${email}. It works once and lasts 1 hour. If it is not there, look in your spam folder.`);
+        emailLinkBtn.textContent = 'Send again';
+        // A short wait before another can be asked for
+        setTimeout(() => { emailLinkBtn.disabled = false; }, 20000);
+    } catch (err) {
+        showError('err-1', err.message === 'Failed to fetch' ? 'Could not reach our servers. Check your connection and try again.' : err.message, emailLinkInput);
+        emailLinkBtn.textContent = 'Email me a link';
+        emailLinkBtn.disabled = false;
+    }
+});
+
+// The page was opened from the link in the email. Nothing is used up until the button is pressed:
+// a mail scanner that opens every link must not spend it.
+async function showEmailConfirm(token) {
+    const options = document.getElementById('signin-options');
+    const panel = document.getElementById('email-confirm');
+    const expired = (msg) => { panel.hidden = true; options.hidden = false; showError('err-1', msg || 'This link has expired or was already used. Enter your email below and we will send a new one.'); };
+    options.hidden = true;
+    let link;
+    try {
+        const res = await fetch(`${API_BASE}/api/email-link/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+        if (!res.ok) return expired();
+        link = await res.json();
+    } catch { return expired('Could not reach our servers. Check your connection and open the link again.'); }
+    // A sign-in link belongs on the dashboard
+    if (link.kind === 'signin') { window.location.replace(`/dashboard/?email_signin=${encodeURIComponent(token)}`); return; }
+
+    document.getElementById('email-confirm-text').textContent = `Confirm that ${link.email} is your email, and carry on creating your chatbot.`;
+    panel.hidden = false;
+    const btn = document.getElementById('btn-email-confirm');
+    btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        btn.textContent = 'Confirming…';
+        try {
+            const res = await fetch(`${API_BASE}/api/signup/email-confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, nonce: freshNonce() }) });
+            const data = await res.json().catch(() => ({}));
+            if (res.status === 409 && data.hasSetup) { window.location.href = '/dashboard/?signin=existing'; return; }
+            if (!res.ok || !data.signupProof) return expired();
+            // The ad tag the visitor first arrived with, kept with the link
+            if (!optedOut()) Object.assign(signupTag, tagOf(data.source, data.campaign));
+            startWithProof({ name: '', email: data.email, signupProof: data.signupProof, byEmail: true });
+        } catch { btn.disabled = false; btn.textContent = 'Confirm and continue'; showError('err-1', 'Could not reach our servers. Check your connection and try again.'); }
+    });
+    btn.focus();
+}
+
 // Social button click handlers
-document.querySelectorAll('.btn-social').forEach(btn => {
+document.querySelectorAll('.btn-social[data-provider]').forEach(btn => {
     btn.addEventListener('click', () => {
         const provider = btn.getAttribute('data-provider');
-        // A random value kept in this tab and checked when the sign-in comes back, so someone
-        // else's sign-in link can't pre-fill this form with their details
-        const nonce = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join('');
-        try { sessionStorage.setItem('login_nonce', nonce); } catch (_) {}
+        const nonce = freshNonce();
         // The ad tag goes to our server only (it keeps it for this sign-in); the provider never sees it
         const tag = new URLSearchParams(signupTag).toString();
         window.location.href = `${API_BASE}/api/auth/${encodeURIComponent(provider)}?n=${nonce}${tag ? `&${tag}` : ''}`;
@@ -237,7 +338,7 @@ function goToStep(step) {
 // Step 1 -> 2
 next1.addEventListener('click', () => {
     // The email is the signed-in account's own (the field is read-only); nothing is typed
-    if (!signupProof || !inputEmail.value.trim()) return showError('err-1', 'Sign in with Google, Facebook or LinkedIn to start.');
+    if (!signupProof || !inputEmail.value.trim()) return showError('err-1', 'Sign in, or confirm your email, to start.');
     if (!inputName.value.trim()) return showError('err-1', 'Please enter your name.', inputName);
     showError('err-1', '');
 
@@ -415,7 +516,7 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
             // With a grant the dashboard opens signed in; without one it asks for a sign-in
             status.textContent = done.sessionGrant
                 ? '✓ Saved. Taking you to your dashboard.'
-                : `✓ Saved. Taking you to your dashboard. Sign in with the Google, Facebook or LinkedIn account for ${registrationData.email}.`;
+                : `✓ Saved. Taking you to your dashboard. Sign in there as ${registrationData.email}.`;
             status.style.opacity = '1';
             // The grant lasts two minutes, so the wait is short
             setTimeout(() => { window.location.href = dashboardUrl(done.sessionGrant); }, done.sessionGrant ? 1200 : 2500);

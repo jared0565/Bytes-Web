@@ -741,6 +741,178 @@ app.get('/api/check-setup', async (c) => {
     return c.json({ hasSetup: !!clientId });
 });
 
+// ─── Sign-up and sign-in by a link sent by email ─────────────────────────────
+// A sign-up needs proof of the email (see /api/register). A Google or LinkedIn sign-in gives one.
+// So does this: we send a link to the address, and whoever opens it and presses the button on the
+// page has shown the mailbox is theirs. The same kind of link signs an owner in to the dashboard,
+// so an account made this way can be signed in to. Admins never sign in by link: they keep their
+// provider sign-in and 2FA.
+//
+// A link carries only a random token. Opening it loads a page of ours and uses nothing up: a mail
+// scanner that fetches every link, or even runs the page, must not spend it. The page first asks
+// what the link is (/api/email-link/check), and it is used up only when the person presses the
+// button. A link is not tied to the browser that asked for it: it is often opened on another
+// device. The page names the address before the button is pressed, so someone handed another
+// person's link can see whose it is.
+const EMAIL_ADDRESS_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const LINK_TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const EMAIL_LINK_TTL = { signup: 3600, signin: 900 };  // seconds: an hour to sign up, 15 minutes to sign in
+const EMAIL_LINKS_PER_ADDRESS = 3, EMAIL_LINKS_PER_NETWORK = 5; // each per hour
+const typedEmail = (v) => { const e = typeof v === 'string' ? v.trim().toLowerCase() : ''; return e.length <= 200 && EMAIL_ADDRESS_RE.test(e) ? e : ''; };
+const isAdminEmail = (env, email) => (env.ADMIN_EMAILS || '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean).includes(email);
+// "erin@example.com" → "er••@example.com": enough to recognise your own address
+const maskEmail = (email) => { const at = email.lastIndexOf('@'), name = email.slice(0, at); return `${name.slice(0, 2)}${'•'.repeat(Math.min(6, Math.max(1, name.length - 2)))}${email.slice(at)}`; };
+
+// The client an address signs in to, or null. Never an admin address, the agency account or the Bytes website.
+async function clientForEmail(env, email) {
+    if (!email || isAdminEmail(env, email)) return null;
+    const clientId = await env.OAUTH_TOKENS.get(`email_client:${email}`);
+    return clientId && clientId !== 'agency_demo' && clientId !== HOUSE_CLIENT_ID ? clientId : null;
+}
+
+// At most three links an hour to one address, whoever asks: nobody's inbox can be flooded through us.
+// The key holds a hash of the address, not the address.
+async function overAddressLimit(env, email) {
+    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email)))].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
+    const key = `rl:email-link-to:${hash}`;
+    const n = parseInt(await env.OAUTH_TOKENS.get(key) || '0', 10);
+    if (n >= EMAIL_LINKS_PER_ADDRESS) return true;
+    await env.OAUTH_TOKENS.put(key, String(n + 1), { expirationTtl: 3600 });
+    return false;
+}
+
+function emailLinkMessage(kind, link) {
+    const button = (label) => `<p><a href="${link}" style="display:inline-block;background:#6366f1;color:#fff;padding:0.7rem 1.2rem;border-radius:8px;text-decoration:none;">${label}</a></p>
+        <p style="font-size:0.85rem;color:#6b7280;">Or paste this link into your browser:<br>${link}</p>`;
+    if (kind === 'signin') return { subject: 'Your BytesFX sign-in link', html: emailShell(`
+        <p>Use this link to sign in to your BytesFX dashboard.</p>
+        ${button('Sign in to my dashboard')}
+        <p style="font-size:0.85rem;color:#6b7280;">This link works once and expires in 15 minutes. If you did not ask for it, ignore this email and nothing will happen.</p>`) };
+    return { subject: 'Confirm your email to create your BytesFX chatbot', html: emailShell(`
+        <p>Someone asked to create a BytesFX chatbot with this email address. If that was you, confirm your email and carry on.</p>
+        ${button('Create my chatbot')}
+        <p style="font-size:0.85rem;color:#6b7280;">This link works once and expires in 1 hour. If you did not ask for this, ignore this email and nothing will happen.</p>`) };
+}
+
+// Makes a link of one kind for an address and sends it through the Bytes website's own sender.
+// Returns { ok } or { ok: false, error } when the email could not be sent (the link is then removed).
+async function sendEmailLink(env, kind, email, extra = {}) {
+    const token = crypto.randomUUID();
+    await env.OAUTH_TOKENS.put(`email_link:${token}`, JSON.stringify({ kind, email, ...extra }), { expirationTtl: EMAIL_LINK_TTL[kind] });
+    const page = kind === 'signin' ? (env.FRONTEND_DASHBOARD_URL || '/dashboard/') : (env.FRONTEND_ONBOARDING_URL || '/onboarding/');
+    const link = `${page}?${kind === 'signin' ? 'email_signin' : 'email_token'}=${token}`;
+    const { subject, html } = emailLinkMessage(kind, link);
+    let result;
+    try { result = await sendMail(await getMailSettings(env, HOUSE_CLIENT_ID), email, subject, html); }
+    catch (err) { result = { ok: false, error: String(err?.message || err) }; }
+    if (!result.ok) { console.error(`[Email link] ${kind} link not sent:`, result.error); await env.OAUTH_TOKENS.delete(`email_link:${token}`); }
+    return result;
+}
+
+// A link's entry, or null. Only ever our own email_link:<uuid> keys.
+async function readEmailLink(env, token) {
+    if (typeof token !== 'string' || !LINK_TOKEN_RE.test(token)) return null;
+    try { const e = JSON.parse(await env.OAUTH_TOKENS.get(`email_link:${token}`) || 'null'); return e && typeof e.email === 'string' && EMAIL_LINK_TTL[e.kind] ? e : null; } catch (_) { return null; }
+}
+
+// The user record an emailed link stands for: the one that already has this address, or a new one.
+// Sessions are kept per user record, so each address needs one.
+async function userForEmail(env, email) {
+    const found = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+    if (found) return found.id;
+    const made = await env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(email, 'email', email, '', '', Date.now()).run();
+    return made.meta.last_row_id;
+}
+
+// What both "send me a link" routes check first. Returns { email } or { refuse: Response }.
+async function emailLinkRequest(c) {
+    let body;
+    try { body = await c.req.json(); } catch { return { refuse: c.json({ error: 'Invalid JSON' }, 400) }; }
+    const email = typedEmail(body?.email);
+    if (!email) return { refuse: c.json({ error: 'Enter a valid email address.', field: 'email' }, 400) };
+    if (await overIpLimit(c, 'email-link', EMAIL_LINKS_PER_NETWORK, 3600)) return { refuse: c.json({ error: 'Too many emails requested from this network. Please try again in an hour.' }, 429) };
+    if (await overAddressLimit(c.env, email)) return { refuse: c.json({ error: 'We have already sent this address a few emails. Check your inbox and spam folder, or try again in an hour.' }, 429) };
+    return { email, body };
+}
+
+// The onboarding page: "email me a link". The reply is the same whether or not the address already
+// has a chatbot, so this cannot be used to find out who is a customer: an owner is sent a sign-in
+// link in place of a sign-up link. An admin address is sent nothing.
+app.post('/api/signup/email-link', async (c) => {
+    const { email, body, refuse } = await emailLinkRequest(c);
+    if (refuse) return refuse;
+    if (isAdminEmail(c.env, email)) return c.json({ success: true });
+    const existing = await clientForEmail(c.env, email);
+    // The ad tag the visitor arrived with rides in the link's entry: the link may be opened on another device
+    const quiet = asksNotToTrack(c);
+    const source = quiet ? '' : tagText(body.source, 60), campaign = quiet ? '' : tagText(body.campaign, 80);
+    const sent = existing
+        ? await sendEmailLink(c.env, 'signin', email)
+        : await sendEmailLink(c.env, 'signup', email, { ...(source && { source }), ...(campaign && { campaign }) });
+    if (!sent.ok) return c.json({ error: 'We could not send the email just now. Sign in with Google or LinkedIn, or try again later.' }, 502);
+    return c.json({ success: true });
+});
+
+// The dashboard's sign-in screen: "email me a sign-in link". Always the same reply. Only an address
+// with a chatbot is sent anything.
+app.post('/api/auth/email-link', async (c) => {
+    const { email, refuse } = await emailLinkRequest(c);
+    if (refuse) return refuse;
+    if (await clientForEmail(c.env, email)) await sendEmailLink(c.env, 'signin', email);
+    return c.json({ success: true });
+});
+
+// What a link is, before anything is used up: its kind and the address, masked
+app.post('/api/email-link/check', async (c) => {
+    if (await overIpLimit(c, 'email-link-check', 30, 3600)) return c.json({ error: 'Too many tries. Please try again later.' }, 429);
+    let body;
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const entry = await readEmailLink(c.env, body?.token);
+    if (!entry) return c.json({ error: 'This link has expired or was already used.' }, 404);
+    return c.json({ kind: entry.kind, email: maskEmail(entry.email) });
+});
+
+// The button on the onboarding page: the email is confirmed. Hands back the proof /api/register
+// asks for, exactly as /api/auth/exchange does after a Google sign-in.
+app.post('/api/signup/email-confirm', async (c) => {
+    if (await overIpLimit(c, 'email-link-use', 30, 3600)) return c.json({ error: 'Too many tries. Please try again later.' }, 429);
+    let body;
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const nonce = cleanNonce(body?.nonce);
+    if (!nonce) return c.json({ error: 'Please open the link again.' }, 400);
+    const entry = await readEmailLink(c.env, body?.token);
+    if (!entry || entry.kind !== 'signup') return c.json({ error: 'This link has expired or was already used.' }, 404);
+    await c.env.OAUTH_TOKENS.delete(`email_link:${body.token}`); // one use
+    const email = entry.email;
+    if (isAdminEmail(c.env, email)) return c.json({ error: 'This link has expired or was already used.' }, 404);
+    // The address got a chatbot since the link was sent: its owner signs in instead
+    if (await c.env.OAUTH_TOKENS.get(`email_client:${email}`)) return c.json({ error: 'This email already has a chatbot. Sign in to your dashboard instead.', hasSetup: true }, 409);
+    const userId = await userForEmail(c.env, email);
+    const signupProof = crypto.randomUUID();
+    await c.env.OAUTH_TOKENS.put(`signup_proof:${signupProof}`, JSON.stringify({ email, provider: 'email', userId, nonce }), { expirationTtl: 1800 });
+    const source = tagText(entry.source, 60), campaign = tagText(entry.campaign, 80);
+    return c.json({ email, provider: 'email', signupProof, ...(source && { source }), ...(campaign && { campaign }) });
+});
+
+// The button on the dashboard's sign-in screen: hands back the same short-lived grant a provider
+// sign-in ends with, for the browser that pressed it. The client is looked up again here, so a
+// link outlives neither a deleted client nor an address made an admin.
+app.post('/api/auth/email-signin', async (c) => {
+    if (await overIpLimit(c, 'email-link-use', 30, 3600)) return c.json({ error: 'Too many tries. Please try again later.' }, 429);
+    let body;
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const nonce = cleanNonce(body?.nonce);
+    if (!nonce) return c.json({ error: 'Please open the link again.' }, 400);
+    const entry = await readEmailLink(c.env, body?.token);
+    if (!entry || entry.kind !== 'signin') return c.json({ error: 'This sign-in link has expired or was already used. Ask for a new one.' }, 401);
+    await c.env.OAUTH_TOKENS.delete(`email_link:${body.token}`); // one use
+    const clientId = await clientForEmail(c.env, entry.email);
+    if (!clientId) return c.json({ error: 'This sign-in link has expired or was already used. Ask for a new one.' }, 401);
+    const userId = await userForEmail(c.env, entry.email);
+    const sessionGrant = await issueSessionGrant(c, { role: 'client', clientId, provider: 'email', userId, nonce }, 30 * 24 * 3600);
+    return c.json({ success: true, sessionGrant });
+});
+
 // ─── Installation / Domain Gating ───────────────────────────────────────────
 
 // Websites per plan (plans.json "domains"; -1 = unlimited). One install = one website.
@@ -1418,9 +1590,10 @@ app.get('/api/auth/:provider/callback', async (c) => {
         await c.env.OAUTH_TOKENS.put(`exchange:${exchangeToken}`, JSON.stringify({
             name: userData.name || '',
             email: userData.email || '',
-            // Whether this sign-in may sign up under that email: the same rule a dashboard sign-in
-            // uses to find a client by email (an address the provider says is unconfirmed is refused)
-            verified: !!userData.email && userData.emailVerified !== false,
+            // Whether this sign-in may sign up under that email. An address the provider says is
+            // unconfirmed is refused. Facebook does not say either way, so a Facebook email is not
+            // taken on trust: the page sends it a link to confirm (/api/signup/email-link).
+            verified: !!userData.email && userData.emailVerified !== false && provider !== 'facebook',
             provider,
             // Who signed in, so a finished sign-up can start their dashboard session (signupSessionGrant)
             userId: userRecord.id,

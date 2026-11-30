@@ -27,7 +27,72 @@ test('the sign-up sends the proof and no email of its own', () => {
 });
 
 test('the page keeps the proof the sign-in hands back', () => {
-  assert.match(js, /signupProof = userData\.signupProof/);
+  assert.match(js, /startWithProof\(\{ name, email, signupProof: userData\.signupProof \}\)/);
+  const at = js.indexOf('function startWithProof(');
+  assert.match(js.slice(at, js.indexOf('\n}', at)), /signupProof = proof;/);
+});
+
+// ── Signing up with a link sent by email ─────────────────────────────────────
+const dash = readFileSync(new URL('../public/dashboard/main.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const dashHtml = readFileSync(new URL('../public/dashboard/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+// A function's text, from its first line to the first line that closes it at the left margin
+const fn = (src, name) => { const at = src.indexOf(`function ${name}(`); assert.notEqual(at, -1, `${name} is gone`); return src.slice(at, src.indexOf('\n}', at)); };
+
+test('the page offers a link by email, and asks our server for it', () => {
+  assert.match(html, /<form id="email-link-form"/);
+  assert.match(html, /<input type="email" id="email-link-input"/);
+  assert.match(js, /\/api\/signup\/email-link`/);
+});
+
+test('a link opened from the email is only looked at until the button is pressed', () => {
+  const body = fn(js, 'showEmailConfirm');
+  const look = body.indexOf('/api/email-link/check`'), press = body.indexOf("addEventListener('click'"), use = body.indexOf('/api/signup/email-confirm`');
+  assert.ok(look !== -1 && press !== -1 && use !== -1, 'a step is missing');
+  assert.ok(look < press && press < use, 'the link is used up before the button is pressed');
+  assert.match(html, /<div id="email-confirm" hidden>/);
+});
+
+test('the token is taken out of the address bar before anything else', () => {
+  const at = js.indexOf('if (emailToken) {');
+  const block = js.slice(at, js.indexOf('} else if (socialToken)', at));
+  assert.ok(block.indexOf('replaceState') < block.indexOf('showEmailConfirm('), 'the token stays in the address bar');
+});
+
+test('a confirmed email carries on exactly as a sign-in does', () => {
+  assert.match(fn(js, 'showEmailConfirm'), /startWithProof\(\{ name: '', email: data\.email, signupProof: data\.signupProof, byEmail: true \}\)/);
+});
+
+test('a sign-in that gives an email but no proof is offered the link', () => {
+  assert.match(js, /if \(email\) offerEmailLink\(email, name\);/);
+});
+
+test('only the provider buttons start a provider sign-in', () => {
+  assert.match(js, /querySelectorAll\('\.btn-social\[data-provider\]'\)/);
+  assert.match(dash, /querySelectorAll\('\.btn-social\[data-provider\]'\)/);
+  assert.doesNotMatch(js, /querySelectorAll\('\.btn-social'\)/);
+  assert.doesNotMatch(dash, /querySelectorAll\('\.btn-social'\)/);
+});
+
+// ── Signing in to the dashboard with a link sent by email ────────────────────
+test('the dashboard offers a sign-in link by email', () => {
+  assert.match(dashHtml, /<form id="email-signin-form"/);
+  assert.match(dash, /\/api\/auth\/email-link`/);
+});
+
+test('a sign-in link is only looked at until the button is pressed', () => {
+  const body = fn(dash, 'showEmailSignin');
+  const look = body.indexOf('/api/email-link/check`'), press = body.indexOf("addEventListener('click'"), use = body.indexOf('/api/auth/email-signin`');
+  assert.ok(look !== -1 && press !== -1 && use !== -1, 'a step is missing');
+  assert.ok(look < press && press < use, 'the link is used up before the button is pressed');
+});
+
+test('the dashboard turns the grant into a session the way every sign-in does', () => {
+  assert.match(fn(dash, 'showEmailSignin'), /\?session_grant=\$\{encodeURIComponent\(data\.sessionGrant\)\}/);
+  assert.match(fn(dash, 'showEmailSignin'), /nonce: loginNonce\(true\)/);
+});
+
+test('no em dash in the words these pages add', () => {
+  for (const body of [fn(js, 'showEmailConfirm'), fn(js, 'offerEmailLink'), fn(dash, 'showEmailSignin')]) assert.doesNotMatch(body.replace(/\/\/.*$/gm, ''), /—/);
 });
 
 test('the first step cannot be passed without a sign-in', () => {

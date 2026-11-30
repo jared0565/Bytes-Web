@@ -151,6 +151,14 @@ function loginNonce(fresh = false) {
         return;
     }
 
+    // Opened from the link in a sign-in email. The token leaves the address bar at once.
+    const emailSignin = params.get('email_signin');
+    if (emailSignin) {
+        history.replaceState(null, '', window.location.pathname);
+        showEmailSignin(emailSignin);
+        return;
+    }
+
     // Post-OAuth 2FA steps
     if (step === 'verify-2fa' && pid) {
         history.replaceState(null, '', window.location.pathname);
@@ -187,6 +195,71 @@ function loginNonce(fresh = false) {
         document.getElementById('admin-key-section').style.display = 'block';
     }
 })();
+
+// --- Sign in with a link sent by email ---
+// For an account made with an email and no Google, Facebook or LinkedIn account. The reply is the
+// same whether or not the address has a chatbot, so the screen cannot be used to find out.
+(() => {
+    const form = document.getElementById('email-signin-form');
+    const input = document.getElementById('email-signin-input');
+    const btn = document.getElementById('email-signin-btn');
+    const status = document.getElementById('email-signin-status');
+    const say = (msg) => { status.textContent = msg || ''; status.style.display = msg ? 'block' : 'none'; };
+    const label = (text) => { (btn.querySelector('span') || btn).textContent = text; };
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const email = input.value.trim();
+        loginError.innerText = '';
+        say('');
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { loginError.innerText = 'Enter your email address.'; input.focus(); return; }
+        btn.disabled = true;
+        label('Sending…');
+        try {
+            const res = await fetch(`${API_BASE}/api/auth/email-link`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+            if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'We could not send the email. Please try again.');
+            say(`If ${email} has a chatbot, a sign-in link is on its way. It works once and lasts 15 minutes. If it is not there, look in your spam folder.`);
+            label('Send again');
+            setTimeout(() => { btn.disabled = false; }, 20000);
+        } catch (err) {
+            loginError.innerText = err.message === 'Failed to fetch' ? 'Could not reach our servers. Check your connection and try again.' : err.message;
+            label('Email me a sign-in link');
+            btn.disabled = false;
+        }
+    });
+})();
+
+// The page was opened from the link in a sign-in email. Nothing is used up until the button is
+// pressed: a mail scanner that opens every link must not spend it.
+async function showEmailSignin(token) {
+    const social = document.getElementById('social-login-section');
+    const section = document.getElementById('email-signin-section');
+    const back = (msg) => { section.style.display = 'none'; social.style.display = 'block'; loginError.innerText = msg || 'This sign-in link has expired or was already used. Ask for a new one below.'; };
+    social.style.display = 'none';
+    let link;
+    try {
+        const res = await fetch(`${API_BASE}/api/email-link/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+        if (!res.ok) return back();
+        link = await res.json();
+    } catch (_) { return back('Could not reach our servers. Check your connection and open the link again.'); }
+    // A sign-up link belongs on the onboarding page
+    if (link.kind !== 'signin') { window.location.replace(`/onboarding/?email_token=${encodeURIComponent(token)}`); return; }
+
+    document.getElementById('email-signin-text').textContent = `Sign in as ${link.email}.`;
+    section.style.display = 'block';
+    const btn = document.getElementById('email-signin-confirm');
+    btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        btn.textContent = 'Signing in…';
+        try {
+            const res = await fetch(`${API_BASE}/api/auth/email-signin`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, nonce: loginNonce(true) }) });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.sessionGrant) return back(data.error);
+            // The same last step as any other sign-in: the grant becomes this browser's session
+            window.location.replace(`${window.location.pathname}?session_grant=${encodeURIComponent(data.sessionGrant)}`);
+        } catch (_) { btn.disabled = false; btn.textContent = 'Sign in to my dashboard'; loginError.innerText = 'Could not reach our servers. Check your connection and try again.'; }
+    });
+    btn.focus();
+}
 
 // --- 2FA: Verify existing TOTP (returning member) ---
 function show2faVerify(pid) {
@@ -347,7 +420,8 @@ document.getElementById('totp-btn').addEventListener('click', async () => {
 document.getElementById('totp-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('totp-btn').click(); });
 
 // Social login buttons — redirect to OAuth with redirect=dashboard
-document.querySelectorAll('.btn-social').forEach(btn => {
+// Only the provider buttons: "Email me a sign-in link" shares their look and must not start a provider sign-in
+document.querySelectorAll('.btn-social[data-provider]').forEach(btn => {
     btn.addEventListener('click', async () => {
         const provider = btn.getAttribute('data-provider');
         // Preserve ?view= param across the OAuth round-trip
