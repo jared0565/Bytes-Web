@@ -162,6 +162,19 @@ pre { background: var(--ink-0); color: var(--mint); border-color: var(--line-str
 .ob-error a { color: #fecaca; font-weight: 600; }
 input[aria-invalid="true"] { border-color: rgba(248, 113, 113, 0.6) !important; }
 
+/* Step 1: "Continue with email" and the panel shown when the emailed link is opened */
+.email-link label { margin-bottom: 0.6rem; }
+.email-link-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.6rem; align-items: stretch; }
+.email-link-row .btn-social { width: auto; white-space: nowrap; padding-inline: 1.2rem; }
+.email-link-row .btn-social:disabled { opacity: 0.55; cursor: default; transform: none; }
+@media (max-width: 560px) {
+  .email-link-row { grid-template-columns: minmax(0, 1fr); }
+  .email-link-row .btn-social { width: 100%; }
+}
+.ob-status { margin: 0.75rem 0 0; padding: 0.7rem 0.9rem; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--ink-0); color: var(--text); font-size: 0.88rem; line-height: 1.5; overflow-wrap: anywhere; }
+.ob-status[hidden], #email-confirm[hidden], #signin-options[hidden] { display: none; }
+.ob-confirm-text { margin: 0 0 1.25rem; color: var(--text); font-size: 1rem; line-height: 1.6; overflow-wrap: anywhere; }
+
 /* Step 3: platform install tips */
 .ob-platforms { margin-top: 1.25rem; padding: 0.9rem 1.2rem; border-radius: 16px; border: 1px solid var(--line-strong); background: var(--ink-0); text-align: left; }
 .ob-platforms summary { cursor: pointer; font-weight: 600; color: var(--text); }

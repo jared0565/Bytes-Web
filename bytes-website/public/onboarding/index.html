@@ -26,7 +26,7 @@
     <meta name="twitter:image" content="https://web.bytesfx.com/og-trial.jpg">
     <meta name="twitter:image:alt" content="BytesFX: Your website's best salesperson. Start your 7-day free trial at web.bytesfx.com.">
     <link rel="stylesheet" href="style.css?v=6">
-    <link rel="stylesheet" href="theme.css?v=2">
+    <link rel="stylesheet" href="theme.css?v=3">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
@@ -74,6 +74,13 @@
 
                     <div class="form-card glass">
                         <h2 class="ob-card-title">Create your free account</h2>
+                        <!-- Shown when the page is opened from the link in a confirmation email -->
+                        <div id="email-confirm" hidden>
+                            <p class="ob-confirm-text" id="email-confirm-text"></p>
+                            <button id="btn-email-confirm" class="btn btn-primary" type="button">Confirm and continue</button>
+                        </div>
+
+                        <div id="signin-options">
                         <div class="social-login-group">
                             <button class="btn btn-social btn-google" data-provider="google">
                                 <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>
@@ -88,7 +95,21 @@
                                 Continue with LinkedIn
                             </button>
                         </div>
-                        <p class="ob-hint" id="signin-hint">Your chatbot is linked to the email on the account you choose. You'll use the same account to sign in to your dashboard.</p>
+
+                        <div class="divider"><span>or</span></div>
+
+                        <!-- The fourth way in: a link sent to a typed email. Opening it proves the address. -->
+                        <form id="email-link-form" class="email-link" novalidate>
+                            <label for="email-link-input">Continue with email</label>
+                            <div class="email-link-row">
+                                <input type="email" id="email-link-input" placeholder="you@yourbusiness.com" autocomplete="email" inputmode="email" aria-describedby="email-link-status">
+                                <button type="submit" id="btn-email-link" class="btn btn-social">Email me a link</button>
+                            </div>
+                        </form>
+                        <p class="ob-status" id="email-link-status" role="status" aria-live="polite" hidden></p>
+
+                        <p class="ob-hint" id="signin-hint">Your chatbot is linked to the email you sign up with. You'll use the same email or account to sign in to your dashboard.</p>
+                        </div>
                         <p class="ob-error" id="err-1" role="alert" hidden></p>
 
                         <!-- Shown once a sign-in comes back: the email is the account's own and cannot be typed -->
@@ -103,7 +124,7 @@
                                     <input type="text" id="client-name" placeholder="Jane Smith" autocomplete="name">
                                 </div>
                                 <div class="form-group">
-                                    <label for="client-email">Email from your sign-in</label>
+                                    <label for="client-email" id="client-email-label">Email from your sign-in</label>
                                     <input type="email" id="client-email" readonly aria-describedby="email-hint">
                                     <p class="ob-hint" id="email-hint">Your chatbot is linked to this email. To use another, sign in above with a different account.</p>
                                 </div>
@@ -254,7 +275,7 @@
         </main>
     </div>
 
-    <script src="main.js?v=6"></script>
+    <script src="main.js?v=7"></script>
 </body>
 
 </html>
