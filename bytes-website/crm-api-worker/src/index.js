@@ -2371,19 +2371,32 @@ function cleanDomainList(list) {
         .filter(d => DOMAIN_RE.test(d))
         .filter(d => !d.startsWith('*.') || getPublicSuffix(d.slice(2), { allowPrivateDomains: true }) !== d.slice(2)))].slice(0, 50);
 }
-// True only when a public DNS service says outright that the domain does not exist. A lookup that
-// fails, takes over three seconds or answers with something unreadable counts as "exists", so an
-// outage elsewhere cannot stop a sign-up. A registered domain with no website yet exists. A wildcard
-// is looked up as the domain it sits on. Only the domain is sent. This does not show who owns it.
+// Does a name have an address of this kind (A or AAAA)? true, false, or null when the public DNS
+// service could not say: it failed, took over three seconds or answered with something unreadable.
+async function dnsHasAddress(name, type) {
+    try {
+        const r = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${type}`, { headers: { Accept: 'application/dns-json' }, signal: AbortSignal.timeout(3000) });
+        if (!r.ok) return null;
+        const j = await r.json();
+        // 0 = answered, 3 = no such domain. Anything else (a server failure) is not an answer.
+        if (!j || (j.Status !== 0 && j.Status !== 3)) return null;
+        // 1 = A, 28 = AAAA. A name that only points at another name (CNAME) with no address has none.
+        return Array.isArray(j.Answer) && j.Answer.some(a => a && (a.type === 1 || a.type === 28));
+    } catch (_) { return null; }
+}
+// True only when a website has no address: neither the domain nor its "www." form answers with one.
+// "No such domain" alone is not enough to go on: a site whose DNS is hosted at Cloudflare answers
+// "exists, no records" for every sub-domain that is not there (measured on 30 Nov 2026), and so does
+// a registered domain with no website. A lookup that cannot answer counts as "has one", so an outage
+// elsewhere cannot stop a sign-up. A wildcard is looked up as the domain it sits on. Only the domain
+// is sent. This does not show who owns it, and a site that answers for every sub-domain passes any.
 async function domainMissing(domain) {
     const name = String(domain || '').replace(/^\*\./, '');
     if (!name) return false;
-    try {
-        const r = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=A`, { headers: { Accept: 'application/dns-json' }, signal: AbortSignal.timeout(3000) });
-        if (!r.ok) return false;
-        const j = await r.json();
-        return !!j && j.Status === 3; // 3 = NXDOMAIN, "no such domain"
-    } catch (_) { return false; }
+    // Most real sites answer the first lookup, so the other three are only made when it finds nothing
+    if (await dnsHasAddress(name, 'A') !== false) return false;
+    const rest = await Promise.all([dnsHasAddress(name, 'AAAA'), dnsHasAddress(`www.${name}`, 'A'), dnsHasAddress(`www.${name}`, 'AAAA')]);
+    return rest.every(found => found === false);
 }
 // "https://www.Shop.com/about" → "shop.com"; null unless it looks like a public hostname
 function siteDomain(v) {
