@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>BytesFX Agency Dashboard</title>
     <link rel="icon" type="image/png" href="/favicon.png">
-    <link rel="stylesheet" href="style.css?v=4">
+    <link rel="stylesheet" href="style.css?v=5">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 
@@ -391,6 +391,22 @@
                         <tbody id="mc-body"><tr><td colspan="7" class="mc-empty">Loading clients…</td></tr></tbody>
                     </table>
                 </div>
+
+                <!-- Emails that have signed up before: each can register once, until released here -->
+                <div class="ue-head">
+                    <h3 id="ue-title">Used emails</h3>
+                    <p>An email can create one chatbot, ever. It stays used after its client is deleted, along with other forms of the same address (a +tag, or dots in a Gmail name). Release one to let it sign up again.</p>
+                </div>
+                <div class="glass-panel mc-table-wrap">
+                    <table class="mc-table ue-table" aria-labelledby="ue-title">
+                        <thead><tr>
+                            <th scope="col">Email</th><th scope="col">Client it created</th><th scope="col">Used on</th>
+                            <th scope="col"><span class="sr-only">Actions</span></th>
+                        </tr></thead>
+                        <tbody id="ue-body"><tr><td colspan="4" class="mc-empty">Loading used emails…</td></tr></tbody>
+                    </table>
+                </div>
+                <p class="ue-msg" id="ue-msg" role="status" aria-live="polite"></p>
 
                 <!-- Client editor drawer -->
                 <div class="ld-drawer-backdrop" id="mc-backdrop" hidden></div>

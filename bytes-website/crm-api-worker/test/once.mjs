@@ -1,0 +1,156 @@
+// Every sign-up confirms its email by link, and an email registers once, ever.
+//
+// A Google or LinkedIn sign-in used to be proof enough of the email, so a sign-up could skip the
+// emailed link. And an email was only held while its chatbot lived: deleting the client freed it,
+// and "name+2@gmail.com" was a new address every time, so one person could take trial after trial.
+// Now:
+//   - no provider sign-in gives a proof; only the confirmed link does;
+//   - a sign-up leaves a mark that outlives the client, kept under one form of the address, so the
+//     other spellings of the same mailbox count as used too;
+//   - a used address is told so at once, with no email;
+//   - an admin can see the marks and lift one.
+import { DatabaseSync } from 'node:sqlite';
+const mod = await import('./src/index.js');
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE crm_settings (client_id TEXT PRIMARY KEY, default_campaign_mode TEXT, auto_approve_campaigns INTEGER, plan TEXT DEFAULT 'free', trial_started_at INTEGER DEFAULT 0, trial_ends_at INTEGER DEFAULT 0);
+CREATE TABLE users (id INTEGER PRIMARY KEY, social_id TEXT, provider TEXT, email TEXT UNIQUE, name TEXT, picture TEXT, created_at INTEGER);
+CREATE TABLE leads (id INTEGER PRIMARY KEY, client_id TEXT, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, is_verified INTEGER, verification_token TEXT, pipeline_stage TEXT, next_best_action TEXT, timestamp INTEGER, updated_at INTEGER, session_id TEXT);
+CREATE TABLE email_sequences (id INTEGER PRIMARY KEY, lead_id INTEGER, client_id TEXT, email_number INTEGER, subject TEXT, body TEXT, status TEXT, scheduled_for INTEGER);
+CREATE TABLE chat_logs (id INTEGER PRIMARY KEY, client_id TEXT, user_message TEXT, bot_response TEXT, timestamp INTEGER, session_id TEXT);`);
+const prep = (sql) => { let a = []; const o = { bind: (...x) => { a = x; return o; },
+  all: async () => ({ results: db.prepare(sql).all(...a) }), first: async () => db.prepare(sql).get(...a) ?? null,
+  run: async () => { const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } }; return o; };
+const kvs = () => { const mp = new Map(); return { mp, get: async k => mp.get(k) ?? null, put: async (k, v) => { mp.set(k, v); }, delete: async k => mp.delete(k),
+  list: async ({ prefix = '' } = {}) => ({ keys: [...mp.keys()].filter(k => k.startsWith(prefix)).map(name => ({ name })), list_complete: true }) }; };
+const OT = kvs(), CS = kvs();
+const env = { DB: { prepare: prep, batch: async s => { for (const x of s) await x.run(); } }, JWT_SECRET: 'x', OAUTH_STATE_SECRET: 's', OAUTH_TOKENS: OT, CLIENT_SETTINGS: CS, ADMIN_EMAILS: 'boss@bytesfx.com',
+  FILES: { delete: async () => {} }, GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gs', LINKEDIN_CLIENT_ID: 'lid', LINKEDIN_CLIENT_SECRET: 'ls',
+  FRONTEND_ONBOARDING_URL: 'https://web.test/onboarding/', FRONTEND_DASHBOARD_URL: 'https://web.test/dashboard/' };
+OT.mp.set('mail:default', JSON.stringify({ provider: 'resend', apiKey: 'test-key', fromEmail: 'contact@bytesfx.test', fromName: 'BytesFX' }));
+
+// The mail service and the sign-in providers, played here
+const sent = [];
+let who = {};
+globalThis.fetch = async (u, opt = {}) => {
+  u = String(u);
+  if (u.includes('dns-query')) throw new Error('no DNS in this suite');
+  if (u.startsWith('https://api.resend.com/')) { const b = JSON.parse(opt.body); sent.push({ to: b.to[0], subject: b.subject, html: b.html }); return new Response('{}'); }
+  return /token/i.test(u.split('?')[0]) ? new Response(JSON.stringify({ access_token: 'a' })) : new Response(JSON.stringify(who));
+};
+const ok = (l, c, x = '') => console.log(c ? 'PASS' : 'FAIL', l, x);
+let ip = 0;
+const call = async (method, path, body, tok) => { const h = { 'Content-Type': 'application/json', 'CF-Connecting-IP': `10.7.${Math.floor(++ip / 250)}.${ip % 250}` }; if (tok) h.Authorization = 'Bearer ' + tok;
+  const r = await mod.__app.fetch(new Request('http://x' + path, { method, headers: h, body: body && JSON.stringify(body), redirect: 'manual' }), env, { waitUntil() {} });
+  return [r.status, await r.clone().json().catch(() => ({})), r]; };
+const post = (path, body, tok) => call('POST', path, body, tok);
+const get = (path, tok) => call('GET', path, null, tok);
+const nonce = (c) => c.repeat(32);
+const tokenIn = (m) => { try { return new URL(m.html.match(/href="([^"]+)"/)[1]).searchParams.get('email_token') || ''; } catch { return ''; } };
+const anHourLater = () => [...OT.mp.keys()].filter(k => k.startsWith('rl:')).forEach(k => OT.mp.delete(k));
+const marks = () => [...OT.mp.keys()].filter(k => k.startsWith('email_used:')).map(k => k.slice(11)).sort().join();
+const proofs = () => [...OT.mp.keys()].filter(k => k.startsWith('signup_proof:')).length;
+// Asks for a link. Returns the status, the reply and how many emails went out.
+const ask = async (email) => { anHourLater(); const n = sent.length; const [st, j] = await post('/api/signup/email-link', { email }); return { st, j, mails: sent.length - n }; };
+// The whole sign-up for one address: link, confirm, register
+const signUp = async (email, clientId) => {
+  const a = await ask(email);
+  if (a.st !== 200 || !a.mails) return { st: a.st, j: a.j };
+  const [, c] = await post('/api/signup/email-confirm', { token: tokenIn(sent.at(-1)), nonce: nonce('n') });
+  const [st, j] = await post('/api/register', { clientId, signupProof: c.signupProof, settings: { companyName: clientId, website: `${clientId}.com` } });
+  return { st, j };
+};
+const admin = await mod.signJWT({ role: 'admin' }, 'x'), client = await mod.signJWT({ role: 'client', clientId: 'amy-1234' }, 'x');
+await get('/api/leads', admin); // creates the sales tables a client deletion clears
+
+// ── A provider sign-in is not proof of the email ─────────────────────────────
+const signIn = async (provider, user, n) => {
+  who = user;
+  const [, , start] = await get(`/api/auth/${provider}?n=${n}`);
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  const [, , back] = await get(`/api/auth/${provider}/callback?code=c&state=${encodeURIComponent(state)}`);
+  const token = new URL(back.headers.get('location')).searchParams.get('social_token');
+  return (await get(`/api/auth/exchange?token=${token}&nonce=${n}`))[1];
+};
+const gg = await signIn('google', { id: 'g1', email: 'gus@example.com', verified_email: true, name: 'Gus' }, nonce('g'));
+ok('a Google sign-in with a confirmed email hands back the name and email, and no proof', gg.email === 'gus@example.com' && gg.name === 'Gus' && !gg.signupProof && proofs() === 0, JSON.stringify(gg));
+const li = await signIn('linkedin', { sub: 'l1', email: 'lia@example.com', email_verified: true, name: 'Lia' }, nonce('l'));
+ok('a LinkedIn sign-in hands back no proof either', li.email === 'lia@example.com' && !li.signupProof && proofs() === 0, JSON.stringify(li));
+let [st, j] = await post('/api/register', { clientId: 'gus-1234', settings: { companyName: 'Gus', website: 'gus.com' } });
+ok('so a sign-up straight after a sign-in is refused, and told to confirm the email', st === 401 && j.needsSignIn === true && /confirm your email/i.test(j.error) && !CS.mp.has('client:gus-1234'), `${st} ${JSON.stringify(j)}`);
+let r = await signUp('gus@example.com', 'gus-1234');
+ok('the same address signs up once its link is confirmed', r.st === 200 && OT.mp.get('email_client:gus@example.com') === 'gus-1234', `${r.st} ${JSON.stringify(r.j)}`);
+
+// ── A sign-up leaves a mark ──────────────────────────────────────────────────
+r = await signUp('A.my+Shop@Gmail.com', 'amy-1234');
+ok('(the sign-up worked)', r.st === 200, `${r.st} ${JSON.stringify(r.j)}`);
+const mark = JSON.parse(OT.mp.get('email_used:amy@gmail.com') || 'null');
+ok('the mark is kept under one form of the address, with the address as typed and its client', mark?.email === 'a.my+shop@gmail.com' && mark?.clientId === 'amy-1234' && mark?.at > 0, `${marks()} ${JSON.stringify(mark)}`);
+
+// ── Other spellings of the same mailbox ──────────────────────────────────────
+for (const [email, why] of [['amy@gmail.com', 'without the dots and the tag'], ['a.m.y@gmail.com', 'other dots'], ['amy+two@gmail.com', 'another tag'], ['AMY@googlemail.com', 'Gmail\'s other domain']]) {
+  r = await ask(email);
+  ok(`a look-alike is told at once that the address is used, and sent nothing (${why})`, r.st === 409 && r.j.used === true && /already been used/i.test(r.j.error) && r.mails === 0, `${email}: ${r.st} ${JSON.stringify(r.j)} mails ${r.mails}`);
+}
+r = await ask('a.my+shop@gmail.com');
+ok('the owner typing their own address is still sent a sign-in link', r.st === 200 && r.j.success === true && r.mails === 1 && /sign-in link/i.test(sent.at(-1).subject), `${r.st} ${JSON.stringify(r.j)} ${sent.at(-1)?.subject}`);
+ok('no em dash in the notice', !/—/.test(mark ? (await ask('amy@gmail.com')).j.error : '—'));
+// Outside Gmail a dot is part of the address; a tag is not
+r = await signUp('bob.ray@site.com', 'bob-1234');
+ok('(a second sign-up worked)', r.st === 200 && marks().includes('bob.ray@site.com'), `${r.st} ${marks()}`);
+r = await ask('bobray@site.com');
+ok('outside Gmail, an address without the dot is another mailbox and may sign up', r.st === 200 && r.mails === 1 && /create your BytesFX chatbot/i.test(sent.at(-1).subject), `${r.st} ${JSON.stringify(r.j)}`);
+r = await ask('bob.ray+promo@site.com');
+ok('but a tag is dropped everywhere', r.st === 409 && r.j.used === true && r.mails === 0, `${r.st} ${JSON.stringify(r.j)}`);
+
+// ── Deleting the client does not free the email ──────────────────────────────
+[st, j] = await call('DELETE', '/api/admin/clients/amy-1234', { confirm: 'amy-1234' }, admin);
+ok('(the client is deleted, and its sign-in link with it)', st === 200 && !OT.mp.has('email_client:a.my+shop@gmail.com') && !CS.mp.has('client:amy-1234'), `${st} ${JSON.stringify(j)}`);
+ok('the mark outlives the client', !!OT.mp.get('email_used:amy@gmail.com'), marks());
+r = await ask('a.my+shop@gmail.com');
+ok('the same address cannot ask for a sign-up link again', r.st === 409 && r.j.used === true && r.mails === 0, `${r.st} ${JSON.stringify(r.j)}`);
+r = await ask('amy@gmail.com');
+ok('nor can a look-alike of it', r.st === 409 && r.j.used === true && r.mails === 0, `${r.st} ${JSON.stringify(r.j)}`);
+// A link sent before the address was used, and a proof left over from before
+OT.mp.set('email_link:77777777-2222-4333-8444-555555555555', JSON.stringify({ kind: 'signup', email: 'amy+late@gmail.com' }));
+[st, j] = await post('/api/signup/email-confirm', { token: '77777777-2222-4333-8444-555555555555', nonce: nonce('a') });
+ok('a link that was already out gives no proof', st === 409 && j.used === true && !j.signupProof, `${st} ${JSON.stringify(j)}`);
+OT.mp.set('signup_proof:88888888-2222-4333-8444-555555555555', JSON.stringify({ email: 'a.m.y@gmail.com' }));
+[st, j] = await post('/api/register', { clientId: 'amy-again', signupProof: '88888888-2222-4333-8444-555555555555', settings: { companyName: 'Amy', website: 'amy-again.com' } });
+ok('and a proof that was already out creates nothing', st === 409 && j.used === true && !CS.mp.has('client:amy-again') && !OT.mp.has('email_client:a.m.y@gmail.com'), `${st} ${JSON.stringify(j)}`);
+
+// ── Owners from before the marks existed ─────────────────────────────────────
+OT.mp.set('email_client:old.owner@site.com', 'old-1'); CS.mp.set('client:old-1', '{}');
+OT.mp.set('email_client:older@site.com', 'old-2'); CS.mp.set('client:old-2', '{}');
+db.exec("INSERT INTO crm_settings (client_id, plan) VALUES ('old-1','free'),('old-2','free')");
+[st, j] = await call('DELETE', '/api/admin/clients/old-2', { confirm: 'old-2' }, admin);
+ok('deleting a client from before leaves its owner\'s mark', st === 200 && !!OT.mp.get('email_used:older@site.com'), `${st} ${marks()}`);
+ok('(the other one has no mark yet)', !OT.mp.get('email_used:old.owner@site.com'), marks());
+[st, j] = await get('/api/admin/clients', admin);
+ok('opening the client list marks every owner there is', st === 200 && JSON.parse(OT.mp.get('email_used:old.owner@site.com') || '{}').clientId === 'old-1', `${st} ${marks()}`);
+r = await ask('old.owner+x@site.com');
+ok('so a look-alike of an older owner is refused too', r.st === 409 && r.j.used === true, `${r.st} ${JSON.stringify(r.j)}`);
+
+// ── The admin's list, and lifting a mark ─────────────────────────────────────
+[st, j] = await get('/api/admin/used-emails', client);
+ok('a client cannot see the used emails', st === 403 && !j.emails, `${st} ${JSON.stringify(j)}`);
+[st, j] = await get('/api/admin/used-emails');
+ok('nor can someone who is not signed in', st === 401, `${st}`);
+[st, j] = await get('/api/admin/used-emails', admin);
+const row = (e) => (j.emails || []).find(x => x.email === e);
+ok('an admin sees each used email, the client it made, and whether that chatbot is still there', st === 200 && j.emails.length === 5 && row('a.my+shop@gmail.com')?.clientId === 'amy-1234' && row('a.my+shop@gmail.com')?.live === '' && row('bob.ray@site.com')?.live === 'bob-1234', `${st} ${JSON.stringify(j)}`);
+[st, j] = await post('/api/admin/used-emails/release', { email: 'amy@gmail.com' }, client);
+ok('a client cannot release an email', st === 403 && !!OT.mp.get('email_used:amy@gmail.com'), `${st}`);
+[st, j] = await post('/api/admin/used-emails/release', { email: 'bob.ray@site.com' }, admin);
+ok('an email whose chatbot is still there is not released', st === 409 && /bob-1234/.test(j.error) && !!OT.mp.get('email_used:bob.ray@site.com'), `${st} ${JSON.stringify(j)}`);
+[st, j] = await post('/api/admin/used-emails/release', { email: 'never@site.com' }, admin);
+ok('an email that was never used has nothing to release', st === 404, `${st} ${JSON.stringify(j)}`);
+[st, j] = await post('/api/admin/used-emails/release', { email: 'not-an-email' }, admin);
+ok('a bad address is refused', st === 400, `${st}`);
+[st, j] = await post('/api/admin/used-emails/release', { email: 'amy@gmail.com' }, admin);
+ok('an admin releases the email of a deleted client, under any spelling of it', st === 200 && j.success === true && !OT.mp.get('email_used:amy@gmail.com'), `${st} ${JSON.stringify(j)} ${marks()}`);
+r = await signUp('amy@gmail.com', 'amy-5678');
+ok('and it can sign up again', r.st === 200 && OT.mp.get('email_client:amy@gmail.com') === 'amy-5678' && JSON.parse(OT.mp.get('email_used:amy@gmail.com')).clientId === 'amy-5678', `${r.st} ${JSON.stringify(r.j)}`);
+
+// ── Admins ───────────────────────────────────────────────────────────────────
+r = await ask('boss+x@bytesfx.com');
+ok('nothing above made a client it should not have', [...CS.mp.keys()].sort().join() === 'client:amy-5678,client:bob-1234,client:gus-1234,client:old-1', [...CS.mp.keys()].sort().join());

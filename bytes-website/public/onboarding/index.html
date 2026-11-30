@@ -26,7 +26,7 @@
     <meta name="twitter:image" content="https://web.bytesfx.com/og-trial.jpg">
     <meta name="twitter:image:alt" content="BytesFX: Your website's best salesperson. Start your 7-day free trial at web.bytesfx.com.">
     <link rel="stylesheet" href="style.css?v=6">
-    <link rel="stylesheet" href="theme.css?v=3">
+    <link rel="stylesheet" href="theme.css?v=4">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
@@ -98,7 +98,8 @@
 
                         <div class="divider"><span>or</span></div>
 
-                        <!-- The fourth way in: a link sent to a typed email. Opening it proves the address. -->
+                        <!-- Every sign-up goes through this: a link sent to the email. Opening it proves the
+                             address. The three buttons above only fill the email in. -->
                         <form id="email-link-form" class="email-link" novalidate>
                             <label for="email-link-input">Continue with email</label>
                             <div class="email-link-row">
@@ -108,7 +109,7 @@
                         </form>
                         <p class="ob-status" id="email-link-status" role="status" aria-live="polite" hidden></p>
 
-                        <p class="ob-hint" id="signin-hint">Your chatbot is linked to the email you sign up with. You'll use the same email or account to sign in to your dashboard.</p>
+                        <p class="ob-hint" id="signin-hint">We email you a link to confirm your address, whichever way you start. Your chatbot is linked to that email, and you use it to sign in to your dashboard.</p>
                         </div>
                         <p class="ob-error" id="err-1" role="alert" hidden></p>
 
@@ -275,7 +276,15 @@
         </main>
     </div>
 
-    <script src="main.js?v=7"></script>
+    <!-- Shown at once when an email that has registered before asks to sign up again -->
+    <dialog id="used-notice" class="ob-notice" aria-labelledby="used-notice-title" aria-describedby="used-notice-text">
+        <h2 id="used-notice-title">This email has already been used</h2>
+        <p id="used-notice-text"></p>
+        <p class="ob-notice-more">Already have a chatbot? <a href="/dashboard/">Sign in to your dashboard</a></p>
+        <button type="button" id="used-notice-close" class="btn btn-primary">Use another email</button>
+    </dialog>
+
+    <script src="main.js?v=8"></script>
 </body>
 
 </html>

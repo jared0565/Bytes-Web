@@ -3899,6 +3899,8 @@ async function loadClients(keepDrawer = false) {
     document.getElementById('mc-client-ids').innerHTML = MC.list.map(c => `<option value="${escapeHtml(c.clientId)}">${escapeHtml(c.companyName || '')}</option>`).join('');
     renderClients();
     if (keepDrawer && MC.open) mcFillHeader(MC.list.find(c => c.clientId === MC.open));
+    // After the client list: loading that list is what marks owners who signed up before the marks existed
+    loadUsedEmails();
 }
 
 function mcFiltered() {
@@ -4614,4 +4616,42 @@ document.getElementById('mc-del-btn')?.addEventListener('click', async (e) => {
         closeClientDrawer();
         await loadClients();
     } catch (err) { msg.textContent = `Not deleted: ${err.message}`; e.target.disabled = false; }
+});
+
+// ─── Manage Clients: emails that have signed up before ────────────────────────
+// An email registers once. This lists the used ones and lets an admin release one whose client is gone.
+async function loadUsedEmails() {
+    const body = document.getElementById('ue-body');
+    if (!body) return;
+    try {
+        const res = await apiFetch(`${API_BASE}/api/admin/used-emails`);
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        const list = d.emails || [];
+        if (!list.length) { body.innerHTML = '<tr><td colspan="4" class="mc-empty">No email has signed up yet.</td></tr>'; return; }
+        body.innerHTML = list.map(e => `
+            <tr>
+                <td data-label="Email"><div class="mc-name">${escapeHtml(e.email)}</div>${e.key && e.key !== e.email ? `<div class="mc-sub">counted as ${escapeHtml(e.key)}</div>` : ''}</td>
+                <td data-label="Client it created"><span class="mc-sub">${e.clientId ? `<code>${escapeHtml(e.clientId)}</code>` : 'unknown'}${e.live ? '' : ' · deleted'}</span></td>
+                <td data-label="Used on"><span class="mc-sub">${e.at ? new Date(e.at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : 'unknown'}</span></td>
+                <td>${e.live ? '<span class="mc-sub">Has a chatbot</span>' : `<button type="button" class="cl-btn" data-release="${escapeHtml(e.email)}">Release</button>`}</td>
+            </tr>`).join('');
+    } catch (err) {
+        body.innerHTML = `<tr><td colspan="4" class="mc-empty">Could not load used emails: ${escapeHtml(err.message)}</td></tr>`;
+    }
+}
+document.getElementById('ue-body')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-release]');
+    if (!btn) return;
+    const email = btn.getAttribute('data-release'), msg = document.getElementById('ue-msg');
+    if (!confirm(`Release ${email}? It will be able to create a new chatbot, with a new free trial.`)) return;
+    btn.disabled = true;
+    msg.textContent = 'Releasing…';
+    try {
+        const res = await apiFetch(`${API_BASE}/api/admin/used-emails/release`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        msg.textContent = `Released ${email}. It can sign up again.`;
+        await loadUsedEmails();
+    } catch (err) { msg.textContent = `Not released: ${err.message}`; btn.disabled = false; }
 });

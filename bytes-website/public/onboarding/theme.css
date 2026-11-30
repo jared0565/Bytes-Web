@@ -173,6 +173,15 @@ input[aria-invalid="true"] { border-color: rgba(248, 113, 113, 0.6) !important; 
 }
 .ob-status { margin: 0.75rem 0 0; padding: 0.7rem 0.9rem; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--ink-0); color: var(--text); font-size: 0.88rem; line-height: 1.5; overflow-wrap: anywhere; }
 .ob-status[hidden], #email-confirm[hidden], #signin-options[hidden] { display: none; }
+/* The "already used" notice: a small dialog over the page */
+.ob-notice { position: fixed; inset: 0; margin: auto; height: fit-content; max-height: calc(100vh - 2rem); overflow-y: auto; width: min(26rem, calc(100vw - 2rem)); padding: 1.75rem; border: 1px solid var(--line-strong); border-radius: 20px; background: var(--ink-1, #0b1a1f); color: var(--text); box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 181, 71, 0.08); }
+.ob-notice::backdrop { background: rgba(3, 10, 12, 0.72); }
+.ob-notice:not([open]) { display: none; }
+.ob-notice h2 { margin: 0 0 0.75rem; font-family: var(--font-display); font-size: 1.3rem; line-height: 1.25; letter-spacing: -0.02em; }
+.ob-notice p { margin: 0 0 1rem; color: var(--text-dim); font-size: 0.95rem; line-height: 1.6; overflow-wrap: anywhere; }
+.ob-notice .ob-notice-more { font-size: 0.88rem; }
+.ob-notice a { color: var(--amber); }
+.ob-notice .btn { width: 100%; border: 0; cursor: pointer; }
 .ob-confirm-text { margin: 0 0 1.25rem; color: var(--text); font-size: 1rem; line-height: 1.6; overflow-wrap: anywhere; }
 
 /* Step 3: platform install tips */

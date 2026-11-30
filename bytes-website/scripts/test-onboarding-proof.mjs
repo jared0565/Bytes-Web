@@ -1,6 +1,7 @@
 // A sign-up links the new chatbot to an email, and that link is what the dashboard sign-in trusts.
-// The onboarding page used to send whatever email was typed into its form. It now sends the proof a
-// Google, Facebook or LinkedIn sign-in left with it, and the server takes the email from that proof.
+// The onboarding page used to send whatever email was typed into its form. It now sends the proof
+// that confirming the emailed link left with it, and the server takes the email from that proof.
+// A Google, Facebook or LinkedIn sign-in only fills the email in.
 //
 // The server side is tested in crm-api-worker/test/proof.mjs. This guards the page's side of it: a
 // page that went back to sending a typed email would be refused by the server, and nobody could
@@ -26,8 +27,8 @@ test('the sign-up sends the proof and no email of its own', () => {
   assert.doesNotMatch(body, /ownerEmail|registrationData\.email/);
 });
 
-test('the page keeps the proof the sign-in hands back', () => {
-  assert.match(js, /startWithProof\(\{ name, email, signupProof: userData\.signupProof \}\)/);
+test('the page keeps the proof the confirmed link hands back, and takes none from a sign-in', () => {
+  assert.doesNotMatch(js, /userData\.signupProof/);
   const at = js.indexOf('function startWithProof(');
   assert.match(js.slice(at, js.indexOf('\n}', at)), /signupProof = proof;/);
 });
@@ -58,8 +59,39 @@ test('the token is taken out of the address bar before anything else', () => {
   assert.ok(block.indexOf('replaceState') < block.indexOf('showEmailConfirm('), 'the token stays in the address bar');
 });
 
-test('a confirmed email carries on exactly as a sign-in does', () => {
-  assert.match(fn(js, 'showEmailConfirm'), /startWithProof\(\{ name: '', email: data\.email, signupProof: data\.signupProof, byEmail: true \}\)/);
+test('a confirmed email starts the sign-up with its proof', () => {
+  assert.match(fn(js, 'showEmailConfirm'), /startWithProof\(\{ name: '', email: data\.email, signupProof: data\.signupProof \}\)/);
+});
+
+// Every sign-up confirms its email by link: a sign-in is only a shortcut that fills the address in
+test('a sign-in never starts the sign-up by itself', () => {
+  const at = js.indexOf('} else if (socialToken) {');
+  const block = js.slice(at, js.indexOf("} else if (params.get('social_error'))", at));
+  assert.doesNotMatch(block, /startWithProof\(/);
+  assert.match(block, /if \(email\) offerEmailLink\(email, name\);/);
+});
+
+test('the name a sign-in gave is kept for the address it came with, and used once', () => {
+  assert.match(fn(js, 'offerEmailLink'), /keepName\(email, name\);/);
+  const body = fn(js, 'nameKeptFor');
+  assert.match(body, /localStorage\.removeItem\(NAME_KEY\)/);
+  assert.match(body, /kept\.email === String\(email\)\.toLowerCase\(\) \? kept\.name : ''/);
+});
+
+// An email registers once: a used one is told so at once, in a notice over the page
+test('a used email is shown the notice, from each place the server can say so', () => {
+  assert.match(html, /<dialog id="used-notice"/);
+  assert.match(html, /id="used-notice-close"/);
+  assert.match(js, /if \(res\.status === 409 && refused\.used\) \{[\s\S]{0,200}return showUsedNotice\(refused\.error\);/);
+  assert.match(fn(js, 'showEmailConfirm'), /res\.status === 409 && data\.used[^\n]*showUsedNotice\(data\.error\)/);
+  assert.match(js, /if \(err\.used\) showUsedNotice\(err\.error\);/);
+});
+
+test('the admin can see the used emails and release one', () => {
+  assert.match(dashHtml, /<tbody id="ue-body">/);
+  assert.match(fn(dash, 'loadUsedEmails'), /\/api\/admin\/used-emails`/);
+  assert.match(dash, /\/api\/admin\/used-emails\/release`/);
+  assert.match(fn(dash, 'loadClients'), /loadUsedEmails\(\);/);
 });
 
 test('a sign-in that gives an email but no proof is offered the link', () => {
@@ -92,7 +124,7 @@ test('the dashboard turns the grant into a session the way every sign-in does', 
 });
 
 test('no em dash in the words these pages add', () => {
-  for (const body of [fn(js, 'showEmailConfirm'), fn(js, 'offerEmailLink'), fn(dash, 'showEmailSignin')]) assert.doesNotMatch(body.replace(/\/\/.*$/gm, ''), /—/);
+  for (const body of [fn(js, 'showEmailConfirm'), fn(js, 'offerEmailLink'), fn(js, 'showUsedNotice'), fn(dash, 'showEmailSignin'), fn(dash, 'loadUsedEmails'), html.slice(html.indexOf('<dialog id="used-notice"'))]) assert.doesNotMatch(body.replace(/\/\/.*$/gm, ''), /—/);
 });
 
 test('the first step cannot be passed without a sign-in', () => {

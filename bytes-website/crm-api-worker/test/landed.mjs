@@ -1,6 +1,6 @@
 // Someone who has just signed up lands in their dashboard signed in.
 //
-// The sign-in on the onboarding page proved the email but never started a dashboard session, so the
+// Confirming the email on the onboarding page proved it but never started a dashboard session, so the
 // last step of onboarding sent the new client to the sign-in screen to sign in a second time. The
 // end of a sign-up now hands the page the same short-lived grant a dashboard sign-in ends with.
 import { DatabaseSync } from 'node:sqlite';
@@ -18,9 +18,13 @@ const kvs = () => { const mp = new Map(); return { mp, get: async k => mp.get(k)
 const OT = kvs(), CS = kvs();
 const env = { DB: { prepare: prep, batch: async s => Promise.all(s.map(x => x.run())) }, JWT_SECRET: 'x', OAUTH_STATE_SECRET: 's', OAUTH_TOKENS: OT, CLIENT_SETTINGS: CS,
   GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gs', FRONTEND_ONBOARDING_URL: 'https://d/onboarding/', FRONTEND_DASHBOARD_URL: 'https://d/dashboard/' };
-let gUser = {};
-// Google, played here. The website lookup gets no answer, which lets every address through.
-globalThis.fetch = async (u) => { u = String(u); if (u.includes('dns-query')) throw new Error('no DNS in this suite'); return u.includes('token') ? new Response(JSON.stringify({ access_token: 'a' })) : new Response(JSON.stringify(gUser)); };
+OT.mp.set('mail:default', JSON.stringify({ provider: 'resend', apiKey: 'test-key', fromEmail: 'contact@bytesfx.test', fromName: 'BytesFX' }));
+// The mail service, played here: it keeps the newest email. The website lookup gets no answer,
+// which lets every address through.
+let lastMail = '';
+globalThis.fetch = async (u, opt = {}) => { u = String(u); if (u.includes('dns-query')) throw new Error('no DNS in this suite');
+  if (u.startsWith('https://api.resend.com/')) { lastMail = JSON.parse(opt.body).html; return new Response('{}'); }
+  throw new Error(`unexpected call to ${u}`); };
 const ok = (l, c, x = '') => console.log(c ? 'PASS' : 'FAIL', l, x);
 let ip = 0;
 const call = async (method, path, body, tok) => { const h = { 'Content-Type': 'application/json', 'CF-Connecting-IP': `10.5.0.${++ip}` }; if (tok) h.Authorization = 'Bearer ' + tok;
@@ -28,16 +32,13 @@ const call = async (method, path, body, tok) => { const h = { 'Content-Type': 'a
 const get = async (path, tok) => { const r = await call('GET', path, null, tok); return [r.status, await r.json().catch(() => ({}))]; };
 const post = async (path, body) => { const r = await call('POST', path, body); return [r.status, await r.json().catch(() => ({}))]; };
 let seq = 0;
-// One Google sign-in from the onboarding page, then the sign-up itself. Returns the browser's nonce
-// and what the sign-up answered.
+// One email confirmed by its link from the onboarding page, then the sign-up itself. Returns the
+// browser's nonce and what the sign-up answered.
 async function signUp(user, clientId) {
-  gUser = user;
   const nonce = `n${String(++seq).padStart(3, '0')}${'a'.repeat(28)}`;
-  const start = await call('GET', `/api/auth/google?n=${nonce}`);
-  const state = new URL(start.headers.get('location')).searchParams.get('state');
-  const back = await call('GET', `/api/auth/google/callback?code=c&state=${encodeURIComponent(state)}`);
-  const token = new URL(back.headers.get('location')).searchParams.get('social_token');
-  const [, me] = await get(`/api/auth/exchange?token=${token}&nonce=${nonce}`);
+  await post('/api/signup/email-link', { email: user.email });
+  const token = new URL(lastMail.match(/href="([^"]+)"/)[1]).searchParams.get('email_token');
+  const [, me] = await post('/api/signup/email-confirm', { token, nonce });
   const [st, reg] = await post('/api/register', { clientId, signupProof: me.signupProof, settings: { companyName: clientId, website: `${clientId}.com` } });
   return { nonce, st, reg };
 }
