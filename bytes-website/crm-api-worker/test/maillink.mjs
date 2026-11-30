@@ -5,7 +5,8 @@
 // although Facebook does not say whether the email is confirmed. Now:
 //   - the onboarding page can send a link to a typed email; opening it and pressing the button is
 //     the proof, and the sign-up carries on as after a Google sign-in;
-//   - a Facebook sign-in gives no proof by itself, and its email goes through the same link;
+//   - no provider sign-in gives a proof by itself any more (see once.mjs): its email goes through
+//     the same link;
 //   - the dashboard can send a sign-in link, so an account made this way can be signed in to.
 import { DatabaseSync } from 'node:sqlite';
 const mod = await import('./src/index.js');
@@ -175,7 +176,7 @@ const signIn = async (provider, user, n) => {
 const fb = await signIn('facebook', { id: 'fb1', email: 'hana@example.com', name: 'Hana' }, nonce('f'));
 ok('a Facebook sign-in hands back the email and no proof', fb.email === 'hana@example.com' && fb.provider === 'facebook' && !fb.signupProof, JSON.stringify(fb));
 const gg = await signIn('google', { id: 'g9', email: 'ivan@example.com', verified_email: true, name: 'Ivan' }, nonce('g'));
-ok('a Google sign-in still hands back a proof', !!gg.signupProof, JSON.stringify(gg));
+ok('a Google sign-in hands back the email and no proof either', gg.email === 'ivan@example.com' && gg.name === 'Ivan' && !gg.signupProof && ![...OT.mp.keys()].some(k => k.startsWith('signup_proof:')), JSON.stringify(gg));
 sent.length = 0;
 [st, j] = await post('/api/signup/email-link', { email: fb.email });
 [st, j] = await post('/api/signup/email-confirm', { token: tokenIn(lastLink()), nonce: nonce('f') });

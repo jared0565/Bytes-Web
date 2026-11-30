@@ -610,19 +610,22 @@ app.post('/api/register', async (c) => {
         return c.json({ error: 'Client already registered' }, 409);
     }
 
-    // The owner's email comes from the proof a Google, Facebook or LinkedIn sign-in left on the server
-    // (see /api/auth/exchange), never from the request: the email is linked to this client below, and
-    // that link is what a dashboard sign-in trusts. A typed email could be anyone's.
+    // The owner's email comes from the proof a confirmed email link left on the server (see
+    // /api/signup/email-confirm), never from the request: the email is linked to this client below,
+    // and that link is what a dashboard sign-in trusts. A typed email could be anyone's. A Google,
+    // Facebook or LinkedIn sign-in gives no proof: every sign-up confirms its email by link.
     const proofKey = typeof signupProof === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(signupProof) ? `signup_proof:${signupProof}` : '';
     let proof = null;
     try { proof = proofKey ? JSON.parse(await c.env.OAUTH_TOKENS.get(proofKey) || 'null') : null; } catch (_) { proof = null; }
-    if (!proof) return c.json({ error: 'Sign in with Google, Facebook or LinkedIn to create your chatbot.', needsSignIn: true }, 401);
+    if (!proof) return c.json({ error: 'Confirm your email to create your chatbot.', needsSignIn: true }, 401);
 
     // One account per email — an existing owner signs in instead (and their login can't be re-pointed)
     const safeEmail = typeof proof.email === 'string' ? proof.email.toLowerCase().trim() : '';
     if (safeEmail && await c.env.OAUTH_TOKENS.get(`email_client:${safeEmail}`)) {
         return c.json({ error: 'This email already has a chatbot. Sign in to your dashboard instead.', hasSetup: true }, 409);
     }
+    // And an email registers once, ever: a deleted client does not free it (see canonicalEmail)
+    if (safeEmail && await emailUsed(c.env, safeEmail)) return c.json({ error: USED_EMAIL_ERROR, used: true }, 409);
 
     // Don't overwrite an existing client
     const existing = await c.env.DB.prepare('SELECT client_id FROM crm_settings WHERE client_id = ?').bind(clientId).first();
@@ -666,6 +669,7 @@ app.post('/api/register', async (c) => {
     // Store email→clientId mapping: returning-user detection and client dashboard login
     if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
         await c.env.OAUTH_TOKENS.put(`email_client:${safeEmail}`, clientId);
+        await markEmailUsed(c.env, safeEmail, clientId);
     }
     // The proof has done its job. It is kept until here so a sign-up refused above (a missing
     // website, a taken ID) can be corrected and sent again without signing in a second time.
@@ -742,9 +746,9 @@ app.get('/api/check-setup', async (c) => {
 });
 
 // ─── Sign-up and sign-in by a link sent by email ─────────────────────────────
-// A sign-up needs proof of the email (see /api/register). A Google or LinkedIn sign-in gives one.
-// So does this: we send a link to the address, and whoever opens it and presses the button on the
-// page has shown the mailbox is theirs. The same kind of link signs an owner in to the dashboard,
+// A sign-up needs proof of the email (see /api/register), and this is the only thing that gives
+// one: we send a link to the address, and whoever opens it and presses the button on the page has
+// shown the mailbox is theirs. The same kind of link signs an owner in to the dashboard,
 // so an account made this way can be signed in to. Admins never sign in by link: they keep their
 // provider sign-in and 2FA.
 //
@@ -762,6 +766,29 @@ const typedEmail = (v) => { const e = typeof v === 'string' ? v.trim().toLowerCa
 const isAdminEmail = (env, email) => (env.ADMIN_EMAILS || '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean).includes(email);
 // "erin@example.com" → "er••@example.com": enough to recognise your own address
 const maskEmail = (email) => { const at = email.lastIndexOf('@'), name = email.slice(0, at); return `${name.slice(0, 2)}${'•'.repeat(Math.min(6, Math.max(1, name.length - 2)))}${email.slice(at)}`; };
+
+// An email registers once, ever. Each sign-up leaves a mark that outlives the client: deleting the
+// client keeps it, and only an admin can lift it (/api/admin/used-emails/release). The mark is kept
+// under one form of the address, so the other spellings of the same mailbox count as used too:
+// anything after a "+" is dropped, and for Gmail the dots are dropped as well.
+const USED_EMAIL_ERROR = 'This email address, or another form of it, has already been used to create a BytesFX chatbot. It cannot be used to create another.';
+function canonicalEmail(email) {
+    const e = String(email || '').trim().toLowerCase(), at = e.lastIndexOf('@');
+    if (at < 1) return e;
+    let name = e.slice(0, at).split('+')[0], domain = e.slice(at + 1);
+    if (domain === 'googlemail.com') domain = 'gmail.com';
+    if (domain === 'gmail.com') name = name.replace(/\./g, '');
+    return name ? `${name}@${domain}` : e;
+}
+const usedEmailKey = (email) => `email_used:${canonicalEmail(email)}`;
+const emailUsed = async (env, email) => !!(await env.OAUTH_TOKENS.get(usedEmailKey(email)));
+// Leaves the mark, unless one is there already (the first use is the one worth keeping)
+async function markEmailUsed(env, email, clientId) {
+    const key = usedEmailKey(email);
+    if (!EMAIL_ADDRESS_RE.test(email) || await env.OAUTH_TOKENS.get(key)) return false;
+    await env.OAUTH_TOKENS.put(key, JSON.stringify({ email, clientId: clientId || '', at: Date.now() }));
+    return true;
+}
 
 // The client an address signs in to, or null. Never an admin address, the agency account or the Bytes website.
 async function clientForEmail(env, email) {
@@ -835,21 +862,24 @@ async function emailLinkRequest(c) {
     return { email, body };
 }
 
-// The onboarding page: "email me a link". The reply is the same whether or not the address already
-// has a chatbot, so this cannot be used to find out who is a customer: an owner is sent a sign-in
-// link in place of a sign-up link. An admin address is sent nothing.
+// The onboarding page: "email me a link". An owner who types their own address is sent a sign-in
+// link in place of a sign-up link, with the same reply as a new address gets. An admin address is
+// sent nothing. Any other address that has been used before is told so at once (the owner's choice:
+// a notice on the page, not an email), which does tell the asker that the address is known to us.
+// The limit of five requests an hour from one network bounds how far that can be probed.
 app.post('/api/signup/email-link', async (c) => {
     const { email, body, refuse } = await emailLinkRequest(c);
     if (refuse) return refuse;
     if (isAdminEmail(c.env, email)) return c.json({ success: true });
     const existing = await clientForEmail(c.env, email);
+    if (!existing && await emailUsed(c.env, email)) return c.json({ error: USED_EMAIL_ERROR, used: true }, 409);
     // The ad tag the visitor arrived with rides in the link's entry: the link may be opened on another device
     const quiet = asksNotToTrack(c);
     const source = quiet ? '' : tagText(body.source, 60), campaign = quiet ? '' : tagText(body.campaign, 80);
     const sent = existing
         ? await sendEmailLink(c.env, 'signin', email)
         : await sendEmailLink(c.env, 'signup', email, { ...(source && { source }), ...(campaign && { campaign }) });
-    if (!sent.ok) return c.json({ error: 'We could not send the email just now. Sign in with Google or LinkedIn, or try again later.' }, 502);
+    if (!sent.ok) return c.json({ error: 'We could not send the email just now. Please try again later.' }, 502);
     return c.json({ success: true });
 });
 
@@ -887,6 +917,8 @@ app.post('/api/signup/email-confirm', async (c) => {
     if (isAdminEmail(c.env, email)) return c.json({ error: 'This link has expired or was already used.' }, 404);
     // The address got a chatbot since the link was sent: its owner signs in instead
     if (await c.env.OAUTH_TOKENS.get(`email_client:${email}`)) return c.json({ error: 'This email already has a chatbot. Sign in to your dashboard instead.', hasSetup: true }, 409);
+    // Or it was used, in this form or another, since the link was sent
+    if (await emailUsed(c.env, email)) return c.json({ error: USED_EMAIL_ERROR, used: true }, 409);
     const userId = await userForEmail(c.env, email);
     const signupProof = crypto.randomUUID();
     await c.env.OAUTH_TOKENS.put(`signup_proof:${signupProof}`, JSON.stringify({ email, provider: 'email', userId, nonce }), { expirationTtl: 1800 });
@@ -1039,6 +1071,8 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
             const page = await c.env.OAUTH_TOKENS.list({ prefix: 'email_client:', cursor, limit: 1000 });
             for (const k of page.keys) {
                 if (await c.env.OAUTH_TOKENS.get(k.name) !== clientId) continue;
+                // The address stays used: it cannot register again unless an admin releases it
+                await markEmailUsed(c.env, k.name.slice('email_client:'.length), clientId);
                 await c.env.OAUTH_TOKENS.delete(k.name); owners++;
                 const owner = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(k.name.slice('email_client:'.length)).first().catch(() => null);
                 if (owner && await c.env.OAUTH_TOKENS.get(`active_session:${owner.id}`)) { await c.env.OAUTH_TOKENS.delete(`active_session:${owner.id}`); sessions++; }
@@ -1051,6 +1085,43 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
         console.error('[Admin] Delete client error:', err);
         return c.json({ error: 'Could not delete this client. Try again.' }, 500);
     }
+});
+
+// Emails that have registered and so cannot register again (see canonicalEmail). Admins only.
+// `live` is the client the address still signs in to, if it has one.
+app.get('/api/admin/used-emails', requireAuth, async (c) => {
+    if ((c.get('user') || {}).role !== 'admin') return c.json({ error: 'Admins only' }, 403);
+    const emails = [];
+    let cursor;
+    do {
+        const page = await c.env.OAUTH_TOKENS.list({ prefix: 'email_used:', cursor, limit: 1000 });
+        for (const k of page.keys) {
+            let e = null;
+            try { e = JSON.parse(await c.env.OAUTH_TOKENS.get(k.name) || 'null'); } catch (_) {}
+            const email = e?.email || k.name.slice('email_used:'.length);
+            emails.push({ key: k.name.slice('email_used:'.length), email, clientId: e?.clientId || '', at: e?.at || 0, live: await c.env.OAUTH_TOKENS.get(`email_client:${email}`) || '' });
+        }
+        cursor = page.list_complete || emails.length >= 2000 ? null : page.cursor;
+    } while (cursor);
+    emails.sort((a, b) => b.at - a.at);
+    return c.json({ emails });
+});
+
+// Lets a used email register again. Refused while the address still has a chatbot: delete the client first.
+app.post('/api/admin/used-emails/release', requireAuth, async (c) => {
+    if ((c.get('user') || {}).role !== 'admin') return c.json({ error: 'Admins only' }, 403);
+    let body = {}; try { body = await c.req.json(); } catch (_) {}
+    const email = typedEmail(body.email);
+    if (!email) return c.json({ error: 'Enter a valid email address.' }, 400);
+    const key = usedEmailKey(email);
+    let mark = null;
+    try { mark = JSON.parse(await c.env.OAUTH_TOKENS.get(key) || 'null'); } catch (_) {}
+    if (!mark) return c.json({ error: 'This email is not marked as used.' }, 404);
+    const live = await c.env.OAUTH_TOKENS.get(`email_client:${mark.email || email}`);
+    if (live) return c.json({ error: `This email still has a chatbot (${live}). Delete that client first.` }, 409);
+    await c.env.OAUTH_TOKENS.delete(key);
+    console.log(`[Admin] Released used email ${key.slice('email_used:'.length)}`, { by: (await changedBy(c)) });
+    return c.json({ success: true });
 });
 
 app.get('/api/admin/clients', requireAuth, async (c) => {
@@ -1076,6 +1147,8 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
         // Owner emails (email_client:<email> → clientId)
         const owners = await Promise.all((ownerList.keys || []).slice(0, 300).map(async k => [await c.env.OAUTH_TOKENS.get(k.name), k.name.slice('email_client:'.length)]));
         for (const [cid, email] of owners) if (cid && map.has(cid)) map.get(cid).ownerEmail = email;
+        // Owners who signed up before emails were marked as used get their mark here
+        for (const [cid, email] of owners) if (cid) await markEmailUsed(c.env, email, cid);
 
         // Chatbot config per client (company name, mode, model, domains)
         const ids = [...map.keys()].slice(0, 300);
@@ -1399,16 +1472,10 @@ app.get('/api/auth/exchange', async (c) => {
     let data;
     try { data = JSON.parse(raw); } catch { return c.json({ error: 'Token not found or already used' }, 404); }
     if (data.nonce && !(await safeEqual(cleanNonce(c.req.query('nonce')), data.nonce))) return c.json({ error: 'This sign-in link was started in another browser. Please sign in again.' }, 401);
-    // Proof that this sign-in owns the email. /api/register links a new client to the email in a
-    // proof and to no other, so nobody can sign up under an address that is not theirs. It is kept
-    // here, never sent as data the page could alter, works once, and lasts 30 minutes.
-    let signupProof = '';
-    if (data.email && data.verified === true) {
-        signupProof = crypto.randomUUID();
-        await c.env.OAUTH_TOKENS.put(`signup_proof:${signupProof}`, JSON.stringify({ email: String(data.email).toLowerCase().trim(), provider: data.provider, userId: data.userId, nonce: data.nonce }), { expirationTtl: 1800 });
-    }
+    // A provider sign-in is no proof of the email for a sign-up: it only fills the address in on the
+    // onboarding page, and the link sent to it is what proves it (/api/signup/email-confirm).
     // With the ad tag the visitor arrived with, when the server kept one through the sign-in
-    return c.json({ name: data.name, email: data.email, provider: data.provider, ...(signupProof && { signupProof }),
+    return c.json({ name: data.name, email: data.email, provider: data.provider,
         ...(data.source && { source: data.source }), ...(data.campaign && { campaign: data.campaign }) });
 });
 
@@ -1590,10 +1657,6 @@ app.get('/api/auth/:provider/callback', async (c) => {
         await c.env.OAUTH_TOKENS.put(`exchange:${exchangeToken}`, JSON.stringify({
             name: userData.name || '',
             email: userData.email || '',
-            // Whether this sign-in may sign up under that email. An address the provider says is
-            // unconfirmed is refused. Facebook does not say either way, so a Facebook email is not
-            // taken on trust: the page sends it a link to confirm (/api/signup/email-link).
-            verified: !!userData.email && userData.emailVerified !== false && provider !== 'facebook',
             provider,
             // Who signed in, so a finished sign-up can start their dashboard session (signupSessionGrant)
             userId: userRecord.id,

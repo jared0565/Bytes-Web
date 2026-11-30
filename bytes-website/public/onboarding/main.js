@@ -155,15 +155,12 @@ async function handleSignInReturn() {
                 } catch { /* proceed with onboarding if check fails */ }
             }
 
-            // No proof means the provider did not confirm the account's email. Facebook never says
-            // whether it has, so a Facebook email is confirmed with a link sent to it.
-            if (!userData.signupProof || !email) {
-                window.history.replaceState({}, '', window.location.pathname);
-                if (email) offerEmailLink(email, name);
-                else showError('err-1', 'That account did not share an email address. Use another account, or continue with email below.');
-                return;
-            }
-            startWithProof({ name, email, signupProof: userData.signupProof });
+            // A sign-in is a shortcut that fills the email in. Every sign-up confirms its email
+            // with a link sent to it, whichever account it came from.
+            window.history.replaceState({}, '', window.location.pathname);
+            if (email) offerEmailLink(email, name);
+            else showError('err-1', 'That account did not share an email address. Use another account, or type your email below.');
+            return;
         } catch {
             showError('err-1', 'The sign-in did not finish. Please try again.');
         }
@@ -177,38 +174,53 @@ async function handleSignInReturn() {
     }
 }
 
-// The email is proven, by a sign-in or by a confirmed link: keep the proof, show the details form
-// with the email filled in, and move on when the name is known too.
-let nameFromSignIn = '';
-function startWithProof({ name, email, signupProof: proof, byEmail = false }) {
+// The email is proven by its confirmed link: keep the proof, show the details form with the email
+// filled in, and move on when the name is known too.
+function startWithProof({ name, email, signupProof: proof }) {
     signupProof = proof;
     showError('err-1', '');
     document.getElementById('signed-in-details').hidden = false;
-    name = name || nameFromSignIn;
+    name = name || nameKeptFor(email);
     if (name) inputName.value = name;
     inputEmail.value = email;
 
-    if (byEmail) {
-        // Nothing above the form to go back to: the email came from the link, not from an account
-        document.getElementById('signin-options').hidden = true;
-        document.getElementById('email-confirm').hidden = true;
-        document.getElementById('client-email-label').textContent = 'Your confirmed email';
-        document.getElementById('email-hint').textContent = 'Your chatbot is linked to this email. You will sign in to your dashboard with it.';
-        if (!name) inputName.focus();
-    } else {
-        // Visual feedback — safe DOM construction to avoid XSS
-        const formTitle = document.querySelector('#step-1 h1');
-        if (formTitle) {
-            formTitle.textContent = '';
-            formTitle.appendChild(document.createTextNode('Welcome back, '));
-            const span = document.createElement('span');
-            span.className = 'text-gradient';
-            span.textContent = ((name || '').split(' ')[0] || 'there') + '!';
-            formTitle.appendChild(span);
-        }
-    }
+    // Nothing above the form to go back to: the email came from the link
+    document.getElementById('signin-options').hidden = true;
+    document.getElementById('email-confirm').hidden = true;
+    document.getElementById('client-email-label').textContent = 'Your confirmed email';
+    document.getElementById('email-hint').textContent = 'Your chatbot is linked to this email. You will sign in to your dashboard with it.';
+    if (!name) inputName.focus();
     if (name && email) setTimeout(() => { next1.click(); }, 1000);
 }
+
+// The name a Google, Facebook or LinkedIn sign-in gave, kept in this browser until the link in the
+// email is opened (in another tab, so not in this tab's own storage). Used once, and only for the
+// address it came with.
+const NAME_KEY = 'ob_signin_name';
+function keepName(email, name) {
+    try { if (name) localStorage.setItem(NAME_KEY, JSON.stringify({ email: String(email).toLowerCase(), name: String(name).slice(0, 80) })); } catch (_) {}
+}
+function nameKeptFor(email) {
+    try {
+        const kept = JSON.parse(localStorage.getItem(NAME_KEY) || 'null');
+        localStorage.removeItem(NAME_KEY);
+        return kept && kept.email === String(email).toLowerCase() ? kept.name : '';
+    } catch (_) { return ''; }
+}
+
+// An email registers once. One that was used before, in this form or another, is told so here.
+function showUsedNotice(message) {
+    const box = document.getElementById('used-notice');
+    document.getElementById('used-notice-text').textContent = message || 'This email address has already been used to create a BytesFX chatbot. It cannot be used to create another.';
+    if (typeof box.showModal === 'function') { if (!box.open) box.showModal(); }
+    else box.setAttribute('open', '');
+}
+document.getElementById('used-notice-close').addEventListener('click', () => {
+    const box = document.getElementById('used-notice');
+    if (typeof box.close === 'function') box.close(); else box.removeAttribute('open');
+    emailLinkInput.value = '';
+    emailLinkInput.focus();
+});
 
 // A random value kept in this tab and checked when a sign-in comes back, so someone else's
 // sign-in can't be finished in this browser
@@ -228,9 +240,9 @@ function emailLinkStatus(msg) {
     el.hidden = !msg;
 }
 
-// A sign-in gave an email but no proof of it (Facebook): the same link confirms it
+// A sign-in gave an email: it is filled in, and the link confirms it
 function offerEmailLink(email, name) {
-    nameFromSignIn = name || '';
+    keepName(email, name);
     emailLinkInput.value = email;
     emailLinkStatus(`One more step: we need to confirm that ${email} is yours. Press "Email me a link", then open the link we send you.`);
     emailLinkBtn.focus();
@@ -246,7 +258,15 @@ emailLinkForm.addEventListener('submit', async (e) => {
     emailLinkBtn.textContent = 'Sending…';
     try {
         const res = await fetch(`${API_BASE}/api/signup/email-link`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, ...signupTag }) });
-        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'We could not send the email. Please try again.');
+        if (!res.ok) {
+            const refused = await res.json().catch(() => ({}));
+            if (res.status === 409 && refused.used) {
+                emailLinkBtn.textContent = 'Email me a link';
+                emailLinkBtn.disabled = false;
+                return showUsedNotice(refused.error);
+            }
+            throw new Error(refused.error || 'We could not send the email. Please try again.');
+        }
         emailLinkStatus(`Check your inbox. We sent a link to ${email}. It works once and lasts 1 hour. If it is not there, look in your spam folder.`);
         emailLinkBtn.textContent = 'Send again';
         // A short wait before another can be asked for
@@ -284,10 +304,11 @@ async function showEmailConfirm(token) {
             const res = await fetch(`${API_BASE}/api/signup/email-confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, nonce: freshNonce() }) });
             const data = await res.json().catch(() => ({}));
             if (res.status === 409 && data.hasSetup) { window.location.href = '/dashboard/?signin=existing'; return; }
+            if (res.status === 409 && data.used) { panel.hidden = true; options.hidden = false; return showUsedNotice(data.error); }
             if (!res.ok || !data.signupProof) return expired();
             // The ad tag the visitor first arrived with, kept with the link
             if (!optedOut()) Object.assign(signupTag, tagOf(data.source, data.campaign));
-            startWithProof({ name: '', email: data.email, signupProof: data.signupProof, byEmail: true });
+            startWithProof({ name: '', email: data.email, signupProof: data.signupProof });
         } catch { btn.disabled = false; btn.textContent = 'Confirm and continue'; showError('err-1', 'Could not reach our servers. Check your connection and try again.'); }
     });
     btn.focus();
@@ -337,8 +358,8 @@ function goToStep(step) {
 
 // Step 1 -> 2
 next1.addEventListener('click', () => {
-    // The email is the signed-in account's own (the field is read-only); nothing is typed
-    if (!signupProof || !inputEmail.value.trim()) return showError('err-1', 'Sign in, or confirm your email, to start.');
+    // The email is the one confirmed by link (the field is read-only); nothing is typed
+    if (!signupProof || !inputEmail.value.trim()) return showError('err-1', 'Confirm your email to start.');
     if (!inputName.value.trim()) return showError('err-1', 'Please enter your name.', inputName);
     showError('err-1', '');
 
@@ -399,14 +420,16 @@ next2.addEventListener('click', async () => {
 
         if (!res.ok) {
             const err = await res.json().catch(() => ({}));
-            // The proof lasts 30 minutes: past that, the visitor signs in again and nothing is lost but the wait
-            if (err.needsSignIn) {
+            // The proof lasts 30 minutes: past that, the visitor confirms the email again and nothing is lost but the wait
+            if (err.needsSignIn || err.used) {
                 signupProof = '';
                 document.getElementById('signed-in-details').hidden = true;
+                document.getElementById('signin-options').hidden = false;
                 next2.textContent = 'Create my chatbot';
                 next2.disabled = false;
                 goToStep(1);
-                showError('err-1', 'Your sign-in has expired. Sign in again to create your chatbot.');
+                if (err.used) showUsedNotice(err.error);
+                else { emailLinkInput.value = registrationData.email || ''; showError('err-1', 'Your confirmation has expired. Press "Email me a link" to confirm your email again.'); }
                 return;
             }
             if (err.hasSetup) {

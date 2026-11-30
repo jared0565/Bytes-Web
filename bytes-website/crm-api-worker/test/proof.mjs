@@ -1,13 +1,13 @@
-// A sign-up may only link an email that a Google, Facebook or LinkedIn sign-in has just shown to be
-// the visitor's own.
+// A sign-up may only link an email that its owner has just confirmed by the link we sent to it.
 //
 // /api/register used to take the owner's email from the request and link it to the new client. That
 // link is what a later dashboard sign-in trusts, so anyone could create a client under someone else's
 // email: the real owner of that address would then land in a stranger's client, and could no longer
 // sign up themselves. The typed email was never checked.
 //
-// Now the sign-in hands the onboarding page a proof, kept on the server and usable once, and the
-// sign-up takes the email from that proof and from nowhere else.
+// Now confirming the emailed link hands the onboarding page a proof, kept on the server and usable
+// once, and the sign-up takes the email from that proof and from nowhere else. A Google, Facebook
+// or LinkedIn sign-in gives no proof: it only fills the address in (see once.mjs).
 import { DatabaseSync } from 'node:sqlite';
 const mod = await import('./src/index.js');
 const db = new DatabaseSync(':memory:');
@@ -23,8 +23,12 @@ const kvs = () => { const mp = new Map(); return { mp, get: async k => mp.get(k)
 const OT = kvs(), CS = kvs();
 const env = { DB: { prepare: prep }, JWT_SECRET: 'x', OAUTH_STATE_SECRET: 's', OAUTH_TOKENS: OT, CLIENT_SETTINGS: CS,
   GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gs', FRONTEND_ONBOARDING_URL: 'https://d/onboarding/', FRONTEND_DASHBOARD_URL: 'https://d/dashboard/' };
-let gUser = {};
-globalThis.fetch = async (u) => String(u).includes('token') ? new Response(JSON.stringify({ access_token: 'a' })) : new Response(JSON.stringify(gUser));
+OT.mp.set('mail:default', JSON.stringify({ provider: 'resend', apiKey: 'test-key', fromEmail: 'contact@bytesfx.test', fromName: 'BytesFX' }));
+let gUser = {}, lastMail = '';
+// Google and the mail service, played here. The website lookup gets no answer, which lets every address through.
+globalThis.fetch = async (u, opt = {}) => { u = String(u); if (u.includes('dns-query')) throw new Error('no DNS in this suite');
+  if (u.startsWith('https://api.resend.com/')) { lastMail = JSON.parse(opt.body).html; return new Response('{}'); }
+  return u.includes('token') ? new Response(JSON.stringify({ access_token: 'a' })) : new Response(JSON.stringify(gUser)); };
 const ok = (l, c, x = '') => console.log(c ? 'PASS' : 'FAIL', l, x);
 let ip = 0;
 const get = (path) => mod.__app.fetch(new Request('http://x' + path, { headers: { 'CF-Connecting-IP': `10.2.0.${++ip}` } }), env, { waitUntil() {} });
@@ -40,18 +44,27 @@ async function signIn(user) {
   const token = new URL(back.headers.get('location')).searchParams.get('social_token');
   return (await get(`/api/auth/exchange?token=${token}&nonce=${n}`)).json();
 }
+// One email confirmed by its link, as the onboarding page does it. Returns what the confirm gave.
+async function confirm(email) {
+  await post('/api/signup/email-link', { email });
+  const token = new URL(lastMail.match(/href="([^"]+)"/)[1]).searchParams.get('email_token');
+  return (await post('/api/signup/email-confirm', { token, nonce: 'c'.repeat(32) }))[1];
+}
 const links = () => [...OT.mp.keys()].filter(k => k.startsWith('email_client:')).sort().join();
 const site = (name) => ({ companyName: name, website: `${name}.com` });
 
-// ── What a sign-in hands back ────────────────────────────────────────────────
-let me = await signIn({ id: 'g1', email: 'Ferdy@Example.com', verified_email: true, name: 'Ferdy' });
+// ── What a confirmed email hands back, and what a sign-in does not ───────────
+let me = await confirm('Ferdy@Example.com');
 const stored = JSON.parse(OT.mp.get(`signup_proof:${me.signupProof}`) || 'null');
-ok('a sign-in hands the page a proof of the email', /^[0-9a-f-]{36}$/.test(me.signupProof || '') && stored?.email === 'ferdy@example.com', JSON.stringify({ me, stored }));
+ok('a confirmed email hands the page a proof of it', /^[0-9a-f-]{36}$/.test(me.signupProof || '') && stored?.email === 'ferdy@example.com', JSON.stringify({ me, stored }));
 ok('the proof is kept for 30 minutes', ttls[`signup_proof:${me.signupProof}`] === 1800, String(ttls[`signup_proof:${me.signupProof}`]));
+const proofs = () => [...OT.mp.keys()].filter(k => k.startsWith('signup_proof:')).length;
+const sure = await signIn({ id: 'g1', email: 'gina@example.com', verified_email: true, name: 'Gina' });
+ok('a Google sign-in with a confirmed email gets no proof', !sure.signupProof && sure.email === 'gina@example.com' && proofs() === 1, JSON.stringify(sure));
 const unsure = await signIn({ id: 'g2', email: 'maybe@example.com', verified_email: false, name: 'Maybe' });
-ok('an email the provider has not confirmed gets no proof', !unsure.signupProof && unsure.email === 'maybe@example.com', JSON.stringify(unsure));
+ok('an email the provider has not confirmed gets no proof', !unsure.signupProof && unsure.email === 'maybe@example.com' && proofs() === 1, JSON.stringify(unsure));
 const none = await signIn({ id: 'g3', name: 'No Email' });
-ok('a sign-in with no email gets no proof', !none.signupProof, JSON.stringify(none));
+ok('a sign-in with no email gets no proof', !none.signupProof && proofs() === 1, JSON.stringify(none));
 
 // ── A sign-up needs the proof ────────────────────────────────────────────────
 let [st, j] = await post('/api/register', { clientId: 'typed-1234', ownerEmail: 'victim@bank.com', settings: site('typed') });
@@ -76,8 +89,9 @@ const firstToken = j.setupToken;
 ok('the proof is gone after the sign-up', !OT.mp.has(`signup_proof:${me.signupProof}`));
 [st, j] = await post('/api/register', { clientId: 'again-1234', signupProof: me.signupProof, settings: site('again') });
 ok('the same proof cannot create a second client', st === 401 && !CS.mp.has('client:again-1234'), `${st} ${JSON.stringify(j)}`);
-me = await signIn({ id: 'g1', email: 'ferdy@example.com', verified_email: true, name: 'Ferdy' });
-[st, j] = await post('/api/register', { clientId: 'second-1234', signupProof: me.signupProof, settings: site('second') });
+// (a proof for an address that has a chatbot can no longer be asked for; this one is as an older one would be)
+OT.mp.set('signup_proof:22222222-2222-4222-8222-222222222222', JSON.stringify({ email: 'ferdy@example.com' }));
+[st, j] = await post('/api/register', { clientId: 'second-1234', signupProof: '22222222-2222-4222-8222-222222222222', settings: site('second') });
 ok('an email that already has a chatbot is still sent to the dashboard', st === 409 && j.hasSetup === true && !CS.mp.has('client:second-1234'), `${st} ${JSON.stringify(j)}`);
 
 // ── The setup token works once ───────────────────────────────────────────────
