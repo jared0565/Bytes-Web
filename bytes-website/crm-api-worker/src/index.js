@@ -1610,8 +1610,9 @@ app.get('/api/auth/:provider/callback', async (c) => {
                     // with this account. A yes takes this token to the onboarding page, which reads
                     // the name and email from it as after a sign-in there, and sends the link that
                     // verifies the address. It gives no session and no proof. Never for an admin
-                    // address, nor for one that has a client of any kind.
-                    if (email && !clientId && !adminEmails.includes(email)) {
+                    // address, nor for one that has a client of any kind: that includes an owner's
+                    // address signed in to from an account whose email the provider has not confirmed.
+                    if (email && !adminEmails.includes(email) && !(await c.env.OAUTH_TOKENS.get(`email_client:${email}`))) {
                         const signupToken = crypto.randomUUID();
                         await c.env.OAUTH_TOKENS.put(`exchange:${signupToken}`, JSON.stringify({ name: userData.name || '', email: userData.email || '', provider, userId, nonce }), { expirationTtl: 900 });
                         return c.redirect(`${dashUrl}?social_error=not_authorized&signup_token=${signupToken}`);

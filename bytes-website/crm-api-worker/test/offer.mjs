@@ -66,6 +66,10 @@ for (const email of ['house@example.com', 'demo@example.com']) {
   ok(`an address tied to the ${email.split('@')[0]} account gets no token`, to.searchParams.get('social_error') === 'not_authorized' && !to.searchParams.has('signup_token'), to.href);
 }
 
+OT.mp.set('email_client:otto@example.com', 'otto-1234');
+to = await logIn({ id: 'g6', email: 'otto@example.com', verified_email: false, name: 'Not Otto' }, nonce());
+ok('an address that has a chatbot, from an account whose email is not confirmed, gets no session and no offer', to.searchParams.get('social_error') === 'not_authorized' && !to.searchParams.has('signup_token') && !to.searchParams.has('session_grant'), to.href);
+
 // ── An owner still signs in ──────────────────────────────────────────────────
 OT.mp.set('email_client:olga@example.com', 'olga-1234');
 const before = count('exchange:');
