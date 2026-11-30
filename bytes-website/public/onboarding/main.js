@@ -374,6 +374,24 @@ document.getElementById('branding-picker').addEventListener('click', (e) => {
 
 document.getElementById('btn-back-4').addEventListener('click', () => goToStep(3));
 
+// The dashboard, opened signed in when the server handed back a grant for this sign-up
+const dashboardUrl = (grant) => grant ? `/dashboard/?session_grant=${encodeURIComponent(grant)}` : '/dashboard/';
+
+// "Skip to my dashboard": ask for the grant, then go. Whatever goes wrong, the visitor still
+// reaches the dashboard, where they can sign in.
+document.getElementById('btn-skip-dash').addEventListener('click', async (e) => {
+    e.preventDefault();
+    const link = e.currentTarget;
+    if (link.dataset.busy) return;
+    link.dataset.busy = '1';
+    let grant = '';
+    try {
+        const res = await fetch(`${API_BASE}/api/register-session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ setupToken }) });
+        if (res.ok) grant = (await res.json()).sessionGrant || '';
+    } catch (_) { /* go to the sign-in screen */ }
+    window.location.href = dashboardUrl(grant);
+});
+
 document.getElementById('btn-save-settings').addEventListener('click', async () => {
     const btn = document.getElementById('btn-save-settings');
     const status = document.getElementById('settings-status');
@@ -392,10 +410,15 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
         });
 
         if (res.ok) {
+            const done = await res.json().catch(() => ({}));
             status.style.color = '#34d399';
-            status.textContent = `✓ Saved. Taking you to your dashboard. Sign in with the Google, Facebook or LinkedIn account for ${registrationData.email}.`;
+            // With a grant the dashboard opens signed in; without one it asks for a sign-in
+            status.textContent = done.sessionGrant
+                ? '✓ Saved. Taking you to your dashboard.'
+                : `✓ Saved. Taking you to your dashboard. Sign in with the Google, Facebook or LinkedIn account for ${registrationData.email}.`;
             status.style.opacity = '1';
-            setTimeout(() => { window.location.href = '/dashboard/'; }, 2500);
+            // The grant lasts two minutes, so the wait is short
+            setTimeout(() => { window.location.href = dashboardUrl(done.sessionGrant); }, done.sessionGrant ? 1200 : 2500);
         } else {
             const err = await res.json().catch(() => ({}));
             throw new Error(err.error || 'Save failed');
