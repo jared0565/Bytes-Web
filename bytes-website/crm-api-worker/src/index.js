@@ -631,6 +631,8 @@ app.post('/api/register', async (c) => {
     // The client's website: the bot only answers there (plus the dashboard preview)
     const website = siteDomain(settings.website);
     if (!website) return c.json({ error: 'Enter your website address, e.g. yourbusiness.com', field: 'website' }, 400);
+    // A made-up domain is refused before anything is created (see domainMissing)
+    if (await domainMissing(website)) return c.json({ error: 'We could not find that website. Check the address.', field: 'website' }, 400);
 
     const now = Date.now();
     const trialEndsAt = now + PLAN_DATA.trial.days * 24 * 60 * 60 * 1000;
@@ -755,6 +757,13 @@ app.post('/api/installations', requireAuth, async (c) => {
 
     const kvRaw = await c.env.CLIENT_SETTINGS.get(`client:${clientId}`);
     const config = kvRaw ? JSON.parse(kvRaw) : {};
+    // A new address must be a domain that exists. One already on the list is not looked up again:
+    // a domain that has since lapsed must not stop its owner saving other changes.
+    const had = Array.isArray(config.allowedDomains) ? config.allowedDomains : [];
+    const added = clean.filter(d => !had.includes(d));
+    const gone = await Promise.all(added.map(domainMissing));
+    const notFound = added.find((_, i) => gone[i]);
+    if (notFound) return c.json({ error: `We could not find ${notFound.replace(/^\*\./, '')}. Check the address and try again.`, notFound }, 400);
     await saveClientConfig(c.env, clientId, config, { ...config, allowedDomains: clean }, await changedBy(c));
     return c.json({ success: true, allowedDomains: clean });
 });
@@ -2361,6 +2370,20 @@ function cleanDomainList(list) {
         .filter(d => typeof d === 'string').map(d => d.trim().toLowerCase())
         .filter(d => DOMAIN_RE.test(d))
         .filter(d => !d.startsWith('*.') || getPublicSuffix(d.slice(2), { allowPrivateDomains: true }) !== d.slice(2)))].slice(0, 50);
+}
+// True only when a public DNS service says outright that the domain does not exist. A lookup that
+// fails, takes over three seconds or answers with something unreadable counts as "exists", so an
+// outage elsewhere cannot stop a sign-up. A registered domain with no website yet exists. A wildcard
+// is looked up as the domain it sits on. Only the domain is sent. This does not show who owns it.
+async function domainMissing(domain) {
+    const name = String(domain || '').replace(/^\*\./, '');
+    if (!name) return false;
+    try {
+        const r = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=A`, { headers: { Accept: 'application/dns-json' }, signal: AbortSignal.timeout(3000) });
+        if (!r.ok) return false;
+        const j = await r.json();
+        return !!j && j.Status === 3; // 3 = NXDOMAIN, "no such domain"
+    } catch (_) { return false; }
 }
 // "https://www.Shop.com/about" → "shop.com"; null unless it looks like a public hostname
 function siteDomain(v) {
