@@ -78,11 +78,46 @@ test('the name a sign-in gave is kept for the address it came with, and used onc
   assert.match(body, /kept\.email === String\(email\)\.toLowerCase\(\) \? kept\.name : ''/);
 });
 
+// The visitor must verify their email, and is told so in the middle of the screen
+test('asking for the link puts the verify notice up, whichever way the visitor started', () => {
+  assert.match(html, /<dialog id="verify-notice"/);
+  const send = fn(js, 'sendEmailLink');
+  assert.ok(send.indexOf('showVerifyNotice(email, false)') !== -1 && send.indexOf('showVerifyNotice(email, false)') < send.indexOf('/api/signup/email-link`'), 'the notice is not up while the link is sent');
+  assert.match(send, /showVerifyNotice\(email, true\);/);
+  // a typed email and a sign-in both end in the same call
+  assert.match(fn(js, 'offerEmailLink'), /sendEmailLink\(email\);/);
+  const at = js.indexOf("emailLinkForm.addEventListener('submit'");
+  assert.match(js.slice(at, js.indexOf('});', at)), /sendEmailLink\(email\);/);
+});
+
+test('the verify notice does not close on Escape, only on choosing another email', () => {
+  assert.match(js, /verifyBox\.addEventListener\('cancel', \(e\) => e\.preventDefault\(\)\);/);
+  assert.match(html, /id="verify-change"/);
+  assert.match(html, /id="verify-again"[^>]*disabled/);
+});
+
+test('a refusal takes the verify notice down before it says why', () => {
+  const send = fn(js, 'sendEmailLink');
+  const down = send.indexOf('closeBox(verifyBox);'), why = send.indexOf('showUsedNotice(refused.error)');
+  assert.ok(down !== -1 && down < why, 'the used notice would open under the verify notice');
+});
+
+// Someone new who pressed "Log in" is asked whether to create a free trial with that account
+test('the dashboard asks before starting a free trial, and carries the sign-in to the sign-up page', () => {
+  assert.match(dashHtml, /<dialog id="trial-offer"/);
+  assert.match(dashHtml, /Create a free trial with this account\?/);
+  const offer = fn(dash, 'showTrialOffer');
+  assert.match(offer, /`\/onboarding\/\?social_token=\$\{encodeURIComponent\(signupToken\)\}`/);
+  const at = dash.indexOf("params.get('signup_token')");
+  const block = dash.slice(at, dash.indexOf('return;', at));
+  assert.ok(block.indexOf('replaceState') < block.indexOf('showTrialOffer('), 'the token stays in the address bar');
+});
+
 // An email registers once: a used one is told so at once, in a notice over the page
 test('a used email is shown the notice, from each place the server can say so', () => {
   assert.match(html, /<dialog id="used-notice"/);
   assert.match(html, /id="used-notice-close"/);
-  assert.match(js, /if \(res\.status === 409 && refused\.used\) \{[\s\S]{0,200}return showUsedNotice\(refused\.error\);/);
+  assert.match(fn(js, 'sendEmailLink'), /if \(res\.status === 409 && refused\.used\) return showUsedNotice\(refused\.error\);/);
   assert.match(fn(js, 'showEmailConfirm'), /res\.status === 409 && data\.used[^\n]*showUsedNotice\(data\.error\)/);
   assert.match(js, /if \(err\.used\) showUsedNotice\(err\.error\);/);
 });
@@ -132,7 +167,7 @@ test('the empty used-emails line is not caught by the action cell\'s alignment',
 });
 
 test('no em dash in the words these pages add', () => {
-  for (const body of [fn(js, 'showEmailConfirm'), fn(js, 'offerEmailLink'), fn(js, 'showUsedNotice'), fn(dash, 'showEmailSignin'), fn(dash, 'loadUsedEmails'), html.slice(html.indexOf('<dialog id="used-notice"'))]) assert.doesNotMatch(body.replace(/\/\/.*$/gm, ''), /—/);
+  for (const body of [fn(js, 'showEmailConfirm'), fn(js, 'offerEmailLink'), fn(js, 'showUsedNotice'), fn(js, 'showVerifyNotice'), fn(js, 'sendEmailLink'), fn(dash, 'showTrialOffer'), dashHtml.slice(dashHtml.indexOf('<dialog id="trial-offer"'), dashHtml.indexOf('</dialog>', dashHtml.indexOf('<dialog id="trial-offer"'))), fn(dash, 'showEmailSignin'), fn(dash, 'loadUsedEmails'), html.slice(html.indexOf('<dialog id="verify-notice"'))]) assert.doesNotMatch(body.replace(/\/\/.*$/gm, ''), /—/);
 });
 
 test('the first step cannot be passed without a sign-in', () => {

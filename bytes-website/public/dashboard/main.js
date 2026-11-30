@@ -106,6 +106,22 @@ function loginNonce(fresh = false) {
     return n;
 }
 
+// "Create a free trial with this account?" Returns false when the browser cannot show it, so the
+// caller falls back to the line under the buttons. A yes carries the sign-in to the sign-up page,
+// which sends the link that verifies the email; nothing is created here.
+function showTrialOffer(signupToken) {
+    const box = document.getElementById('trial-offer');
+    if (!box || typeof box.showModal !== 'function') return false;
+    document.getElementById('trial-offer-yes').addEventListener('click', () => { window.location.href = `/onboarding/?social_token=${encodeURIComponent(signupToken)}`; });
+    document.getElementById('trial-offer-no').addEventListener('click', () => {
+        box.close();
+        loginError.innerText = 'No chatbot is linked to that account. Sign in with the account you signed up with.';
+    });
+    box.addEventListener('cancel', () => { loginError.innerText = 'No chatbot is linked to that account. Sign in with the account you signed up with.'; });
+    box.showModal();
+    return true;
+}
+
 (async () => {
     const params = new URLSearchParams(window.location.search);
     const step = params.get('step');
@@ -113,8 +129,12 @@ function loginNonce(fresh = false) {
 
     if (params.has('social_error')) {
         const errMap = { invalid_state: 'Security check failed. Please try again.', auth_failed: 'Authentication failed. Please try again.', no_code: 'Login was cancelled.', not_authorized: 'No chatbot is linked to this account. Sign in with the account you signed up with, or start for free below.' };
-        loginError.innerText = errMap[params.get('social_error')] || 'Social login failed. Please try again.';
+        // Someone new who pressed "Log in": ask, in the middle of the screen, whether to create a free
+        // trial with the account they signed in with. The token leaves the address bar at once.
+        const signupToken = params.get('signup_token') || '';
         history.replaceState(null, '', window.location.pathname);
+        if (params.get('social_error') === 'not_authorized' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(signupToken) && showTrialOffer(signupToken)) return;
+        loginError.innerText = errMap[params.get('social_error')] || 'Social login failed. Please try again.';
         return;
     }
     if (params.get('signin') === 'existing') {
