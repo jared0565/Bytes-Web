@@ -43,18 +43,6 @@
     <div id="onboarding-container">
         <header>
             <a href="/" class="logo"><span class="logo-white">Bytes</span><span class="logo-gradient">FX</span></a>
-            <div class="step-indicator">
-                <div class="step-circle active" data-step="1">1</div>
-                <div class="step-line"></div>
-                <div class="step-circle" data-step="2">2</div>
-                <div class="step-line"></div>
-                <div class="step-circle" data-step="3">3</div>
-                <div class="step-line"></div>
-                <div class="step-circle" data-step="4">4</div>
-            </div>
-            <ol class="step-labels" aria-label="Setup steps">
-                <li>Account</li><li>Your brand</li><li>Install</li><li>Fine-tune</li>
-            </ol>
         </header>
 
         <main>
@@ -66,7 +54,7 @@
                         <h1 class="reveal">Your website's best <span class="text-gradient">salesperson.</span></h1>
                         <p class="subtitle reveal">An AI assistant that answers visitors, captures their name, email and budget, and hands you qualified leads around the clock.</p>
                         <ul class="ob-benefits">
-                            <li><strong>Set up in four quick steps</strong><span>Create your account, describe your brand, paste one line of code.</span></li>
+                            <li><strong>Set up in minutes</strong><span>Verify your email, name your business, paste one line of code.</span></li>
                             <li><strong>Qualifies leads 24/7</strong><span>Every conversation ends with contact details and a budget, not a bounce.</span></li>
                             <li><strong>Follow-up built in</strong><span>Leads land in your dashboard, and AI drafts the follow-up emails for you.</span></li>
                         </ul>
@@ -128,7 +116,17 @@
                                     <input type="email" id="client-email" readonly aria-describedby="email-hint">
                                     <p class="ob-hint" id="email-hint">Your chatbot is linked to this email. To use another, sign in above with a different account.</p>
                                 </div>
-                                <button id="btn-next-1" class="btn btn-primary">Start my free trial</button>
+                                <div class="form-group">
+                                    <label for="company-name">Company or brand name</label>
+                                    <input type="text" id="company-name" placeholder="e.g. Acme Solutions" autocomplete="organization" maxlength="80">
+                                </div>
+                                <div class="form-group">
+                                    <label for="company-website">Your website</label>
+                                    <input type="text" id="company-website" placeholder="e.g. acmesolutions.com" autocomplete="url" inputmode="url" maxlength="200" spellcheck="false">
+                                    <p class="ob-hint">Your chatbot answers only on this website (and in your dashboard preview).</p>
+                                </div>
+                                <p class="ob-error" id="err-2" role="alert" hidden></p>
+                                <button id="btn-next-1" class="btn btn-primary">Create my chatbot</button>
                             </div>
                         </div>
                         <p class="ob-fineprint">Already set up? <a href="/dashboard/">Sign in to your dashboard</a></p>
@@ -137,141 +135,6 @@
                 </div>
             </section>
 
-            <!-- TODO: Email Verification Placeholder (Phase 2 Integration) -->
-            <!-- 
-            <section id="step-verify" class="slide">
-                <h1>Verify Your Email.</h1>
-                <p class="subtitle">We just sent a 6-digit code to <span id="verify-email-display" style="color: #60a5fa;"></span>.</p>
-
-                <div class="form-card glass">
-                    <div class="form-group">
-                        <label for="verification-code">Enter Code</label>
-                        <input type="text" id="verification-code" placeholder="123456" maxlength="6" style="text-align: center; font-size: 1.5rem; letter-spacing: 0.5rem;">
-                    </div>
-                    <div class="button-group">
-                        <button id="btn-back-verify" class="btn btn-outline">Back</button>
-                        <button id="btn-submit-verify" class="btn btn-primary">Verify Email</button>
-                    </div>
-                </div>
-            </section>
-            -->
-
-            <!-- Step 2: Bot Personalization -->
-            <section id="step-2" class="slide">
-                <h1>Describe Your Brand.</h1>
-                <p class="subtitle">The bot uses this to speak like your team member.</p>
-
-                <div class="form-card glass">
-                    <div class="form-group">
-                        <label for="company-name">Company or brand name</label>
-                        <input type="text" id="company-name" placeholder="e.g. Acme Solutions" autocomplete="organization" maxlength="80">
-                    </div>
-                    <div class="form-group">
-                        <label for="company-website">Your website</label>
-                        <input type="text" id="company-website" placeholder="e.g. acmesolutions.com" autocomplete="url" inputmode="url" maxlength="200" spellcheck="false">
-                        <p class="ob-hint">Your chatbot answers only on this website (and in your dashboard preview).</p>
-                    </div>
-                    <div class="form-group">
-                        <label id="bot-tone-label">Bot tone</label>
-                        <div class="tone-picker" id="bot-tone" role="group" aria-labelledby="bot-tone-label">
-                            <button type="button" class="tone-option selected" data-value="Professional & Authoritative">Professional &amp; Authoritative</button>
-                            <button type="button" class="tone-option" data-value="Friendly & Helpful">Friendly &amp; Helpful</button>
-                            <button type="button" class="tone-option" data-value="High-Energy & Salesy">High-Energy &amp; Salesy</button>
-                        </div>
-                    </div>
-                    <p class="ob-error" id="err-2" role="alert" hidden></p>
-                    <div class="button-group">
-                        <button id="btn-back-2" class="btn btn-outline">Back</button>
-                        <button id="btn-next-2" class="btn btn-primary">Create my chatbot</button>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Step 3: Delivery Center -->
-            <section id="step-3" class="slide">
-                <div class="success-icon">🚀</div>
-                <h1>Your bot is ready.</h1>
-                <p class="subtitle">Paste this code just before the <code>&lt;/body&gt;</code> tag of your website and the chat bubble appears.</p>
-
-                <div class="code-card glass">
-                    <pre id="embed-code">Loading script...</pre>
-                    <button id="btn-copy" class="btn btn-primary">Copy Embed Code</button>
-                </div>
-
-                <details class="ob-platforms">
-                    <summary>Where do I paste it?</summary>
-                    <ul>
-                        <li><strong>WordPress:</strong> Appearance → Theme File Editor → footer.php, before <code>&lt;/body&gt;</code> (or use a “header and footer scripts” plugin).</li>
-                        <li><strong>Shopify:</strong> Online Store → Themes → Edit code → theme.liquid, before <code>&lt;/body&gt;</code>.</li>
-                        <li><strong>Wix:</strong> Settings → Custom code → Add custom code → Body – end, all pages.</li>
-                        <li><strong>Squarespace:</strong> Settings → Advanced → Code injection → Footer.</li>
-                        <li><strong>Webflow:</strong> Site settings → Custom code → Footer code, then publish.</li>
-                    </ul>
-                </details>
-
-                <!-- Installation Limits Info -->
-                <div id="install-limits-card" class="glass" style="margin-top:1.5rem;padding:1.25rem 1.5rem;border-radius:20px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.03);">
-                    <div style="display:flex;align-items:center;gap:0.6rem;margin-bottom:1rem;">
-                        <span style="font-size:1.1rem;">🌐</span>
-                        <strong style="font-size:0.9rem;color:#e2e8f0;letter-spacing:0.02em;">Installation Limits</strong>
-                        <span id="install-plan-badge" style="margin-left:auto;font-size:0.7rem;padding:0.2rem 0.6rem;background:rgba(99,102,241,0.18);border:1px solid rgba(99,102,241,0.35);border-radius:999px;color:#a5b4fc;font-weight:600;">Trial</span>
-                    </div>
-                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;margin-bottom:1rem;">
-                        <div style="background:rgba(0,0,0,0.25);border-radius:12px;padding:0.85rem 1rem;text-align:center;">
-                            <div id="install-max-sites" style="font-size:1.6rem;font-weight:700;color:#60a5fa;">1</div>
-                            <div style="font-size:0.75rem;color:#64748b;margin-top:0.2rem;">Installation(s)</div>
-                        </div>
-                        <div style="background:rgba(0,0,0,0.25);border-radius:12px;padding:0.85rem 1rem;text-align:center;">
-                            <div id="install-max-domains" style="font-size:1.6rem;font-weight:700;color:#34d399;">1</div>
-                            <div style="font-size:0.75rem;color:#64748b;margin-top:0.2rem;">Domain(s)</div>
-                        </div>
-                    </div>
-                    <p style="font-size:0.78rem;color:#475569;line-height:1.5;margin:0;">Manage your allowed domains from the <strong style="color:#94a3b8;">Dashboard → Chatbot</strong> tab after setup. <a href="/ai-chatbot/?upgrade=starter#pricing" style="color:#6366f1;text-decoration:none;">See plans →</a></p>
-                </div>
-
-                <p class="ob-next-note"><strong>Last step, in your dashboard:</strong> connect your email sender so leads get their confirmation email and you get lead alerts.</p>
-
-                <div class="next-steps">
-                    <button id="btn-email-dev" class="btn btn-outline">Email to my developer</button>
-                    <button id="btn-more-settings" class="btn btn-primary">Fine-tune my bot &rarr;</button>
-                    <a href="/dashboard/" class="btn btn-link" id="btn-skip-dash">Skip to my dashboard</a>
-                </div>
-            </section>
-
-            <!-- Step 4: More Settings -->
-            <section id="step-4" class="slide">
-                <h1>Fine-tune your bot.</h1>
-                <p class="subtitle">Fill in the [brackets] so it answers like your best team member. You can edit this later.</p>
-
-                <div class="form-card glass">
-                    <div class="form-group">
-                        <label for="settings-prompt">What your bot should know and do</label>
-                        <textarea id="settings-prompt" rows="9" maxlength="20000" placeholder="Describe how your bot should behave, what it should focus on, and what to avoid..."
-                            style="width:100%;padding:1.2rem 1.5rem;background:rgba(0,0,0,0.4);border:1px solid rgba(255,255,255,0.1);border-radius:16px;color:white;font-size:1rem;outline:none;resize:vertical;font-family:inherit;line-height:1.6;"></textarea>
-                    </div>
-                    <div class="form-group">
-                        <label id="auto-approve-label">Follow-up emails to new leads</label>
-                        <div class="tone-picker" id="auto-approve-picker" role="group" aria-labelledby="auto-approve-label">
-                            <button type="button" class="tone-option selected" data-value="0">I review them first</button>
-                            <button type="button" class="tone-option" data-value="1">Send automatically</button>
-                        </div>
-                        <p class="ob-hint">The AI drafts a short email sequence for each verified lead. Emails send once your email sender is connected in the dashboard. You can change this any time on the Chatbot page.</p>
-                    </div>
-                    <div class="form-group">
-                        <label id="branding-label">Show "Powered by BytesFX" badge</label>
-                        <div class="tone-picker" id="branding-picker" role="group" aria-labelledby="branding-label">
-                            <button type="button" class="tone-option selected" data-value="true">Show badge</button>
-                            <button type="button" class="tone-option" data-value="false" data-locked="true" aria-disabled="true" style="opacity:0.4;cursor:not-allowed;" title="Available on the Pro plan and above">Hide badge <span style="font-size:0.72rem;">🔒 Pro+</span></button>
-                        </div>
-                        <p style="font-size:0.78rem;color:#64748b;margin-top:0.6rem;line-height:1.4;">Badge is required during your 7-day trial. Remove it on the <strong style="color:#94a3b8;">Pro</strong> plan and above.</p>
-                    </div>
-                    <div class="button-group">
-                        <button id="btn-back-4" class="btn btn-outline">Back</button>
-                        <button id="btn-save-settings" class="btn btn-primary">Save &amp; Finish</button>
-                    </div>
-                    <p id="settings-status" role="status" aria-live="polite" style="text-align:center;margin-top:1rem;font-size:0.9rem;color:#34d399;opacity:0;transition:opacity 0.3s;"></p>
-                </div>
-            </section>
         </main>
     </div>
 
@@ -293,7 +156,7 @@
         <button type="button" id="used-notice-close" class="btn btn-primary">Use another email</button>
     </dialog>
 
-    <script src="main.js?v=9"></script>
+    <script src="main.js?v=10"></script>
 </body>
 
 </html>

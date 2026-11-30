@@ -34,6 +34,9 @@ function escapeHtml(str) {
 // H2: Auth key no longer stored in localStorage — session managed via httpOnly cookie
 let userRole = localStorage.getItem('agency_user_role') || 'sales_rep';
 let userProfile = { name: '', email: '', picture: '', companyName: '' };
+// The setup guide's dialog (see loadSetupGuide). Up here so it is set whenever the dashboard opens.
+const guideBox = document.getElementById('setup-guide');
+let setupGuideLoaded = false;
 
 // Restore light mode preference
 if (localStorage.getItem('dashboard_light_mode') === '1') document.body.classList.add('light-mode');
@@ -496,6 +499,7 @@ function showDashboard() {
     loadPlanStatus();
     loadMailBanner();
     loadUserProfile();
+    loadSetupGuide();
 
     // Navigate to a requested view (?view= param or saved from pre-OAuth redirect)
     const requestedView = new URLSearchParams(window.location.search).get('view')
@@ -556,6 +560,70 @@ async function loadMailBanner() {
     // A failed check shows nothing rather than a warning that may be wrong
     el.hidden = !d || !!d.mailReady;
 }
+
+// --- The setup guide: how to install the chatbot and what to do next ---
+// A client sees it on every visit until they press "Got it". That is kept on the server, per
+// client, so it holds on another device. "Setup guide" in the menu opens it again. Admins have none.
+function openSetupGuide(clientId) {
+    if (!guideBox || typeof guideBox.showModal !== 'function' || !clientId) return;
+    document.getElementById('setup-guide-code').textContent = `<!-- BytesFX Chatbot Widget Start -->\n<script src="https://web.bytesfx.com/widget.js"\n  data-client-id="${String(clientId).replace(/"/g, '')}"></` + `script>\n<!-- BytesFX Chatbot Widget End -->`;
+    if (!guideBox.open) guideBox.showModal();
+}
+
+async function loadSetupGuide() {
+    if (setupGuideLoaded || userRole === 'admin' || !guideBox) return;
+    setupGuideLoaded = true;
+    try {
+        const res = await apiFetch(`${API_BASE}/api/setup-guide`);
+        if (!res.ok) return;
+        const guide = await res.json();
+        if (!guide.clientId) return;
+        const menu = document.getElementById('setup-guide-btn');
+        menu.hidden = false;
+        menu.addEventListener('click', () => openSetupGuide(guide.clientId));
+        if (guide.show) openSetupGuide(guide.clientId);
+    } catch { /* a failed check shows no guide: the Chatbot page has the same code */ }
+}
+
+// "Got it": closes at once, and tells the server so it stays away
+document.getElementById('setup-guide-done')?.addEventListener('click', () => {
+    guideBox.close();
+    apiFetch(`${API_BASE}/api/setup-guide/seen`, { method: 'POST' }).catch(() => {});
+});
+document.getElementById('setup-guide-later')?.addEventListener('click', () => guideBox.close());
+
+document.getElementById('setup-guide-copy')?.addEventListener('click', () => {
+    const pre = document.getElementById('setup-guide-code'), btn = document.getElementById('setup-guide-copy');
+    const done = (msg) => { btn.textContent = msg; setTimeout(() => { btn.textContent = 'Copy code'; }, 2000); };
+    const fallback = () => {
+        const r = document.createRange(); r.selectNodeContents(pre);
+        const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+        done('Selected, press Ctrl+C');
+    };
+    try { navigator.clipboard.writeText(pre.textContent).then(() => done('Copied ✓'), fallback); } catch (_) { fallback(); }
+});
+
+// Opens the client's own email app with the code and where it goes
+document.getElementById('setup-guide-email-dev')?.addEventListener('click', () => {
+    const subject = `Please add our ${userProfile.companyName || 'BytesFX'} chatbot to the website`;
+    const body = `Hi,\n\nPlease add our BytesFX chatbot to every page of the website. Paste this code just before the closing </body> tag:\n\n`
+        + `${document.getElementById('setup-guide-code').textContent}\n\n`
+        + `WordPress: the WPCode plugin, Header & Footer, Footer.\n`
+        + `Shopify: Online Store > Themes > Edit code > theme.liquid, before </body>.\n`
+        + `Wix: Settings > Custom code > Body - end, all pages.\n`
+        + `Squarespace: Settings > Advanced > Code injection > Footer.\n`
+        + `Webflow: Site settings > Custom code > Footer code, then publish.\n\n`
+        + `The chat bubble should appear in the bottom corner once it's live. Thanks!`;
+    window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+});
+
+// Steps 2 and 3 lead to their card on the Chatbot page. The guide comes back on the next visit.
+document.querySelectorAll('#setup-guide [data-guide-go]').forEach(btn => btn.addEventListener('click', async () => {
+    guideBox.close();
+    switchView('chatbot');
+    await chatbotViewLoad?.catch(() => {});
+    document.querySelector(`.cb-nav a[href="${btn.dataset.guideGo}"]`)?.click();
+}));
 
 document.getElementById('mail-banner-btn')?.addEventListener('click', async () => {
     switchView('chatbot');

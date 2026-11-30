@@ -172,7 +172,7 @@ test('no em dash in the words these pages add', () => {
 
 test('the first step cannot be passed without a sign-in', () => {
   const at = js.indexOf("next1.addEventListener('click'");
-  const handler = js.slice(at, js.indexOf('goToStep(2)', at));
+  const handler = js.slice(at, js.indexOf('/api/register`', at));
   assert.match(handler, /if \(!signupProof/);
 });
 
@@ -198,22 +198,65 @@ test('the sign-in is picked up without waiting for a page-loaded event', () => {
   assert.match(js, /\nhandleSignInReturn\(\);\s*$/);
 });
 
-// Someone who has just signed up lands in their dashboard signed in: the server hands back a grant
-// at the end of onboarding and the page must carry it to the dashboard, from both ways out.
-test('the last step carries the sign-in grant to the dashboard', () => {
-  const at = js.indexOf('/api/register-settings`');
-  const handler = js.slice(at, js.indexOf('} catch', at));
-  assert.match(handler, /dashboardUrl\(done\.sessionGrant\)/);
+// Someone who has just signed up lands in their dashboard signed in: once the chatbot is created
+// the page asks the server for a grant and carries it to the dashboard.
+const createHandler = () => { const at = js.indexOf("next1.addEventListener('click'"); assert.notEqual(at, -1, 'the create button has no handler'); return js.slice(at, js.indexOf('\n});', at)); };
+
+test('creating the chatbot asks for the grant and carries it to the dashboard', () => {
+  const handler = createHandler();
+  const made = handler.indexOf('/api/register`'), asked = handler.indexOf('/api/register-session`'), gone = handler.indexOf('location.href = dashboardUrl(grant)');
+  assert.ok(made !== -1 && asked !== -1 && gone !== -1, 'a step is missing');
+  assert.ok(made < asked && asked < gone, 'the steps are out of order');
   assert.doesNotMatch(handler, /location\.href = '\/dashboard\/'/);
 });
 
-test('"Skip to my dashboard" asks for the grant and carries it too', () => {
-  assert.match(html, /id="btn-skip-dash"/);
-  const at = js.indexOf("getElementById('btn-skip-dash')");
-  assert.notEqual(at, -1, 'the skip link has no handler');
-  const handler = js.slice(at, js.indexOf('\n});', at));
-  assert.match(handler, /\/api\/register-session`/);
-  assert.match(handler, /location\.href = dashboardUrl\(grant\)/);
+test('registration is one screen: name, company and website beside the verified email', () => {
+  const form = html.slice(html.indexOf('<div id="signed-in-details" hidden>'), html.indexOf('Already set up?'));
+  for (const id of ['client-name', 'client-email', 'company-name', 'company-website', 'btn-next-1']) assert.match(form, new RegExp(`id="${id}"`));
+  const handler = createHandler();
+  for (const field of ['inputName', 'inputCompany', 'inputWebsite']) assert.match(handler.slice(0, handler.indexOf('/api/register`')), new RegExp(`${field}\\.value`));
+});
+
+test('the install and fine-tune steps have left the sign-up page', () => {
+  assert.doesNotMatch(html, /id="step-[234]"|class="step-indicator"|id="embed-code"|id="settings-prompt"|id="btn-skip-dash"/);
+  assert.doesNotMatch(js, /goToStep\(|\/api\/register-settings`|btn-email-dev/);
+});
+
+// ── The setup guide in the dashboard ─────────────────────────────────────────
+const guideHtml = dashHtml.slice(dashHtml.indexOf('<dialog id="setup-guide"'), dashHtml.indexOf('</dialog>', dashHtml.indexOf('<dialog id="setup-guide"')));
+
+test('the dashboard has a setup guide with the install code and the next steps', () => {
+  assert.match(dashHtml, /<dialog id="setup-guide"/);
+  for (const id of ['setup-guide-code', 'setup-guide-copy', 'setup-guide-email-dev', 'setup-guide-done', 'setup-guide-later']) assert.match(guideHtml, new RegExp(`id="${id}"`));
+  assert.match(guideHtml, /Where do I paste it\?/);
+  assert.match(guideHtml, /data-guide-go="#chatbot-settings-card"/);
+  assert.match(guideHtml, /data-guide-go="#cb-email"/);
+  // each of those cards has a link in the Chatbot page's own menu, which the guide presses
+  assert.match(dashHtml, /<a href="#chatbot-settings-card">/);
+  assert.match(dashHtml, /<a href="#cb-email">/);
+});
+
+test('the guide is asked for when the dashboard opens, and never for an admin', () => {
+  assert.match(fn(dash, 'showDashboard'), /loadSetupGuide\(\);/);
+  const load = fn(dash, 'loadSetupGuide');
+  assert.match(load, /userRole === 'admin'/);
+  assert.ok(load.indexOf("userRole === 'admin'") < load.indexOf('/api/setup-guide`'), 'an admin would ask for a guide');
+  assert.match(load, /if \(guide\.show\) openSetupGuide\(guide\.clientId\);/);
+});
+
+test('only "Got it" tells the server; "Show me again next time" does not', () => {
+  const at = dash.indexOf("getElementById('setup-guide-done')");
+  assert.match(dash.slice(at, dash.indexOf('\n});', at)), /\/api\/setup-guide\/seen`, \{ method: 'POST' \}/);
+  assert.equal(dash.split('/api/setup-guide/seen`').length, 2, 'something else marks the guide as seen');
+});
+
+test('"Setup guide" in the menu opens it again, and is hidden until a client is known', () => {
+  assert.match(dashHtml, /<button id="setup-guide-btn"[^>]*hidden>/);
+  assert.match(fn(dash, 'loadSetupGuide'), /menu\.addEventListener\('click', \(\) => openSetupGuide\(guide\.clientId\)\);/);
+});
+
+test('no em dash in the words of the setup guide', () => {
+  for (const body of [guideHtml, fn(dash, 'openSetupGuide'), dash.slice(dash.indexOf("getElementById('setup-guide-email-dev')"), dash.indexOf('\n});', dash.indexOf("getElementById('setup-guide-email-dev')"))), createHandler()]) assert.doesNotMatch(body.replace(/\/\/.*$/gm, ''), /—/);
 });
 
 test('the grant travels as the address the dashboard reads', () => {
