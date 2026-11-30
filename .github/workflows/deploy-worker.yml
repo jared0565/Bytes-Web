@@ -56,14 +56,14 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           # wrangler.jsonc needs Wrangler >= 3.91; the action defaults to 3.90
-          wranglerVersion: '4.149.0'
+          wranglerVersion: '4.169.1'
           workingDirectory: 'chatbot-api'
 
       - name: Deploy CRM API Worker
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          wranglerVersion: '4.149.0'
+          wranglerVersion: '4.169.1'
           workingDirectory: 'bytes-website/crm-api-worker'
           # Name the config: without it Wrangler 4 picks the root wrangler.jsonc and deploys the website here
           command: deploy --config wrangler.toml
@@ -78,5 +78,5 @@ jobs:
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          wranglerVersion: '4.149.0'
+          wranglerVersion: '4.169.1'
           # The root wrangler.jsonc now points to bytes-website/dist
