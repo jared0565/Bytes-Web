@@ -58,6 +58,28 @@ test('the sign-in is picked up without waiting for a page-loaded event', () => {
   assert.match(js, /\nhandleSignInReturn\(\);\s*$/);
 });
 
+// Someone who has just signed up lands in their dashboard signed in: the server hands back a grant
+// at the end of onboarding and the page must carry it to the dashboard, from both ways out.
+test('the last step carries the sign-in grant to the dashboard', () => {
+  const at = js.indexOf('/api/register-settings`');
+  const handler = js.slice(at, js.indexOf('} catch', at));
+  assert.match(handler, /dashboardUrl\(done\.sessionGrant\)/);
+  assert.doesNotMatch(handler, /location\.href = '\/dashboard\/'/);
+});
+
+test('"Skip to my dashboard" asks for the grant and carries it too', () => {
+  assert.match(html, /id="btn-skip-dash"/);
+  const at = js.indexOf("getElementById('btn-skip-dash')");
+  assert.notEqual(at, -1, 'the skip link has no handler');
+  const handler = js.slice(at, js.indexOf('\n});', at));
+  assert.match(handler, /\/api\/register-session`/);
+  assert.match(handler, /location\.href = dashboardUrl\(grant\)/);
+});
+
+test('the grant travels as the address the dashboard reads', () => {
+  assert.match(js, /`\/dashboard\/\?session_grant=\$\{encodeURIComponent\(grant\)\}`/);
+});
+
 test('the page no longer offers to use a typed email', () => {
   assert.doesNotMatch(html, /or use your email/i);
   assert.doesNotMatch(js, /use your email below/i);

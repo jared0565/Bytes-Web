@@ -660,7 +660,8 @@ app.post('/api/register', async (c) => {
     // Issue a short-lived setup token for post-onboarding settings (no auth required)
     const setupToken = crypto.randomUUID();
     // The email rides along so the settings history can say whose sign-up the follow-up save was
-    await c.env.OAUTH_TOKENS.put(`setup:${setupToken}`, JSON.stringify({ clientId, email: safeEmail }), { expirationTtl: 3600 }); // 1 hour, and one use
+    // Who signed in rides along too, so finishing the sign-up can start their dashboard session
+    await c.env.OAUTH_TOKENS.put(`setup:${setupToken}`, JSON.stringify({ clientId, email: safeEmail, userId: proof.userId, provider: proof.provider, nonce: proof.nonce }), { expirationTtl: 3600 }); // 1 hour, and one use
 
     // Store email→clientId mapping: returning-user detection and client dashboard login
     if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
@@ -673,6 +674,31 @@ app.post('/api/register', async (c) => {
     return c.json({ success: true, clientId, setupToken, trialEndsAt, trialDaysLeft: PLAN_DATA.trial.days });
 });
 
+// The person who has just signed up goes straight into their dashboard, without signing in a second
+// time. This hands the page the same short-lived grant a dashboard sign-in ends with: it works once,
+// lasts two minutes, and is redeemed only by the browser that did the sign-in (the nonce). Returns ''
+// when the sign-up does not say who signed in; the page then sends the visitor to the sign-in screen.
+async function signupSessionGrant(c, setup) {
+    if (!setup || !setup.clientId || !Number.isInteger(setup.userId) || !setup.nonce) return '';
+    return issueSessionGrant(c, { role: 'client', clientId: setup.clientId, provider: setup.provider || '', userId: setup.userId, nonce: setup.nonce }, 30 * 24 * 3600);
+}
+
+// Leaving onboarding without the last step ("Skip to my dashboard"): uses the setup token up and
+// returns the grant that signs the visitor in to their dashboard
+app.post('/api/register-session', async (c) => {
+    let body;
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const setupToken = typeof body.setupToken === 'string' ? body.setupToken : '';
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(setupToken)) return c.json({ error: 'Setup session expired.' }, 401);
+    const raw = await c.env.OAUTH_TOKENS.get(`setup:${setupToken}`);
+    if (!raw) return c.json({ error: 'Setup session expired.' }, 401);
+    await c.env.OAUTH_TOKENS.delete(`setup:${setupToken}`);
+    let setup = null;
+    try { setup = JSON.parse(raw); } catch (_) { setup = null; }
+    const sessionGrant = await signupSessionGrant(c, setup);
+    return c.json({ success: true, ...(sessionGrant && { sessionGrant }) });
+});
+
 // Post-onboarding settings update — uses one-time setupToken, no session required
 app.post('/api/register-settings', async (c) => {
     let body;
@@ -682,7 +708,8 @@ app.post('/api/register-settings', async (c) => {
 
     const raw = await c.env.OAUTH_TOKENS.get(`setup:${setupToken}`);
     if (!raw) return c.json({ error: 'Setup session expired.' }, 401);
-    const { clientId, email } = JSON.parse(raw);
+    const setup = JSON.parse(raw);
+    const { clientId, email } = setup;
     const by = signUpBy(c, email);
 
     const kvData = await c.env.CLIENT_SETTINGS.get(`client:${clientId}`);
@@ -698,7 +725,9 @@ app.post('/api/register-settings', async (c) => {
     // One use: after the save, the token can no longer change this client's settings
     await c.env.OAUTH_TOKENS.delete(`setup:${setupToken}`);
 
-    return c.json({ success: true });
+    // The sign-up is finished: the grant that signs the visitor in to their dashboard
+    const sessionGrant = await signupSessionGrant(c, setup);
+    return c.json({ success: true, ...(sessionGrant && { sessionGrant }) });
 });
 
 // Check if an email has already completed onboarding (no auth required — public)
@@ -1204,7 +1233,7 @@ app.get('/api/auth/exchange', async (c) => {
     let signupProof = '';
     if (data.email && data.verified === true) {
         signupProof = crypto.randomUUID();
-        await c.env.OAUTH_TOKENS.put(`signup_proof:${signupProof}`, JSON.stringify({ email: String(data.email).toLowerCase().trim(), provider: data.provider }), { expirationTtl: 1800 });
+        await c.env.OAUTH_TOKENS.put(`signup_proof:${signupProof}`, JSON.stringify({ email: String(data.email).toLowerCase().trim(), provider: data.provider, userId: data.userId, nonce: data.nonce }), { expirationTtl: 1800 });
     }
     // With the ad tag the visitor arrived with, when the server kept one through the sign-in
     return c.json({ name: data.name, email: data.email, provider: data.provider, ...(signupProof && { signupProof }),
@@ -1393,6 +1422,8 @@ app.get('/api/auth/:provider/callback', async (c) => {
             // uses to find a client by email (an address the provider says is unconfirmed is refused)
             verified: !!userData.email && userData.emailVerified !== false,
             provider,
+            // Who signed in, so a finished sign-up can start their dashboard session (signupSessionGrant)
+            userId: userRecord.id,
             nonce,
             ...(await takeSigninTag(c, nonce))
         }), { expirationTtl: 300 });
