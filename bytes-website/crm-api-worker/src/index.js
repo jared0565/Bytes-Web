@@ -951,6 +951,22 @@ app.post('/api/auth/email-signin', async (c) => {
 const installLimits = (ps) => { const n = entitlements(ps).domains; return { maxInstalls: n, maxDomains: n }; };
 
 // GET /api/installations — returns install limits + allowed domains for the authenticated client
+// The setup guide a new client sees in the dashboard: how to install the chatbot and what to do
+// next. It is shown on every visit until the client says "Got it", and that is kept here, per
+// client, so it follows them from one device to the next. Only a client has one: an admin never
+// sees it. The dashboard can still open it again from its menu.
+app.get('/api/setup-guide', requireAuth, async (c) => {
+    const user = c.get('user') || {};
+    if (user.role !== 'client' || !user.clientId) return c.json({ show: false });
+    return c.json({ show: !(await c.env.OAUTH_TOKENS.get(`guide_seen:${user.clientId}`)), clientId: user.clientId });
+});
+app.post('/api/setup-guide/seen', requireAuth, async (c) => {
+    const user = c.get('user') || {};
+    if (user.role !== 'client' || !user.clientId) return c.json({ error: 'Clients only' }, 403);
+    await c.env.OAUTH_TOKENS.put(`guide_seen:${user.clientId}`, String(Date.now()));
+    return c.json({ success: true });
+});
+
 app.get('/api/installations', requireAuth, async (c) => {
     const user = c.get('user');
     const clientId = user.clientId;
@@ -1079,6 +1095,7 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
             }
             cursor = page.list_complete ? null : page.cursor;
         } while (cursor);
+        await c.env.OAUTH_TOKENS.delete(`guide_seen:${clientId}`); // the setup guide's "Got it"
         console.log(`[Admin] Deleted client ${clientId}`, counts, { owners, sessions });
         return c.json({ success: true, deleted: { ...counts, ownerLogins: owners, sessions } });
     } catch (err) {

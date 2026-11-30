@@ -19,36 +19,14 @@ const signupTag = (() => {
     } catch { return {}; }
 })();
 
-// UI Elements
-const slides = document.querySelectorAll('.slide');
-const steps = document.querySelectorAll('.step-circle');
-
-// Step 1 Inputs
+// The registration form, shown once the email is verified
 const inputName = document.getElementById('client-name');
 const inputEmail = document.getElementById('client-email');
 const next1 = document.getElementById('btn-next-1');
-
-// Step 2 Inputs
 const inputCompany = document.getElementById('company-name');
 const inputWebsite = document.getElementById('company-website');
 // "https://www.shop.com/about" → "shop.com" (the API does the same check)
 const siteDomain = (v) => { try { const h = new URL(/^https?:\/\//i.test(v) ? v : `https://${v}`).hostname.toLowerCase().replace(/^www\./, ''); return h.includes('.') && !/^[\d.]+$/.test(h) ? h : ''; } catch { return ''; } };
-const tonePicker = document.getElementById('bot-tone');
-tonePicker.addEventListener('click', (e) => {
-    const btn = e.target.closest('.tone-option');
-    if (!btn) return;
-    tonePicker.querySelectorAll('.tone-option').forEach(b => { b.classList.remove('selected'); b.setAttribute('aria-pressed', 'false'); });
-    btn.classList.add('selected');
-    btn.setAttribute('aria-pressed', 'true');
-});
-// Pill pickers expose their state to screen readers
-document.querySelectorAll('.tone-option').forEach(b => b.setAttribute('aria-pressed', String(b.classList.contains('selected'))));
-const next2 = document.getElementById('btn-next-2');
-const back2 = document.getElementById('btn-back-2');
-
-// Step 3 Elements
-const embedCode = document.getElementById('embed-code');
-const copyBtn = document.getElementById('btn-copy');
 
 // Inline errors (replace browser alerts). Pass '' to clear; field gets aria-invalid.
 function showError(id, msg, field) {
@@ -82,7 +60,6 @@ function starterPrompt(company, tone) {
         + `Rules: only discuss ${company} and its services; never invent prices or promises; if unsure, offer to have a team member follow up.`;
 }
 
-let currentStep = 1;
 let setupToken = '';
 // What a Google, Facebook or LinkedIn sign-in leaves with this page: the server's proof that the
 // email is the visitor's own. A sign-up is refused without it, so an email cannot be typed.
@@ -174,8 +151,8 @@ async function handleSignInReturn() {
     }
 }
 
-// The email is proven by its confirmed link: keep the proof, show the details form with the email
-// filled in, and move on when the name is known too.
+// The email is proven by its confirmed link: keep the proof and show the registration form with
+// the email filled in and locked.
 function startWithProof({ name, email, signupProof: proof }) {
     signupProof = proof;
     showError('err-1', '');
@@ -189,8 +166,7 @@ function startWithProof({ name, email, signupProof: proof }) {
     document.getElementById('email-confirm').hidden = true;
     document.getElementById('client-email-label').textContent = 'Your confirmed email';
     document.getElementById('email-hint').textContent = 'Your chatbot is linked to this email. You will sign in to your dashboard with it.';
-    if (!name) inputName.focus();
-    if (name && email) setTimeout(() => { next1.click(); }, 1000);
+    (name ? inputCompany : inputName).focus();
 }
 
 // The name a Google, Facebook or LinkedIn sign-in gave, kept in this browser until the link in the
@@ -341,84 +317,38 @@ document.querySelectorAll('.btn-social[data-provider]').forEach(btn => {
     });
 });
 
-// --- Navigation Logic ---
-function goToStep(step) {
-    slides.forEach(s => s.classList.remove('active'));
-    steps.forEach(s => s.classList.remove('active'));
+// --- Registration: one screen, then straight to the dashboard ---
 
-    document.getElementById(`step-${step}`).classList.add('active');
+// The dashboard, opened signed in when the server handed back a grant for this sign-up
+const dashboardUrl = (grant) => grant ? `/dashboard/?session_grant=${encodeURIComponent(grant)}` : '/dashboard/';
 
-    // Update Progress UI
-    for (let i = 1; i <= steps.length; i++) {
-        const circle = document.querySelector(`.step-circle[data-step="${i}"]`);
-        if (!circle) continue;
+// The tone of the starter prompt. The client changes the prompt on the dashboard's Chatbot page.
+const STARTER_TONE = 'Professional & Authoritative';
 
-        if (i < step) {
-            circle.classList.add('completed');
-            circle.classList.remove('active');
-        } else if (i === step) {
-            circle.classList.add('active');
-            circle.classList.remove('completed');
-        } else {
-            circle.classList.remove('active', 'completed');
-        }
-    }
-    currentStep = step;
-    // Move focus to the new step's heading for keyboard and screen-reader users
-    const h = document.querySelector(`#step-${step} h1`);
-    if (h) { h.setAttribute('tabindex', '-1'); h.focus({ preventScroll: true }); }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-}
+function resetCreateButton() { next1.textContent = 'Create my chatbot'; next1.disabled = false; }
 
-// --- Event Listeners ---
-
-// Step 1 -> 2
-next1.addEventListener('click', () => {
+// "Create my chatbot": registers the client with the confirmed email, then opens the dashboard
+// signed in. The setup guide there shows the install code and what to do next.
+next1.addEventListener('click', async () => {
     // The email is the one confirmed by link (the field is read-only); nothing is typed
-    if (!signupProof || !inputEmail.value.trim()) return showError('err-1', 'Confirm your email to start.');
-    if (!inputName.value.trim()) return showError('err-1', 'Please enter your name.', inputName);
-    showError('err-1', '');
-
-    registrationData.name = inputName.value.trim();
-    registrationData.email = inputEmail.value.trim().toLowerCase();
-
-    goToStep(2);
-});
-
-// Allow 'Enter' key to submit Step 1
-[inputName, inputEmail].forEach(input => {
-    input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            next1.click();
-        }
-    });
-});
-
-// Allow 'Enter' key to submit Step 2
-inputCompany.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-        e.preventDefault();
-        next2.click();
-    }
-});
-
-// Step 2 -> 3 (The Provisioning)
-next2.addEventListener('click', async () => {
+    if (!signupProof || !inputEmail.value.trim()) return showError('err-2', 'Verify your email to start.');
+    if (!inputName.value.trim()) return showError('err-2', 'Please enter your name.', inputName);
     if (!inputCompany.value.trim()) return showError('err-2', 'Please enter your company or brand name.', inputCompany);
     if (!siteDomain(inputWebsite.value.trim())) return showError('err-2', 'Please enter your website address, e.g. yourbusiness.com.', inputWebsite);
     showError('err-2', '');
+
+    registrationData.name = inputName.value.trim();
+    registrationData.email = inputEmail.value.trim().toLowerCase();
     registrationData.company = inputCompany.value.trim();
-    registrationData.tone = tonePicker.querySelector('.tone-option.selected')?.dataset.value || 'Professional & Authoritative';
+    registrationData.tone = STARTER_TONE;
     // Unguessable ID (random suffix), readable prefix from the company or the person's name
     registrationData.clientId = makeClientId(registrationData.company, registrationData.name);
-    const prompt = starterPrompt(registrationData.company, registrationData.tone);
 
-    next2.textContent = 'Creating your chatbot…';
-    next2.disabled = true;
+    next1.textContent = 'Creating your chatbot…';
+    next1.disabled = true;
 
     try {
-        // PROVISIONING — registers client, saves chatbot config, starts 7-day trial
+        // Registers the client, saves the chatbot's settings, starts the 7-day trial
         const res = await fetch(`${API_BASE}/api/register`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -427,7 +357,7 @@ next2.addEventListener('click', async () => {
                 signupProof,
                 settings: {
                     companyName: registrationData.company,
-                    systemPrompt: prompt,
+                    systemPrompt: starterPrompt(registrationData.company, registrationData.tone),
                     website: siteDomain(inputWebsite.value.trim()),
                 },
                 ...signupTag,
@@ -441,16 +371,13 @@ next2.addEventListener('click', async () => {
                 signupProof = '';
                 document.getElementById('signed-in-details').hidden = true;
                 document.getElementById('signin-options').hidden = false;
-                next2.textContent = 'Create my chatbot';
-                next2.disabled = false;
-                goToStep(1);
+                resetCreateButton();
                 if (err.used) showUsedNotice(err.error);
                 else { emailLinkInput.value = registrationData.email || ''; showError('err-1', 'Your confirmation has expired. Press "Verify my email" to confirm your email again.'); }
                 return;
             }
             if (err.hasSetup) {
-                next2.textContent = 'Create my chatbot';
-                next2.disabled = false;
+                resetCreateButton();
                 document.getElementById('err-2').innerHTML = 'This email already has a chatbot. <a href="/dashboard/">Sign in to your dashboard</a>';
                 document.getElementById('err-2').hidden = false;
                 return;
@@ -458,72 +385,15 @@ next2.addEventListener('click', async () => {
             throw new Error(err.error || 'We could not create your chatbot.');
         }
 
-        const resData = await res.json();
-        setupToken = resData.setupToken || '';
-
-        // Pre-fill the system prompt in step 4
-        document.getElementById('settings-prompt').value = prompt;
-
-        // Generate the Embed Code
-        embedCode.textContent = '<!-- BytesFX Chatbot Widget Start -->\n'
-            + `<script src="https://web.bytesfx.com/widget.js"\n  data-client-id="${registrationData.clientId}"></scr` + 'ipt>\n'
-            + '<!-- BytesFX Chatbot Widget End -->';
-
-        // Populate install limits card (trial = 1 domain / 1 installation)
-        // A new account has the Free plan's website limit during the trial (see /plans.json)
-        const trialDaysLeft = resData.trialDaysLeft || 7;
-        const [maxSites, maxDomains] = [1, 1];
-        fetch('/plans.json').then(r => r.json()).then(d => {
-            const n = d.plans.find(p => p.id === 'free')?.domains;
-            if (n) { const a = document.getElementById('install-max-sites'), b = document.getElementById('install-max-domains'); if (a) a.textContent = n; if (b) b.textContent = n; }
-        }).catch(() => {});
-        const sitesEl = document.getElementById('install-max-sites');
-        const domsEl = document.getElementById('install-max-domains');
-        const badge = document.getElementById('install-plan-badge');
-        if (sitesEl) sitesEl.textContent = maxSites;
-        if (domsEl) domsEl.textContent = maxDomains;
-        if (badge) badge.textContent = `Trial · ${trialDaysLeft}d left`;
-
-        goToStep(3);
+        setupToken = (await res.json()).setupToken || '';
     } catch (e) {
         showError('err-2', e.message === 'Failed to fetch' ? 'Could not reach our servers. Check your connection and try again.' : `${e.message} Please try again.`);
-        next2.textContent = 'Create my chatbot';
-        next2.disabled = false;
+        return resetCreateButton();
     }
-});
 
-back2.addEventListener('click', () => goToStep(1));
-
-// Step 3 → 4 (More Settings)
-document.getElementById('btn-more-settings').addEventListener('click', () => goToStep(4));
-
-// Step 4 — pill pickers
-document.getElementById('auto-approve-picker').addEventListener('click', (e) => {
-    const btn = e.target.closest('.tone-option');
-    if (!btn) return;
-    document.getElementById('auto-approve-picker').querySelectorAll('.tone-option').forEach(b => { b.classList.remove('selected'); b.setAttribute('aria-pressed', 'false'); });
-    btn.classList.add('selected');
-    btn.setAttribute('aria-pressed', 'true');
-});
-document.getElementById('branding-picker').addEventListener('click', (e) => {
-    const btn = e.target.closest('.tone-option');
-    if (!btn || btn.dataset.locked) return; // badge mandatory during trial
-    document.getElementById('branding-picker').querySelectorAll('.tone-option').forEach(b => b.classList.remove('selected'));
-    btn.classList.add('selected');
-});
-
-document.getElementById('btn-back-4').addEventListener('click', () => goToStep(3));
-
-// The dashboard, opened signed in when the server handed back a grant for this sign-up
-const dashboardUrl = (grant) => grant ? `/dashboard/?session_grant=${encodeURIComponent(grant)}` : '/dashboard/';
-
-// "Skip to my dashboard": ask for the grant, then go. Whatever goes wrong, the visitor still
-// reaches the dashboard, where they can sign in.
-document.getElementById('btn-skip-dash').addEventListener('click', async (e) => {
-    e.preventDefault();
-    const link = e.currentTarget;
-    if (link.dataset.busy) return;
-    link.dataset.busy = '1';
+    // The chatbot exists. Ask for the grant that opens the dashboard signed in; whatever goes wrong
+    // here, the visitor still reaches the dashboard, where they can sign in.
+    next1.textContent = 'Opening your dashboard…';
     let grant = '';
     try {
         const res = await fetch(`${API_BASE}/api/register-session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ setupToken }) });
@@ -532,76 +402,11 @@ document.getElementById('btn-skip-dash').addEventListener('click', async (e) => 
     window.location.href = dashboardUrl(grant);
 });
 
-document.getElementById('btn-save-settings').addEventListener('click', async () => {
-    const btn = document.getElementById('btn-save-settings');
-    const status = document.getElementById('settings-status');
-    btn.textContent = 'Saving…';
-    btn.disabled = true;
-
-    const systemPrompt = document.getElementById('settings-prompt').value.trim();
-    const autoApprove = document.getElementById('auto-approve-picker').querySelector('.tone-option.selected')?.dataset.value === '1';
-    const showBranding = true; // badge mandatory during 7-day trial; enforced by backend
-
-    try {
-        const res = await fetch(`${API_BASE}/api/register-settings`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ setupToken, settings: { systemPrompt, autoApproveCampaigns: autoApprove, showBranding } })
-        });
-
-        if (res.ok) {
-            const done = await res.json().catch(() => ({}));
-            status.style.color = '#34d399';
-            // With a grant the dashboard opens signed in; without one it asks for a sign-in
-            status.textContent = done.sessionGrant
-                ? '✓ Saved. Taking you to your dashboard.'
-                : `✓ Saved. Taking you to your dashboard. Sign in there as ${registrationData.email}.`;
-            status.style.opacity = '1';
-            // The grant lasts two minutes, so the wait is short
-            setTimeout(() => { window.location.href = dashboardUrl(done.sessionGrant); }, done.sessionGrant ? 1200 : 2500);
-        } else {
-            const err = await res.json().catch(() => ({}));
-            throw new Error(err.error || 'Save failed');
-        }
-    } catch (e) {
-        status.textContent = e.message === 'Setup session expired.'
-            ? 'This setup link expired. Your chatbot is created. Sign in to your dashboard to change these settings.'
-            : (e.message === 'Failed to fetch' ? 'Could not reach our servers. Check your connection and try again.' : e.message);
-        status.style.color = '#f87171';
-        status.style.opacity = '1';
-        btn.textContent = 'Save & Finish';
-        btn.disabled = false;
-    }
-});
-
-// Copy — falls back to selecting the code when the Clipboard API is unavailable (http, old browsers)
-copyBtn.addEventListener('click', async () => {
-    try {
-        await navigator.clipboard.writeText(embedCode.textContent);
-        copyBtn.textContent = 'Copied ✓';
-    } catch {
-        const range = document.createRange();
-        range.selectNodeContents(embedCode);
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-        copyBtn.textContent = 'Press Ctrl/⌘ + C to copy';
-    }
-    setTimeout(() => { copyBtn.textContent = 'Copy Embed Code'; }, 2500);
-});
-
-// Email to developer — opens the visitor's own email app with the code and install steps
-document.getElementById('btn-email-dev').addEventListener('click', () => {
-    const subject = `Please add our ${registrationData.company || 'BytesFX'} chatbot to the website`;
-    const body = `Hi,\n\nPlease add our BytesFX chatbot to every page of the website. Paste this code just before the closing </body> tag:\n\n`
-        + `${embedCode.textContent}\n\n`
-        + `WordPress: footer.php before </body>, or a "header and footer scripts" plugin.\n`
-        + `Shopify: Online Store > Themes > Edit code > theme.liquid, before </body>.\n`
-        + `Wix: Settings > Custom code > Body - end, all pages.\n`
-        + `Squarespace: Settings > Advanced > Code injection > Footer.\n`
-        + `Webflow: Site settings > Custom code > Footer code, then publish.\n\n`
-        + `The chat bubble should appear in the bottom corner once it's live. Thanks!`;
-    window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+// 'Enter' in any of the fields creates the chatbot
+[inputName, inputEmail, inputCompany, inputWebsite].forEach(input => {
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); next1.click(); }
+    });
 });
 
 // Everything above is set up, and this file sits at the end of the page, so the page is ready

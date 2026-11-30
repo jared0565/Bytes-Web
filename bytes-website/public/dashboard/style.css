@@ -204,6 +204,31 @@ body.login-page::before {
 .login-dialog p { margin: 0 0 1.25rem; font-size: 0.92rem; line-height: 1.6; color: rgba(255,255,255,0.75); }
 .login-dialog .btn { width: 100%; margin-top: 0.6rem; }
 
+/* The setup guide over a new client's dashboard: three numbered steps, the first with the install code */
+.setup-guide { position: fixed; inset: 0; margin: auto; height: fit-content; max-height: calc(100vh - 2rem); overflow-y: auto; width: min(38rem, calc(100vw - 2rem)); padding: 1.75rem; border: 1px solid rgba(255,255,255,0.14); border-radius: 16px; background: #14141c; color: #fff; text-align: left; box-shadow: 0 30px 80px -20px rgba(0,0,0,0.85), 0 0 0 1px rgba(124,58,237,0.18); }
+.setup-guide:not([open]) { display: none; }
+.setup-guide::backdrop { background: rgba(5, 5, 12, 0.78); }
+.setup-guide h2 { margin: 0 0 0.4rem; font-size: 1.35rem; line-height: 1.3; }
+.setup-guide h2:focus { outline: none; }
+.setup-guide p { margin: 0 0 0.75rem; font-size: 0.9rem; line-height: 1.6; color: rgba(255,255,255,0.75); }
+.setup-guide .sg-steps { list-style: none; margin: 1.25rem 0 0; padding: 0; counter-reset: sg; display: grid; gap: 1.25rem; }
+.setup-guide .sg-steps > li { counter-increment: sg; position: relative; padding-left: 2.6rem; min-width: 0; }
+.setup-guide .sg-steps > li::before { content: counter(sg); position: absolute; left: 0; top: 0; width: 1.8rem; height: 1.8rem; border-radius: 50%; display: grid; place-items: center; font-size: 0.85rem; font-weight: 700; color: #fff; background: rgba(124,58,237,0.35); border: 1px solid rgba(167,139,250,0.55); }
+.setup-guide h3 { margin: 0 0 0.3rem; font-size: 1rem; line-height: 1.8rem; }
+.setup-guide .btn { padding: 0.55rem 1.1rem; font-size: 0.85rem; }
+.setup-guide .sg-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.setup-guide .cb-guides dl { margin: 0.75rem 0 0; display: grid; gap: 0.4rem; }
+.setup-guide .cb-guides dt { font-weight: 600; color: #fff; }
+.setup-guide .cb-guides dd { margin: 0; color: rgba(255,255,255,0.72); line-height: 1.55; }
+.setup-guide .sg-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid rgba(255,255,255,0.1); }
+.setup-guide .sg-foot .btn { padding: 0.7rem 1.6rem; font-size: 0.92rem; }
+.setup-guide .sg-later { background: none; border: none; padding: 0.4rem 0; color: rgba(255,255,255,0.7); font: inherit; font-size: 0.85rem; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.setup-guide .sg-later:hover { color: #fff; }
+.setup-guide .sg-later:focus-visible, .setup-guide .btn:focus-visible { outline: 2px solid #a78bfa; outline-offset: 3px; }
+.setup-guide .sg-note { margin: 0.9rem 0 0; font-size: 0.8rem; color: rgba(255,255,255,0.55); }
+.sidebar-footer-btn[hidden] { display: none; }
+@media (max-width: 480px) { .setup-guide { padding: 1.25rem; } .setup-guide .sg-steps > li { padding-left: 2.3rem; } }
+
 /* Social login buttons */
 .social-login-group {
     display: flex;
