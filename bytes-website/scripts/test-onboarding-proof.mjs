@@ -123,6 +123,14 @@ test('the dashboard turns the grant into a session the way every sign-in does', 
   assert.match(fn(dash, 'showEmailSignin'), /nonce: loginNonce\(true\)/);
 });
 
+// The empty list is one cell wide: the rule that pushes the Release button to the right must not
+// push "No email has signed up yet." to the right edge with it
+test('the empty used-emails line is not caught by the action cell\'s alignment', () => {
+  const css = readFileSync(new URL('../public/dashboard/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.ue-table td:last-child:not\(\.mc-empty\) \{ text-align: right;/);
+  assert.doesNotMatch(css, /\.ue-table td:last-child \{/);
+});
+
 test('no em dash in the words these pages add', () => {
   for (const body of [fn(js, 'showEmailConfirm'), fn(js, 'offerEmailLink'), fn(js, 'showUsedNotice'), fn(dash, 'showEmailSignin'), fn(dash, 'loadUsedEmails'), html.slice(html.indexOf('<dialog id="used-notice"'))]) assert.doesNotMatch(body.replace(/\/\/.*$/gm, ''), /—/);
 });
