@@ -1363,6 +1363,8 @@ async function mcbLoad(cid) {
         else { modelSel.innerHTML = '<option value="">Default model (could not load the model list)</option>'; delete modelSel.dataset.filled; }
         mcbEl('config-llm-effort').value = ['low', 'medium', 'high'].includes(data.llmEffort) ? data.llmEffort : 'medium';
         mcbEl('config-llm-effort').dataset.saved = mcbEl('config-llm-effort').value;
+        // "Show the AI model to this client": on unless an admin has hidden it
+        mcbEl('config-show-model').checked = data.hideModel !== true;
         configPrompt.value = data.systemPrompt || '';
         mcbEl('config-domains').value = (data.allowedDomains || []).join('\n');
         configReferral.value = data.referralId || '';
@@ -1421,6 +1423,7 @@ saveConfigBtn.addEventListener('click', async () => {
         mode: configMode.value,
         services: servicesOf('config-services'),
         llmEffort: mcbEl('config-llm-effort').value,
+        hideModel: !mcbEl('config-show-model').checked,
         systemPrompt: configPrompt.value.trim(),
         allowedDomains: domainListOf(mcbEl('config-domains').value),
         referralId: configReferral.value.trim(),
@@ -2224,6 +2227,9 @@ function populateChatbotSettings(data) {
     if (promptEl) promptEl.value = data.systemPrompt || '';
 
     savedLlmModel = data.llmModel || '';
+    // Bytes can hide the model from a client (Manage Clients). The server then sends no model, and
+    // the whole "AI Model" group leaves the page.
+    document.getElementById('settings-llm-group')?.toggleAttribute('hidden', data.hideModel === true);
     cbApplyModeLocks();
     const llmSelect = document.getElementById('settings-llm-model');
     if (llmSelect && llmSelect.dataset.filled) { llmSelect.value = savedLlmModel; if (llmSelect.value !== savedLlmModel) llmSelect.value = ''; cbMarkPremium(llmSelect, cbMode(data.mode)); renderModelCost(); }
@@ -3869,7 +3875,7 @@ async function loadChatbotStatus() {
         d.lastChatAt
             ? item(fresh ? 'ok' : 'warn', fresh ? 'Widget live' : 'Widget quiet', `Last conversation ${cbAgo(d.lastChatAt)} · ${d.messages7d} message${d.messages7d === 1 ? '' : 's'} this week`, '#cb-install')
             : item('warn', 'Not detected yet', 'No conversations yet. Install the snippet and send a test message.', '#cb-install'),
-        item(ai ? 'ok' : 'info', ai ? 'AI replies on' : 'Scripted replies', ai ? `${CB_MODE_NAMES[cbMode(d.mode)]} · ${d.llmModel ? escapeHtml(d.llmModel.replace(/^openrouter:/, '')) : 'default model'}` : 'Guided questions. AI replies come with the Starter plan and above.', '#chatbot-settings-card'),
+        item(ai ? 'ok' : 'info', ai ? 'AI replies on' : 'Scripted replies', ai ? `${CB_MODE_NAMES[cbMode(d.mode)]}${d.hideModel ? '' : ` · ${d.llmModel ? escapeHtml(d.llmModel.replace(/^openrouter:/, '')) : 'default model'}`}` : 'Guided questions. AI replies come with the Starter plan and above.', '#chatbot-settings-card'),
         item(d.mailReady ? 'ok' : 'bad', d.mailReady ? 'Email sending ready' : 'Emails not sending', d.mailReady ? `${d.leads7d} lead${d.leads7d === 1 ? '' : 's'} this week` : `${escapeHtml(d.mailIssue)}. Verification and campaign emails are waiting.`, '#cb-email'),
     ].join('');
 }
