@@ -361,6 +361,12 @@ async function deleteClientSettings(env, clientId, by) {
     } catch (err) { console.error('[History] Client deletion not recorded:', clientId, err); }
     return removed;
 }
+// A sign-up that failed after it began (/api/register): takes back the settings that request wrote, and
+// only those. `made` says which. Its history rows stay: they say what happened, and the client ID is spent.
+async function undoNewClient(env, clientId, made) {
+    if (made.config) await env.CLIENT_SETTINGS.delete(`client:${clientId}`);
+    if (made.plan) await env.DB.prepare('DELETE FROM crm_settings WHERE client_id = ?').bind(clientId).run();
+}
 // Hourly: history older than 2 years is removed
 async function pruneSettingsHistory(env) {
     await ensureHistory(env);
@@ -640,6 +646,15 @@ app.post('/api/register', async (c) => {
     const now = Date.now();
     const trialEndsAt = now + PLAN_DATA.trial.days * 24 * 60 * 60 * 1000;
 
+    // The gate (see "Sign-up claims"): the mailbox and the client ID are claimed in the database before
+    // anything is written. Of two sign-ups racing with one proof, or for one ID, exactly one gets past here.
+    // The checks above stay for accounts made before the table existed.
+    // A proof with no usable address (none is issued today) claims the client ID alone, and links no email below
+    const hasEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail);
+    const keys = await claimKeys(c.env, safeEmail, clientId);
+    const claimed = await claimSignup(c.env, hasEmail ? keys : keys.filter(k => k.kind === 'client'), clientId, now);
+    if (!claimed.ok) return claimed.taken === 'email' ? c.json({ error: USED_EMAIL_ERROR, used: true }, 409) : c.json({ error: 'Client already registered' }, 409);
+
     // Save chatbot config (mode = 'ai' during trial; badge mandatory with pricing link)
     const badgeUrl = BADGE_URL;
     // Only the onboarding fields are accepted (no mode, domains, model or branding from the caller)
@@ -650,26 +665,42 @@ app.post('/api/register', async (c) => {
     // went to the sender address, which for a client with no sender of their own is BytesFX's.
     if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(safeEmail)) initial.alertEmail = safeEmail.slice(0, 200);
     const by = signUpBy(c, safeEmail);
-    // Create the crm_settings row with trial dates first, as a strict create: it claims the client ID, so a
-    // second sign-up racing for the same ID is refused here, before it can write settings, get a setup token
-    // or link its email to this client
-    if (!(await savePlanRow(c.env, clientId, { default_campaign_mode: 'ai', auto_approve_campaigns: 0, plan: 'free', trial_started_at: now, trial_ends_at: trialEndsAt }, by, 'insert'))) {
-        return c.json({ error: 'Client already registered' }, 409);
-    }
-    await saveClientConfig(c.env, clientId, {}, { ...initial, mode: 'ai', showBranding: true, badgeUrl, allowedDomains: [website] }, by);
-    // The ad tag the visitor arrived with, for Analytics → Visitors (never stops a sign-up)
-    await saveSignupSource(c, clientId, body);
-
-    // Issue a short-lived setup token for post-onboarding settings (no auth required)
+    // What this request has written so far. If a later step fails, exactly these are taken back: the sign-up
+    // leaves no client without an owner, and never touches anything it did not make.
+    const made = { plan: false, config: false, link: false, mark: false };
     const setupToken = crypto.randomUUID();
-    // The email rides along so the settings history can say whose sign-up the follow-up save was
-    // Who signed in rides along too, so finishing the sign-up can start their dashboard session
-    await c.env.OAUTH_TOKENS.put(`setup:${setupToken}`, JSON.stringify({ clientId, email: safeEmail, userId: proof.userId, provider: proof.provider, nonce: proof.nonce }), { expirationTtl: 3600 }); // 1 hour, and one use
+    try {
+        // The crm_settings row with trial dates, as a strict create
+        if (!(await savePlanRow(c.env, clientId, { default_campaign_mode: 'ai', auto_approve_campaigns: 0, plan: 'free', trial_started_at: now, trial_ends_at: trialEndsAt }, by, 'insert'))) {
+            await dropPendingClaims(c.env, clientId);
+            return c.json({ error: 'Client already registered' }, 409);
+        }
+        made.plan = true;
+        made.config = true; // set before the write: a write that fails halfway may still have landed
+        await saveClientConfig(c.env, clientId, {}, { ...initial, mode: 'ai', showBranding: true, badgeUrl, allowedDomains: [website] }, by);
+        // The ad tag the visitor arrived with, for Analytics → Visitors (never stops a sign-up)
+        await saveSignupSource(c, clientId, body);
 
-    // Store email→clientId mapping: returning-user detection and client dashboard login
-    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
-        await c.env.OAUTH_TOKENS.put(`email_client:${safeEmail}`, clientId);
-        await markEmailUsed(c.env, safeEmail, clientId);
+        // The email → client link: returning-user detection and the owner's dashboard sign-in
+        if (hasEmail) {
+            made.link = true;
+            await c.env.OAUTH_TOKENS.put(`email_client:${safeEmail}`, clientId);
+            made.mark = await markEmailUsed(c.env, safeEmail, clientId);
+        }
+
+        // A short-lived setup token: finishing the sign-up starts the owner's dashboard session with it.
+        // The email rides along for the settings history, and who signed in for the session.
+        await c.env.OAUTH_TOKENS.put(`setup:${setupToken}`, JSON.stringify({ clientId, email: safeEmail, userId: proof.userId, provider: proof.provider, nonce: proof.nonce }), { expirationTtl: 3600 }); // 1 hour, and one use
+        await finishSignup(c.env, clientId);
+    } catch (err) {
+        // Each step of the undo on its own, so one that fails does not stop the rest
+        const undo = async (step) => { try { await step(); } catch (e) { console.error('[Register] Undo step failed:', clientId, e); } };
+        await undo(() => c.env.OAUTH_TOKENS.delete(`setup:${setupToken}`));
+        if (made.mark) await undo(() => c.env.OAUTH_TOKENS.delete(usedEmailKey(safeEmail)));
+        if (made.link) await undo(() => c.env.OAUTH_TOKENS.delete(`email_client:${safeEmail}`));
+        await undo(() => undoNewClient(c.env, clientId, made));
+        await undo(() => dropPendingClaims(c.env, clientId));
+        throw err;
     }
     // The proof has done its job. It is kept until here so a sign-up refused above (a missing
     // website, a taken ID) can be corrected and sent again without signing in a second time.
@@ -1197,6 +1228,9 @@ app.post('/api/admin/used-emails/release', requireAuth, async (c) => {
     const live = await c.env.OAUTH_TOKENS.get(`email_client:${mark.email || email}`);
     if (live) return c.json({ error: `This email still has a chatbot (${live}). Delete that client first.` }, 409);
     await c.env.OAUTH_TOKENS.delete(key);
+    // The mailbox's claim goes with the mark (see "Sign-up claims"). The client ID's claim is never removed.
+    await ensureClaims(c.env);
+    await c.env.DB.prepare("DELETE FROM signup_claims WHERE kind = 'email' AND value = ?").bind(await emailClaimValue(c.env, mark.email || email)).run();
     console.log(`[Admin] Released used email ${key.slice('email_used:'.length)}`, { by: (await changedBy(c)) });
     return c.json({ success: true });
 });

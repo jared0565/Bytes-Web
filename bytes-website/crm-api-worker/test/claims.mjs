@@ -67,3 +67,28 @@ await claim('d@x.com', 'four-4', 1e6 + 6); await dropPendingClaims(env, 'four-4'
 ok('dropping frees a pending claim', (await claim('d@x.com', 'eight-8', 1e6 + 7)).ok === true);
 await dropPendingClaims(env, 'six-6');
 ok('dropping never frees a finished claim', rows('six-6') === 2);
+
+// ── /api/register goes through the gate ──────────────────────────────────────
+const proofFor = async (email) => { await ask(email); const [, c] = await post('/api/signup/email-confirm', { token: tokenIn(sent.at(-1)), nonce: nonce('n') }); return c.signupProof; };
+const reg = (id, site, proof) => post('/api/register', { clientId: id, signupProof: proof, settings: { companyName: id, website: site } });
+const signUp = async (email, id) => reg(id, `${id}.com`, await proofFor(email));
+const has = (id) => db.prepare('SELECT COUNT(*) n FROM crm_settings WHERE client_id = ?').get(id).n === 1;
+
+const p = await proofFor('race@x.com');
+const both = await Promise.all([reg('race-aaaa', 'race-a.com', p), reg('race-bbbb', 'race-b.com', p)]);
+ok('one proof makes one account', both.filter(([st]) => st === 200).length === 1 && both.filter(([st]) => st === 409).length === 1, both.map(([st]) => st).join());
+ok('the loser left no client behind', has('race-aaaa') !== has('race-bbbb') && CS.mp.has('client:race-aaaa') !== CS.mp.has('client:race-bbbb'));
+
+ok('a sign-up finishes its claims', (await signUp('first@x.com', 'gone-aaaa'))[0] === 200 && db.prepare("SELECT COUNT(*) n FROM signup_claims WHERE client_id = 'gone-aaaa' AND done = 1").get().n === 2);
+await call('DELETE', '/api/admin/clients/gone-aaaa', { confirm: 'gone-aaaa' }, admin);
+ok('a deleted client ID cannot be registered again', (await reg('gone-aaaa', 'brand-new.com', await proofFor('third@x.com')))[0] === 409);
+
+OT.mp.set('email_used:old@x.com', JSON.stringify({ email: 'old@x.com', clientId: 'gone', at: 1 }));
+db.exec("INSERT INTO crm_settings (client_id) VALUES ('legacy-1111')");
+ok('account from before the table is still refused', (await ask('old@x.com')).st === 409 && (await reg('legacy-1111', 'legacy.com', await proofFor('fourth@x.com')))[0] === 409);
+ok('a sign-up that fails on a taken ID leaves the existing client whole', has('legacy-1111') && rows('legacy-1111') === 0);
+
+const realPut = CS.put; CS.put = async () => { throw new Error('KV down'); };
+const [st5] = await reg('crash-aaaa', 'crash.com', await proofFor('crash@x.com')); CS.put = realPut;
+ok('a failed sign-up leaves no client, no claim and no link', st5 === 500 && !has('crash-aaaa') && rows('crash-aaaa') === 0 && !OT.mp.has('email_client:crash@x.com') && !OT.mp.has('email_used:crash@x.com'), String(st5));
+ok('the same mailbox can sign up straight after the failure', (await reg('crash-bbbb', 'crash.com', await proofFor('crash@x.com')))[0] === 200);
