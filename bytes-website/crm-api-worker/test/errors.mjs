@@ -8,11 +8,11 @@ const lines = [];
 const realError = console.error;
 console.error = (...args) => lines.push(args.map(a => a instanceof Error ? `${a.message} ${a.stack}` : String(a)).join(' '));
 
-// A store that fails, so /api/register-settings throws into app.onError.
+// A store that fails, so /api/register-session throws into app.onError.
 const broken = { get: async () => { throw new Error('kv down'); }, put: async () => {}, delete: async () => {} };
 const env = { OAUTH_TOKENS: broken, CLIENT_SETTINGS: broken, JWT_SECRET: 'x' };
-const req = new Request('http://x/api/register-settings?token=secret-probe&email=probe%40x.com', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ setupToken: 'abc', settings: {} }),
+const req = new Request('http://x/api/register-session?token=secret-probe&email=probe%40x.com', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ setupToken: '11111111-2222-4333-8444-555555555555' }),
 });
 const res = await mod.__app.fetch(req, env, { waitUntil: p => p });
 const body = await res.json().catch(() => ({}));
@@ -20,7 +20,7 @@ console.error = realError;
 
 const line = lines.find(l => l.startsWith('[CRM-API ERROR]')) || '';
 ok('the caller gets the generic 500 reply, not the error', res.status === 500 && body.error === 'Something went wrong. Please try again.' && !JSON.stringify(body).includes('kv down'), `${res.status} ${JSON.stringify(body)}`);
-ok('the error line names the method and route', line.includes('POST /api/register-settings'), line.slice(0, 160));
+ok('the error line names the method and route', line.includes('POST /api/register-session'), line.slice(0, 160));
 ok('the error line never carries the query string', line !== '' && !line.includes('secret-probe') && !line.includes('probe%40x.com') && !line.includes('?'), line.slice(0, 160));
 ok('the error itself is still logged, with its stack', line.includes('kv down') && line.includes('at '), line.slice(0, 160));
 

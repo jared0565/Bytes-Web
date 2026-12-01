@@ -723,8 +723,8 @@ async function signupSessionGrant(c, setup) {
     return issueSessionGrant(c, { role: 'client', clientId: setup.clientId, provider: setup.provider || '', userId: setup.userId, nonce: setup.nonce }, 30 * 24 * 3600);
 }
 
-// Leaving onboarding without the last step ("Skip to my dashboard"): uses the setup token up and
-// returns the grant that signs the visitor in to their dashboard
+// The end of a sign-up: uses the setup token up and returns the grant that signs the visitor in to
+// their dashboard. The token does nothing else: no route changes settings with it.
 app.post('/api/register-session', async (c) => {
     let body;
     try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
@@ -742,48 +742,6 @@ app.post('/api/register-session', async (c) => {
     }
     const sessionGrant = await signupSessionGrant(c, setup);
     return c.json({ success: true, ...(sessionGrant && { sessionGrant }) });
-});
-
-// Post-onboarding settings update — uses one-time setupToken, no session required
-app.post('/api/register-settings', async (c) => {
-    let body;
-    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
-    const { setupToken, settings } = body;
-    if (!setupToken || !settings) return c.json({ error: 'Missing fields' }, 400);
-
-    const raw = await c.env.OAUTH_TOKENS.get(`setup:${setupToken}`);
-    if (!raw) return c.json({ error: 'Setup session expired.' }, 401);
-    const setup = JSON.parse(raw);
-    const { clientId, email } = setup;
-    const by = signUpBy(c, email);
-
-    const kvData = await c.env.CLIENT_SETTINGS.get(`client:${clientId}`);
-    const existing = kvData ? JSON.parse(kvData) : {};
-    // Only the onboarding fields — never mode, domains or badge settings. Badge stays on during the trial.
-    const sanitized = { showBranding: true };
-    if (typeof settings.systemPrompt === 'string') sanitized.systemPrompt = settings.systemPrompt.trim().slice(0, 20000);
-    await saveClientConfig(c.env, clientId, existing, { ...existing, ...sanitized }, by);
-    // Campaign auto-approve lives in crm_settings (that's what the campaign engine reads)
-    if (typeof settings.autoApproveCampaigns === 'boolean') {
-        await savePlanRow(c.env, clientId, { auto_approve_campaigns: settings.autoApproveCampaigns ? 1 : 0 }, by, 'update');
-    }
-    // One use: after the save, the token can no longer change this client's settings
-    await c.env.OAUTH_TOKENS.delete(`setup:${setupToken}`);
-
-    // The sign-up is finished: the grant that signs the visitor in to their dashboard
-    const sessionGrant = await signupSessionGrant(c, setup);
-    return c.json({ success: true, ...(sessionGrant && { sessionGrant }) });
-});
-
-// Check if an email has already completed onboarding (no auth required — public)
-app.get('/api/check-setup', async (c) => {
-    if (await overIpLimit(c, 'check-setup', 30, 3600)) return c.json({ hasSetup: false });
-    const email = c.req.query('email');
-    if (!email || typeof email !== 'string') return c.json({ hasSetup: false });
-    const safeEmail = email.toLowerCase().trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) return c.json({ hasSetup: false });
-    const clientId = await c.env.OAUTH_TOKENS.get(`email_client:${safeEmail}`);
-    return c.json({ hasSetup: !!clientId });
 });
 
 // ─── Sign-up and sign-in by a link sent by email ─────────────────────────────
@@ -931,10 +889,11 @@ async function clientForEmail(env, email) {
     return clientId && clientId !== 'agency_demo' && clientId !== HOUSE_CLIENT_ID ? clientId : null;
 }
 
-// At most three links an hour to one address, whoever asks: nobody's inbox can be flooded through us.
-// The key holds a hash of the address, not the address.
+// At most three links an hour to one mailbox, whoever asks: nobody's inbox can be flooded through us.
+// The count is kept under one form of the address (see canonicalEmail), so "name+1@" and "n.ame@"
+// spellings of one Gmail inbox share it. The key holds a hash of that form, not the address.
 async function overAddressLimit(env, email) {
-    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email)))].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
+    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalEmail(email))))].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
     const key = `rl:email-link-to:${hash}`;
     const n = parseInt(await env.OAUTH_TOKENS.get(key) || '0', 10);
     if (n >= EMAIL_LINKS_PER_ADDRESS) return true;
@@ -1633,8 +1592,12 @@ app.get('/api/auth/exchange', async (c) => {
     if (data.nonce && !(await safeEqual(cleanNonce(c.req.query('nonce')), data.nonce))) return c.json({ error: 'This sign-in link was started in another browser. Please sign in again.' }, 401);
     // A provider sign-in is no proof of the email for a sign-up: it only fills the address in on the
     // onboarding page, and the link sent to it is what proves it (/api/signup/email-confirm).
+    // Whether this email already has a chatbot is told here, to the browser that signed in with it,
+    // and nowhere else: the onboarding page sends such a visitor to the dashboard.
+    const linkEmail = typeof data.email === 'string' ? data.email.toLowerCase().trim() : '';
+    const hasSetup = !!linkEmail && !!(await c.env.OAUTH_TOKENS.get(`email_client:${linkEmail}`));
     // With the ad tag the visitor arrived with, when the server kept one through the sign-in
-    return c.json({ name: data.name, email: data.email, provider: data.provider,
+    return c.json({ name: data.name, email: data.email, provider: data.provider, hasSetup,
         ...(data.source && { source: data.source }), ...(data.campaign && { campaign: data.campaign }) });
 });
 

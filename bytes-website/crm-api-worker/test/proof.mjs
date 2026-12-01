@@ -95,8 +95,20 @@ OT.mp.set('signup_proof:22222222-2222-4222-8222-222222222222', JSON.stringify({ 
 ok('an email that already has a chatbot is still sent to the dashboard', st === 409 && j.hasSetup === true && !CS.mp.has('client:second-1234'), `${st} ${JSON.stringify(j)}`);
 
 // ── The setup token works once ───────────────────────────────────────────────
-[st, j] = await post('/api/register-settings', { setupToken: firstToken, settings: { systemPrompt: 'Be kind', autoApproveCampaigns: true } });
-ok('the setup token saves the follow-up settings', st === 200 && JSON.parse(CS.mp.get('client:ferdy-1234')).systemPrompt === 'Be kind', `${st} ${CS.mp.get('client:ferdy-1234')}`);
-[st, j] = await post('/api/register-settings', { setupToken: firstToken, settings: { systemPrompt: 'Changed by someone else' } });
-ok('and cannot be used a second time', st === 401 && JSON.parse(CS.mp.get('client:ferdy-1234')).systemPrompt === 'Be kind', `${st} ${CS.mp.get('client:ferdy-1234')}`);
 ok('it is kept for an hour, not a day', ttls[`setup:${firstToken}`] === 3600, String(ttls[`setup:${firstToken}`]));
+[st, j] = await post('/api/register-session', { setupToken: firstToken });
+ok('the setup token ends the sign-up', st === 200 && j.success === true, `${st} ${JSON.stringify(j)}`);
+[st, j] = await post('/api/register-session', { setupToken: firstToken });
+ok('and cannot be used a second time', st === 401 && !j.sessionGrant, `${st} ${JSON.stringify(j)}`);
+
+// ── Whether an email has a chatbot is told only to its own sign-in ───────────
+// There used to be a public route that answered this for any address anyone typed.
+OT.mp.set('email_client:owner@x.com', 'own-1234');
+const owner = await signIn({ id: 'g7', email: 'Owner@x.com', verified_email: true, name: 'Owner' });
+ok('the exchange reports an existing chatbot', owner.hasSetup === true, JSON.stringify(owner));
+const fresh = await signIn({ id: 'g8', email: 'new@x.com', verified_email: true, name: 'New' });
+ok('the exchange reports a new address as new', fresh.hasSetup === false, JSON.stringify(fresh));
+ok('a sign-in with no email is reported as new', (await signIn({ id: 'g9', name: 'No Email' })).hasSetup === false);
+ok('check-setup is gone', (await get('/api/check-setup?email=owner@x.com')).status === 404);
+// The sign-up page stopped calling this route when the install and fine-tune steps moved to the dashboard
+ok('register-settings is gone', (await post('/api/register-settings', { setupToken: 'x', settings: {} }))[0] === 404);

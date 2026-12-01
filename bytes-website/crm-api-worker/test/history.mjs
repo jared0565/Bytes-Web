@@ -126,10 +126,6 @@ h = hist('newco-1234');
 ok('the sign-up still works', st === 200 && !!j.setupToken, st);
 ok('the settings saved at sign-up are recorded', h.some(r => r.field === 'companyName' && val(r.new_value) === 'NewCo') && h.some(r => r.field === 'allowedDomains') && h.some(r => r.field === 'plan' && val(r.new_value) === 'free') && h.some(r => r.field === 'trial_ends_at'), h.map(r => r.field).join());
 ok('sign-up changes are recorded as sign-up, with the email the sign-in proved', h.length > 0 && h.every(r => r.actor === 'sign-up' && r.actor_email === 'founder@newco.com'), JSON.stringify(h[0]));
-[st] = await call(null, 'POST', '/api/register-settings', { setupToken: j.setupToken, settings: { systemPrompt: 'Be very nice', autoApproveCampaigns: true } });
-row = hist('newco-1234').filter(r => r.field === 'systemPrompt').pop();
-ok('a bot instructions change at sign-up keeps the old and new text', st === 200 && !!row && val(row.old_value) === 'Be nice' && val(row.new_value) === 'Be very nice' && row.actor === 'sign-up', JSON.stringify(row));
-ok('the campaign choice at sign-up is recorded', hist('newco-1234').some(r => r.field === 'auto_approve_campaigns' && val(r.new_value) === 1));
 
 // Sign-up stays a strict create. A second sign-up racing for a client ID already taken must not get a setup
 // token or link its email to that client (that would hand over someone else's account).
@@ -139,10 +135,6 @@ hideRowOnce = 'race-1234';
 ok('a racing sign-up for a taken client ID is refused', st === 409 && !j.setupToken, `${st} ${JSON.stringify(j)}`);
 ok('  and its email is not linked to that client', !kv.has('email_client:intruder@evil.com'), kv.get('email_client:intruder@evil.com'));
 ok('  and the client\'s plan and chatbot settings are untouched', db.prepare("SELECT plan FROM crm_settings WHERE client_id = 'race-1234'").get().plan === 'business' && !kv.has('client:race-1234'), kv.get('client:race-1234'));
-// The after-sign-up save only updates the plan row: it never creates one for a client that has none
-kv.set('setup:tok-ghost', JSON.stringify({ clientId: 'ghost-1', email: '' }));
-[st] = await call(null, 'POST', '/api/register-settings', { setupToken: 'tok-ghost', settings: { autoApproveCampaigns: true } });
-ok('the after-sign-up save creates no plan row for a client that has none', !db.prepare("SELECT 1 FROM crm_settings WHERE client_id = 'ghost-1'").get(), st);
 
 // ── Automatic changes ────────────────────────────────────────────────────────
 if (typeof I.handleVerificationCron === 'function') await I.handleVerificationCron(env);
