@@ -325,6 +325,27 @@ write, so two requests racing with one proof both passed. Now each is one row of
   and `n.ame@gmail.com` share one count.
 - Tests: `test/proof.mjs`, `test/maillink.mjs`.
 
+**How each sign-in provider is treated (since December 2026).** What matters is whether the provider says the
+account's email is confirmed (`emailVerified` in `src/auth.js`).
+
+| Provider | Email confirmed? | Dashboard sign-in by an owner | User record (`users`) |
+|---|---|---|---|
+| Google | Yes, unless Google says `verified_email: false` | A session at once | Made or reused |
+| LinkedIn | Yes, unless LinkedIn says `email_verified: false` | A session at once | Made or reused |
+| Facebook | Never: Facebook does not say | A sign-in link is emailed to the account's address | None |
+| Emailed link | Yes: opening the link is the proof | A session when the button is pressed | Made or reused (`userForEmail`) |
+
+- **A sign-in whose email is not confirmed** gets no session and reads or makes no user record. Before this, a
+  Facebook sign-in for an address that already had a record ended in an error (`users.email` is unique).
+- **A Facebook owner** is redirected to `/dashboard/?signin=link_sent&notice=<uuid>` and sees "Check your email" with
+  the address. The page reads the address once through `/api/auth/exchange` (the `notice` entry, 5 minutes, checked
+  against the browser's nonce). The address is never in the page's address. The reply is the same when no email
+  went (the mailbox limit, a mail fault). An admin address is sent nothing.
+- **A Google or LinkedIn sign-in marked not confirmed** by an owner is still refused, as before.
+- **No provider sign-in is proof for a sign-up.** It only fills the name and email in; the emailed link is the proof.
+- **Admins** need a provider-confirmed email and 2FA, so an admin cannot sign in with Facebook or by link.
+- Tests: `test/maillink.mjs` (the two Facebook blocks at the end).
+
 **Settings change history (since 2 Nov 2026).** crm-api records every change to a client's settings in
 `settings_history`, one row per changed setting:
 
