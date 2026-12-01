@@ -51,7 +51,8 @@ export class AuthProvider {
 
             const userRes = await fetch(`https://graph.facebook.com/me?fields=id,name,email,picture&access_token=${access_token}`);
             const u = await userRes.json();
-            return { id: u.id, email: u.email, name: u.name, picture: u.picture?.data?.url, provider: 'facebook' };
+            // Facebook does not say whether an account's email is confirmed, so it never counts as confirmed
+            return { id: u.id, email: u.email, name: u.name, picture: u.picture?.data?.url, provider: 'facebook', emailVerified: false };
         }
     };
 
