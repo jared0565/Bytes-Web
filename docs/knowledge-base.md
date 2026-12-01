@@ -314,6 +314,17 @@ write, so two requests racing with one proof both passed. Now each is one row of
   use it up. A wider limit of 30 tries an hour sits at the top of the route.
 - Tests: `test/claims.mjs`.
 
+**A smaller public surface (since December 2026).** Two routes that needed no sign-in are gone.
+
+- `GET /api/check-setup` told anyone whether an email had a chatbot. The onboarding page needed that only after a
+  provider sign-in, so `/api/auth/exchange` now returns `hasSetup` with the name and email, to the browser that
+  signed in. A page cached at `main.js?v=10` still calls the old route, gets a 404 and carries on with the sign-up.
+- `POST /api/register-settings` changed a client's bot instructions with a setup token. No page called it. A setup
+  token now only ends the sign-up (`/api/register-session`).
+- The limit of three emails an hour to one address is counted per mailbox (`canonicalEmail`), so `name+1@gmail.com`
+  and `n.ame@gmail.com` share one count.
+- Tests: `test/proof.mjs`, `test/maillink.mjs`.
+
 **Settings change history (since 2 Nov 2026).** crm-api records every change to a client's settings in
 `settings_history`, one row per changed setting:
 
