@@ -5,7 +5,7 @@ import { routePath } from 'hono/route';
 import { AuthProvider } from './auth.js';
 import PostalMime from 'postal-mime';
 // The public list of shared endings ("co.uk", "github.io"), for the website-rule check
-import { getPublicSuffix } from 'tldts';
+import { getPublicSuffix, getDomain } from 'tldts';
 // The one list of plans (prices, limits, features), shared with the website and dashboard
 import PLAN_DATA from '../../public/plans.json';
 // Proof and offers settings, and the framework copy built from them
@@ -705,6 +705,8 @@ app.post('/api/register', async (c) => {
         await undo(() => dropPendingClaims(c.env, clientId));
         throw err;
     }
+    // For Manage Clients: this website has now had a trial (never stops a sign-up)
+    await noteWebsites(c.env, clientId, [website], now);
     // The proof has done its job. It is kept until here so a sign-up refused above (a missing
     // website, a taken ID) can be corrected and sent again without signing in a second time.
     await c.env.OAUTH_TOKENS.delete(proofKey);
@@ -849,6 +851,7 @@ async function ensureClaims(env) {
         kind TEXT NOT NULL, value TEXT NOT NULL, client_id TEXT NOT NULL, at INTEGER NOT NULL,
         done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, value))`).run();
     await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_signup_claims_client ON signup_claims (client_id)').run();
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS website_trials (domain TEXT NOT NULL, client_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (domain, client_id))').run();
     // The first time: every client ID in use, and every one a deletion left a record of, is held
     if (!(await env.DB.prepare("SELECT 1 AS held FROM signup_claims WHERE kind = 'client' LIMIT 1").first())) {
         await ensureHistory(env);
@@ -887,6 +890,38 @@ async function finishSignup(env, clientId) {
 async function dropPendingClaims(env, clientId) {
     await ensureClaims(env);
     await env.DB.prepare('DELETE FROM signup_claims WHERE client_id = ? AND done = 0').bind(clientId).run();
+}
+
+// ── Websites that have had a trial ───────────────────────────────────────────
+// A mailbox registers once, but a new mailbox costs nothing, so one website could take trial after trial.
+// A website is not refused for that: nobody proves they own the website they type, so a refusal would let
+// a stranger use up a business's trial. Each website a client has is written down instead, and kept when
+// the client is deleted. Manage Clients then shows which accounts came to a website that an earlier
+// account already had ("Website seen before"), and the admin decides.
+// Counted per domain someone can own: blog.shop.co.uk and shop.co.uk are one, a.github.io and b.github.io
+// are two. A host that many businesses share by path (a Facebook page) says nothing, so it is left out.
+const SHARED_HOSTS = ['facebook.com', 'instagram.com', 'linkedin.com', 'google.com', 'linktr.ee'];
+const ownedDomain = (d) => { const name = String(d || '').trim().toLowerCase().replace(/^\*\./, ''); return getDomain(name, { allowPrivateDomains: true }) || name; };
+// Never stops the caller: a sign-up or a saved website list matters more than this record
+async function noteWebsites(env, clientId, domains, now) {
+    try {
+        await ensureClaims(env);
+        for (const domain of new Set((domains || []).map(ownedDomain).filter(d => d && !SHARED_HOSTS.includes(d)))) {
+            await env.DB.prepare('INSERT OR IGNORE INTO website_trials (domain, client_id, at) VALUES (?, ?, ?)').bind(domain, clientId, now).run();
+        }
+    } catch (err) { claimsReady = false; console.error('[Website trials] Not recorded:', clientId, err); }
+}
+// For Manage Clients: client ID → the earlier accounts on one of its websites, oldest first. {} if it cannot be read.
+async function earlierWebsites(env) {
+    const by = {};
+    try {
+        await ensureClaims(env);
+        const { results } = await env.DB.prepare(`SELECT a.client_id AS cid, b.domain AS domain, b.client_id AS other, b.at AS at
+            FROM website_trials a JOIN website_trials b ON b.domain = a.domain AND b.client_id != a.client_id AND b.rowid < a.rowid
+            ORDER BY b.rowid LIMIT 2000`).all();
+        for (const r of results || []) (by[r.cid] ||= []).push({ domain: r.domain, clientId: r.other, at: r.at });
+    } catch (err) { claimsReady = false; console.error('[Website trials] Not read:', err); }
+    return by;
 }
 
 // The client an address signs in to, or null. Never an admin address, the agency account or the Bytes website.
@@ -1113,6 +1148,8 @@ app.post('/api/installations', requireAuth, async (c) => {
     const notFound = added.find((_, i) => gone[i]);
     if (notFound) return c.json({ error: `We could not find ${notFound.replace(/^\*\./, '')}. Check the address and try again.`, notFound }, 400);
     await saveClientConfig(c.env, clientId, config, { ...config, allowedDomains: clean }, await changedBy(c));
+    // A website swapped in here counts as one this client has had, as at sign-up
+    await noteWebsites(c.env, clientId, added, Date.now());
     return c.json({ success: true, allowedDomains: clean });
 });
 
@@ -1279,7 +1316,10 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
             if (cfg) Object.assign(e, { companyName: cfg.companyName || '', mode: normalizeMode(cfg.mode), llmModel: cfg.llmModel || '', domains: (cfg.allowedDomains || []).length });
         });
 
+        // Accounts that came to a website an earlier account already had (see "Websites that have had a trial")
+        const seenBefore = await earlierWebsites(c.env);
         const clients = [...map.values()].map(e => {
+            e.earlierWebsites = seenBefore[e.clientId] || [];
             const plan = e.plan || 'free';
             const inTrial = !!e.trialEndsAt && now < e.trialEndsAt;
             const lastActivity = Math.max(e.lastChatAt || 0, e.lastLeadAt || 0) || null;

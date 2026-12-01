@@ -116,3 +116,22 @@ ok('the mailbox stays used after the delete', (await ask('tok2@x.com')).st === 4
 await post('/api/admin/used-emails/release', { email: 'tok2@x.com' }, admin);
 ok('a released mailbox can register again', (await reg('tok-cccc', 'tok2.com', await proofFor('tok2@x.com')))[0] === 200);
 ok('releasing never frees the client ID', (await reg('tok-bbbb', 'tok3.com', await proofFor('tok3@x.com')))[0] === 409);
+
+// ── A website that has had a trial before is flagged for the admin, not refused ──
+const clientsNow = async () => (await get('/api/admin/clients', admin))[1].clients;
+const earlier = (list, id) => list.find(c => c.clientId === id)?.earlierWebsites;
+await reg('web-aaaa', 'https://www.Repeat.co.uk/about', await proofFor('w1@x.com'));
+const second = await reg('web-bbbb', 'blog.repeat.co.uk', await proofFor('w2@x.com'));
+ok('a repeat website still signs up', second[0] === 200, String(second[0]));
+let list = await clientsNow();
+ok('the second account is flagged with the first', earlier(list, 'web-bbbb')?.length === 1 && earlier(list, 'web-bbbb')[0].clientId === 'web-aaaa' && earlier(list, 'web-bbbb')[0].domain === 'repeat.co.uk', JSON.stringify(earlier(list, 'web-bbbb')));
+ok('the first account is not flagged', earlier(list, 'web-aaaa')?.length === 0);
+await reg('web-cccc', 'a.github.io', await proofFor('w3@x.com')); await reg('web-dddd', 'b.github.io', await proofFor('w4@x.com'));
+await reg('web-eeee', 'facebook.com', await proofFor('w5@x.com')); await reg('web-ffff', 'facebook.com', await proofFor('w6@x.com'));
+list = await clientsNow();
+ok('two sites on a shared ending or a shared host are not a repeat', ['web-dddd', 'web-ffff'].every(id => earlier(list, id)?.length === 0), JSON.stringify(['web-dddd', 'web-ffff'].map(id => earlier(list, id))));
+const owner = await mod.signJWT({ role: 'client', clientId: 'web-cccc' }, 'x');
+const swap = await post('/api/installations', { allowedDomains: ['repeat.co.uk'] }, owner);
+ok('a website swapped in on the dashboard is flagged too', swap[0] === 200 && earlier(await clientsNow(), 'web-cccc')?.some(w => w.domain === 'repeat.co.uk'), String(swap[0]));
+await call('DELETE', '/api/admin/clients/web-aaaa', { confirm: 'web-aaaa' }, admin);
+ok('the flag outlives the deleted first account', earlier(await clientsNow(), 'web-bbbb')?.length === 1);
