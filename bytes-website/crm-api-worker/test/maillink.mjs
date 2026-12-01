@@ -198,3 +198,29 @@ anHourLater();
 const spellings = [];
 for (const e of ['lim@gmail.com', 'lim+1@gmail.com', 'l.im+2@gmail.com', 'lim+3@googlemail.com']) spellings.push((await post('/api/auth/email-link', { email: e }))[0]);
 ok('four spellings of one mailbox get three emails', spellings.join() === '200,200,200,429', spellings.join());
+
+// ── A Facebook sign-in is not proof of an email, and makes no user record ────
+// Facebook does not say whether an account's email is confirmed, so the address could be anyone's.
+// One provider sign-in, as the browser makes it. Returns where the callback sent the browser.
+const callback = async (provider, user, n, dest = '') => {
+  who = user;
+  const start = await call('GET', `/api/auth/${provider}?n=${n}${dest === 'dashboard' ? '&redirect=dashboard' : ''}`);
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  return (await call('GET', `/api/auth/${provider}/callback?code=c&state=${encodeURIComponent(state)}`)).headers.get('location') || '';
+};
+const usersOf = (provider) => db.prepare('SELECT COUNT(*) n FROM users WHERE provider = ?').get(provider).n;
+anHourLater(); sent.length = 0;
+await post('/api/signup/email-link', { email: 'fay@example.com' });
+await post('/api/signup/email-confirm', { token: tokenIn(lastLink()), nonce: nonce('c') });   // fay@example.com now has a user record
+let back = await callback('facebook', { id: 'f1', name: 'Fay', email: 'fay@example.com' }, nonce('d'));
+ok('a Facebook sign-in for an address that already has a user record does not fail', /social_token=/.test(back) && !back.includes('social_error'), back);
+let fbUsers = usersOf('facebook');
+back = await callback('facebook', { id: 'f5', name: 'Fern', email: 'fern@example.com' }, nonce('h'));
+ok('a Facebook sign-in makes no user record', /social_token=/.test(back) && usersOf('facebook') === fbUsers && !db.prepare("SELECT 1 FROM users WHERE email = 'fern@example.com'").get(), `${back} ${usersOf('facebook')} vs ${fbUsers}`);
+[st, j] = await get(`/api/auth/exchange?token=${new URL(back).searchParams.get('social_token')}&nonce=${nonce('h')}`);
+ok('  and still fills the name and email in on the sign-up page', st === 200 && j.email === 'fern@example.com' && j.name === 'Fern' && j.provider === 'facebook', `${st} ${JSON.stringify(j)}`);
+let gUsers = usersOf('google');
+back = await callback('google', { id: 'g20', name: 'Gus', email: 'gus@example.com', verified_email: false }, nonce('i'));
+ok('nor does a Google sign-in whose email Google has not confirmed', /social_token=/.test(back) && usersOf('google') === gUsers, `${back} ${usersOf('google')} vs ${gUsers}`);
+back = await callback('google', { id: 'g21', name: 'Gia', email: 'gia@example.com', verified_email: true }, nonce('k'));
+ok('a Google sign-in with a confirmed email still makes one', usersOf('google') === gUsers + 1, `${usersOf('google')} vs ${gUsers}`);

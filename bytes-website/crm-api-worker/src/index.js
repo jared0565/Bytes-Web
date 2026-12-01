@@ -1700,34 +1700,42 @@ app.get('/api/auth/:provider/callback', async (c) => {
 
         if (!userData) return c.redirect(`${onboardUrl}?social_error=failed`);
 
-        // Upsert user record — always get the DB id
-        let userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE social_id = ? AND provider = ?').bind(userData.id, provider).first();
-        // users.email is UNIQUE — same email via another provider links to the existing user
-        if (!userRecord && userData.email && userData.emailVerified === true) {
-            userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(userData.email).first();
-        }
-        if (!userRecord) {
-            const result = await c.env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-                .bind(userData.id, provider, userData.email || null, userData.name || '', userData.picture || '', Date.now()).run();
-            userRecord = { id: result.meta.last_row_id };
-        } else if (userData.picture || userData.name) {
-            // Keep profile fresh — provider picture URLs (e.g. LinkedIn) are signed and expire
-            await c.env.DB.prepare("UPDATE users SET picture = COALESCE(NULLIF(?, ''), picture), name = COALESCE(NULLIF(?, ''), name) WHERE id = ?")
-                .bind(userData.picture || '', userData.name || '', userRecord.id).run();
+        // The user record, for a sign-in whose email the provider has confirmed. A sign-in without that
+        // (every Facebook one: see auth.js) makes and reads none. Its email could be anyone's, so it must
+        // not take that address's record, and inserting a second record for an address that has one
+        // fails (users.email is UNIQUE), which used to end such a sign-in in an error. Nothing later
+        // needs the record: this sign-in gets no session, and a sign-up's user is made when its emailed
+        // link is confirmed (userForEmail).
+        let userRecord = null;
+        if (userData.emailVerified === true) {
+            userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE social_id = ? AND provider = ?').bind(userData.id, provider).first();
+            // users.email is UNIQUE — same email via another provider links to the existing user
+            if (!userRecord && userData.email) {
+                userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(userData.email).first();
+            }
+            if (!userRecord) {
+                const result = await c.env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+                    .bind(userData.id, provider, userData.email || null, userData.name || '', userData.picture || '', Date.now()).run();
+                userRecord = { id: result.meta.last_row_id };
+            } else if (userData.picture || userData.name) {
+                // Keep profile fresh — provider picture URLs (e.g. LinkedIn) are signed and expire
+                await c.env.DB.prepare("UPDATE users SET picture = COALESCE(NULLIF(?, ''), picture), name = COALESCE(NULLIF(?, ''), name) WHERE id = ?")
+                    .bind(userData.picture || '', userData.name || '', userRecord.id).run();
+            }
         }
 
         if (dest === 'dashboard') {
             // Allowlisted emails get an admin session (with 2FA); anyone else needs an onboarded client
             const adminEmails = (c.env.ADMIN_EMAILS || '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
             const email = (userData.email || '').trim().toLowerCase();
-            const userId = userRecord.id;
+            const userId = userRecord?.id;   // none for a sign-in whose email is not confirmed: it gets no session below
             const thirtyDays = 30 * 24 * 3600;
             // Admin access needs a provider-verified email (an unverified address could be anyone's)
             if (!email || !adminEmails.includes(email) || userData.emailVerified !== true) {
                 // Clients sign in with the email they onboarded with and only ever see their own client
                 const clientId = email && userData.emailVerified !== false ? await c.env.OAUTH_TOKENS.get(`email_client:${email}`) : null;
                 if (!clientId || clientId === 'agency_demo' || clientId === HOUSE_CLIENT_ID || adminEmails.includes(email)) {
-                    console.warn(`[OAuth] Dashboard login refused for ${provider} user ${userId}`);
+                    console.warn(`[OAuth] Dashboard login refused for ${provider} user ${userId ?? '(no record)'}`);
                     // Someone new who pressed "Log in": the page asks whether to create a free trial
                     // with this account. A yes takes this token to the onboarding page, which reads
                     // the name and email from it as after a sign-in there, and sends the link that
@@ -1736,7 +1744,7 @@ app.get('/api/auth/:provider/callback', async (c) => {
                     // address signed in to from an account whose email the provider has not confirmed.
                     if (email && !adminEmails.includes(email) && !(await c.env.OAUTH_TOKENS.get(`email_client:${email}`))) {
                         const signupToken = crypto.randomUUID();
-                        await c.env.OAUTH_TOKENS.put(`exchange:${signupToken}`, JSON.stringify({ name: userData.name || '', email: userData.email || '', provider, userId, nonce }), { expirationTtl: 900 });
+                        await c.env.OAUTH_TOKENS.put(`exchange:${signupToken}`, JSON.stringify({ name: userData.name || '', email: userData.email || '', provider, ...(userId && { userId }), nonce }), { expirationTtl: 900 });
                         return c.redirect(`${dashUrl}?social_error=not_authorized&signup_token=${signupToken}`);
                     }
                     return c.redirect(`${dashUrl}?social_error=not_authorized`);
@@ -1791,8 +1799,8 @@ app.get('/api/auth/:provider/callback', async (c) => {
             name: userData.name || '',
             email: userData.email || '',
             provider,
-            // Who signed in, so a finished sign-up can start their dashboard session (signupSessionGrant)
-            userId: userRecord.id,
+            // Who signed in, when the provider confirmed their email
+            ...(userRecord && { userId: userRecord.id }),
             nonce,
             ...(await takeSigninTag(c, nonce))
         }), { expirationTtl: 300 });
