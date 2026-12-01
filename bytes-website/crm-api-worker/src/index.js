@@ -723,8 +723,8 @@ async function signupSessionGrant(c, setup) {
     return issueSessionGrant(c, { role: 'client', clientId: setup.clientId, provider: setup.provider || '', userId: setup.userId, nonce: setup.nonce }, 30 * 24 * 3600);
 }
 
-// Leaving onboarding without the last step ("Skip to my dashboard"): uses the setup token up and
-// returns the grant that signs the visitor in to their dashboard
+// The end of a sign-up: uses the setup token up and returns the grant that signs the visitor in to
+// their dashboard. The token does nothing else: no route changes settings with it.
 app.post('/api/register-session', async (c) => {
     let body;
     try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
@@ -740,37 +740,6 @@ app.post('/api/register-session', async (c) => {
     if (!setup?.clientId || !(await c.env.DB.prepare('SELECT 1 AS live FROM crm_settings WHERE client_id = ?').bind(setup.clientId).first())) {
         return c.json({ error: 'Setup session expired.' }, 401);
     }
-    const sessionGrant = await signupSessionGrant(c, setup);
-    return c.json({ success: true, ...(sessionGrant && { sessionGrant }) });
-});
-
-// Post-onboarding settings update — uses one-time setupToken, no session required
-app.post('/api/register-settings', async (c) => {
-    let body;
-    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
-    const { setupToken, settings } = body;
-    if (!setupToken || !settings) return c.json({ error: 'Missing fields' }, 400);
-
-    const raw = await c.env.OAUTH_TOKENS.get(`setup:${setupToken}`);
-    if (!raw) return c.json({ error: 'Setup session expired.' }, 401);
-    const setup = JSON.parse(raw);
-    const { clientId, email } = setup;
-    const by = signUpBy(c, email);
-
-    const kvData = await c.env.CLIENT_SETTINGS.get(`client:${clientId}`);
-    const existing = kvData ? JSON.parse(kvData) : {};
-    // Only the onboarding fields — never mode, domains or badge settings. Badge stays on during the trial.
-    const sanitized = { showBranding: true };
-    if (typeof settings.systemPrompt === 'string') sanitized.systemPrompt = settings.systemPrompt.trim().slice(0, 20000);
-    await saveClientConfig(c.env, clientId, existing, { ...existing, ...sanitized }, by);
-    // Campaign auto-approve lives in crm_settings (that's what the campaign engine reads)
-    if (typeof settings.autoApproveCampaigns === 'boolean') {
-        await savePlanRow(c.env, clientId, { auto_approve_campaigns: settings.autoApproveCampaigns ? 1 : 0 }, by, 'update');
-    }
-    // One use: after the save, the token can no longer change this client's settings
-    await c.env.OAUTH_TOKENS.delete(`setup:${setupToken}`);
-
-    // The sign-up is finished: the grant that signs the visitor in to their dashboard
     const sessionGrant = await signupSessionGrant(c, setup);
     return c.json({ success: true, ...(sessionGrant && { sessionGrant }) });
 });

@@ -95,7 +95,7 @@ const erinProof = j.signupProof;
 ok('the link works once', st === 404 && !j.signupProof, `${st} ${JSON.stringify(j)}`);
 [st, j] = await post('/api/register', { clientId: 'erin-1234', signupProof: erinProof, settings: { companyName: 'Erin', website: 'erin.com' } });
 ok('the proof signs up, linked to the confirmed email', st === 200 && OT.mp.get('email_client:erin@example.com') === 'erin-1234', `${st} ${JSON.stringify(j)}`);
-[st, j] = await post('/api/register-settings', { setupToken: j.setupToken, settings: { systemPrompt: 'Hi' } });
+[st, j] = await post('/api/register-session', { setupToken: j.setupToken });
 const [rs, rj] = await get(`/api/auth/redeem-grant?token=${j.sessionGrant}&nonce=${nonce('e')}`);
 const [ms, me] = await get('/api/auth/me', { tok: rj.sessionToken });
 ok('and the new client lands in their dashboard signed in', rs === 200 && ms === 200 && me.role === 'client' && me.clientId === 'erin-1234', `${rs} ${ms} ${JSON.stringify(me)}`);

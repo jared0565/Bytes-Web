@@ -48,7 +48,7 @@ const grants = () => [...OT.mp.keys()].filter(k => k.startsWith('session_grant:'
 const a = await signUp({ id: 'g1', email: 'anna@example.com', verified_email: true, name: 'Anna' }, 'anna-1234');
 ok('(the sign-up worked)', a.st === 200 && !!a.reg.setupToken, `${a.st} ${JSON.stringify(a.reg)}`);
 ok('creating the chatbot alone starts no session', grants() === 0 && !a.reg.sessionGrant && !a.reg.sessionToken, JSON.stringify(a.reg));
-let [st, j] = await post('/api/register-settings', { setupToken: a.reg.setupToken, settings: { systemPrompt: 'Be kind' } });
+let [st, j] = await post('/api/register-session', { setupToken: a.reg.setupToken });
 ok('the last step hands back a grant', st === 200 && /^[0-9a-f-]{36}$/.test(j.sessionGrant || ''), `${st} ${JSON.stringify(j)}`);
 ok('the grant lasts two minutes', ttls[`session_grant:${j.sessionGrant}`] === 120, String(ttls[`session_grant:${j.sessionGrant}`]));
 const grantA = j.sessionGrant;
@@ -56,7 +56,7 @@ const grantA = j.sessionGrant;
 ok('another browser cannot use the grant', st === 401 && !j.sessionToken, `${st} ${JSON.stringify(j)}`);
 
 const b = await signUp({ id: 'g2', email: 'ben@example.com', verified_email: true, name: 'Ben' }, 'ben-1234');
-[st, j] = await post('/api/register-settings', { setupToken: b.reg.setupToken, settings: { systemPrompt: 'Be brief' } });
+[st, j] = await post('/api/register-session', { setupToken: b.reg.setupToken });
 const grantB = j.sessionGrant;
 [st, j] = await get(`/api/auth/redeem-grant?token=${grantB}&nonce=${b.nonce}`);
 ok('the browser that signed up turns the grant into a session', st === 200 && !!j.sessionToken, `${st} ${JSON.stringify(j)}`);
@@ -79,8 +79,6 @@ const tokC = j.sessionToken;
 ok('and it signs the client in to their own dashboard', st === 200 && j.role === 'client' && j.clientId === 'cara-1234', `${st} ${JSON.stringify(j)}`);
 [st, j] = await post('/api/register-session', { setupToken: c.reg.setupToken });
 ok('the setup token cannot start a second session', st === 401 && !j.sessionGrant, `${st} ${JSON.stringify(j)}`);
-[st, j] = await post('/api/register-settings', { setupToken: c.reg.setupToken, settings: { systemPrompt: 'Changed later' } });
-ok('nor change settings afterwards', st === 401 && JSON.parse(CS.mp.get('client:cara-1234')).systemPrompt !== 'Changed later', `${st}`);
 
 // ── What it will not do ──────────────────────────────────────────────────────
 for (const bad of ['', 'nope', 'totp:secret', '11111111-2222-3333-4444-555555555555', null, 7]) {
@@ -88,13 +86,13 @@ for (const bad of ['', 'nope', 'totp:secret', '11111111-2222-3333-4444-555555555
   if (st !== 401 || j.sessionGrant) { ok(`a made-up setup token starts no session (${JSON.stringify(bad)})`, false, `${st} ${JSON.stringify(j)}`); }
 }
 ok('a made-up setup token starts no session', true);
-// A sign-up whose proof does not say who signed in: the settings are saved, and no session starts
+// A sign-up whose proof does not say who signed in: it ends, and no session starts
 const proofId = crypto.randomUUID();
 OT.mp.set(`signup_proof:${proofId}`, JSON.stringify({ email: 'dana@example.com' }));
 [st, j] = await post('/api/register', { clientId: 'dana-1234', signupProof: proofId, settings: { companyName: 'Dana', website: 'dana.com' } });
 const before = grants();
-[st, j] = await post('/api/register-settings', { setupToken: j.setupToken, settings: { systemPrompt: 'Hello' } });
-ok('a sign-up that does not say who signed in still saves, with no grant', st === 200 && !j.sessionGrant && grants() === before && JSON.parse(CS.mp.get('client:dana-1234')).systemPrompt === 'Hello', `${st} ${JSON.stringify(j)}`);
+[st, j] = await post('/api/register-session', { setupToken: j.setupToken });
+ok('a sign-up that does not say who signed in ends with no grant', st === 200 && !j.sessionGrant && grants() === before, `${st} ${JSON.stringify(j)}`);
 // One person's sign-up never opens another client
 [st, j] = await get('/api/installations', tokC);
 ok('each session sees only its own client', j.clientId === 'cara-1234', JSON.stringify(j));

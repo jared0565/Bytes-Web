@@ -25,13 +25,10 @@ let j = await r.json(); ok('re-register same email refused', r.status === 409 &&
 ok('mapping not re-pointed', OT.mp.get('email_client:owner@acme.com') === 'acme-1234');
 ok('no orphan crm row', !db.prepare("select 1 from crm_settings where client_id='acme-5678'").get());
 
-// register-settings whitelist
-r = await req('POST', '/api/register-settings', { setupToken: reg.setupToken, settings: { systemPrompt: '  New prompt ', autoApproveCampaigns: true, showBranding: false, mode: 'elite', allowedDomains: ['evil.com'], badgeUrl: 'https://evil' } });
+// What a sign-up saves
 const cfg = JSON.parse(CS.mp.get('client:acme-1234'));
-ok('register-settings 200', r.status === 200);
-ok('whitelist', cfg.systemPrompt === 'New prompt' && cfg.mode === 'ai' && cfg.showBranding === true && cfg.allowedDomains.join() === 'acme.com' && cfg.badgeUrl.includes('bytesfx') && cfg.companyName === 'Acme', JSON.stringify(cfg));
+ok('what a sign-up saves', cfg.mode === 'ai' && cfg.showBranding === true && cfg.allowedDomains.join() === 'acme.com' && cfg.badgeUrl.includes('bytesfx') && cfg.companyName === 'Acme', JSON.stringify(cfg));
 ok('a new bot\'s "Powered by BytesFX" badge opens the AI chatbot page on its plans', cfg.badgeUrl === 'https://web.bytesfx.com/ai-chatbot/?upgrade=free#pricing', cfg.badgeUrl);
-ok('auto-approve to D1', db.prepare("select auto_approve_campaigns a from crm_settings where client_id='acme-1234'").get().a === 1);
 
 // OAuth dashboard login
 const login = async (user) => { gUser = user; const st = await m.generateOAuthState('s', 'dashboard', '', 'abcdefabcdefabcdef123456'); const r = await req('GET', `/api/auth/google/callback?code=c&state=${encodeURIComponent(st)}`); return r.headers.get('location'); };
