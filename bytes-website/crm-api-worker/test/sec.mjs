@@ -78,7 +78,7 @@ const grant = new URL(loc).searchParams.get('session_grant');
 r = await req('GET', `/api/auth/redeem-grant?token=${grant}&nonce=zzzzzzzzzzzzzzzzzzzzzzzz`); ok('grant with wrong nonce refused', r.status === 401);
 loc = await login({ id: 'g1', email: 'owner@acme.com', verified_email: true }); const g2 = new URL(loc).searchParams.get('session_grant');
 r = await req('GET', `/api/auth/redeem-grant?token=${g2}&nonce=${nonce}`); ok('grant with right nonce works', r.status === 200);
-loc = await login({ id: 'g9', email: 'boss@bytesfx.com', verified_email: false }); ok('unverified admin email refused', /not_authorized/.test(loc), loc);
+loc = await login({ id: 'g9', email: 'boss@bytesfx.com', verified_email: false }); ok('unverified admin email gets no session', /[?&]signin=link_sent&notice=[0-9a-f-]{36}$/.test(loc), loc);
 loc = await login({ id: 'g10', email: 'boss@bytesfx.com', verified_email: true }); const pid = new URL(loc).searchParams.get('pid'); ok('admin → setup-2fa', /setup-2fa/.test(loc));
 r = await req('GET', `/api/auth/totp/user-setup?pid=${pid}&nonce=wrongwrongwrongwrongwrong`); ok('2FA setup with wrong nonce refused', r.status === 401);
 r = await req('GET', `/api/auth/totp/user-setup?pid=${pid}&nonce=${nonce}`); const sj = await r.json(); ok('2FA setup returns uri, no third-party QR', r.status === 200 && sj.uri && !sj.qrUrl);
