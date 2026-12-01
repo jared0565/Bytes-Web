@@ -59,3 +59,11 @@ ok('the switch is yes or no, nothing else', st === 400, `${st} ${JSON.stringify(
 [st, j] = await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { hideModel: false } });
 [st, j] = await call(client, 'GET', '/api/config');
 ok('an admin can show it again', j.llmModel === modelBefore && !j.hideModel, JSON.stringify([j.llmModel, j.hideModel]));
+// The status strip on the client's Chatbot page names the model too
+[st, j] = await call(client, 'GET', '/api/chatbot/status');
+ok('the status strip names the model while it is shown', st === 200 && j.llmModel === modelBefore && !j.hideModel, JSON.stringify(j));
+await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { hideModel: true } });
+[st, j] = await call(client, 'GET', '/api/chatbot/status');
+ok('and not while it is hidden', st === 200 && !('llmModel' in j) && j.hideModel === true, JSON.stringify(j));
+[st, j] = await call(admin, 'GET', '/api/chatbot/status?clientId=acme');
+ok('the admin still gets it there', st === 200 && j.llmModel === modelBefore, JSON.stringify(j));

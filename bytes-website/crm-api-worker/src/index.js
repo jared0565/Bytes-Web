@@ -1140,7 +1140,8 @@ app.get('/api/chatbot/status', requireAuth, async (c) => {
             mailReady: !mailIssue,
             mailIssue,
             mode: clientId === HOUSE_CLIENT_ID ? normalizeMode(cfg.mode) : effectiveMode(cfg.mode, await getPlanStatus(c.env, clientId)),
-            llmModel: cfg.llmModel || '',
+            // Left out for a client whose model an admin has hidden (see GET /api/config)
+            ...(cfg.hideModel === true && user.role !== 'admin' ? { hideModel: true } : { llmModel: cfg.llmModel || '' }),
             domains: (cfg.allowedDomains || []).length,
         });
     } catch (err) {
