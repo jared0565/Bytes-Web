@@ -889,10 +889,11 @@ async function clientForEmail(env, email) {
     return clientId && clientId !== 'agency_demo' && clientId !== HOUSE_CLIENT_ID ? clientId : null;
 }
 
-// At most three links an hour to one address, whoever asks: nobody's inbox can be flooded through us.
-// The key holds a hash of the address, not the address.
+// At most three links an hour to one mailbox, whoever asks: nobody's inbox can be flooded through us.
+// The count is kept under one form of the address (see canonicalEmail), so "name+1@" and "n.ame@"
+// spellings of one Gmail inbox share it. The key holds a hash of that form, not the address.
 async function overAddressLimit(env, email) {
-    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email)))].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
+    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalEmail(email))))].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
     const key = `rl:email-link-to:${hash}`;
     const n = parseInt(await env.OAUTH_TOKENS.get(key) || '0', 10);
     if (n >= EMAIL_LINKS_PER_ADDRESS) return true;

@@ -191,3 +191,10 @@ OT.mp.set('email_client:jo@example.com', 'jo-0001');
 [st, j] = await post('/api/signup/email-confirm', { token: joToken, nonce: nonce('j') });
 ok('a sign-up link for an address that now has a chatbot gives no proof', st === 409 && j.hasSetup === true && !j.signupProof, `${st} ${JSON.stringify(j)}`);
 ok('nothing above created a client it should not have', !made('typed-1234') && [...CS.mp.keys()].sort().join() === 'client:erin-1234,client:hana-1234', [...CS.mp.keys()].sort().join());
+
+// ── The hourly limit counts a mailbox, not a spelling ────────────────────────
+// Gmail delivers every one of these to one inbox, so they share one count of three an hour.
+anHourLater();
+const spellings = [];
+for (const e of ['lim@gmail.com', 'lim+1@gmail.com', 'l.im+2@gmail.com', 'lim+3@googlemail.com']) spellings.push((await post('/api/auth/email-link', { email: e }))[0]);
+ok('four spellings of one mailbox get three emails', spellings.join() === '200,200,200,429', spellings.join());
