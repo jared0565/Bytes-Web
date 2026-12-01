@@ -610,7 +610,9 @@ app.post('/api/register', async (c) => {
     if (!clientId || typeof clientId !== 'string') return c.json({ error: 'clientId is required' }, 400);
     if (!settings || typeof settings !== 'object') return c.json({ error: 'settings is required' }, 400);
     if (!/^[a-z0-9][a-z0-9\-]{2,60}$/.test(clientId)) return c.json({ error: 'Invalid clientId format' }, 400);
-    if (await overIpLimit(c, 'register', 5, 3600)) return c.json({ error: 'Too many sign-ups from this network. Please try again later.' }, 429);
+    // A flood guard on tries. The limit on sign-ups themselves (5 an hour from one network) is counted further
+    // down, just before the claim: a mistyped website must not use it up.
+    if (await overIpLimit(c, 'register-try', 30, 3600)) return c.json({ error: 'Too many sign-ups from this network. Please try again later.' }, 429);
     // Never hand out the house bot, the agency account or a client that exists only in KV
     if (['default', 'agency_demo', 'admin', 'test_client'].includes(clientId) || await c.env.CLIENT_SETTINGS.get(`client:${clientId}`)) {
         return c.json({ error: 'Client already registered' }, 409);
@@ -649,6 +651,7 @@ app.post('/api/register', async (c) => {
     // The gate (see "Sign-up claims"): the mailbox and the client ID are claimed in the database before
     // anything is written. Of two sign-ups racing with one proof, or for one ID, exactly one gets past here.
     // The checks above stay for accounts made before the table existed.
+    if (await overIpLimit(c, 'register', 5, 3600)) return c.json({ error: 'Too many sign-ups from this network. Please try again later.' }, 429);
     // A proof with no usable address (none is issued today) claims the client ID alone, and links no email below
     const hasEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail);
     const keys = await claimKeys(c.env, safeEmail, clientId);

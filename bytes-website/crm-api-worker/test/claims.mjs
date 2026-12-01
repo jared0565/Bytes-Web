@@ -92,3 +92,14 @@ const realPut = CS.put; CS.put = async () => { throw new Error('KV down'); };
 const [st5] = await reg('crash-aaaa', 'crash.com', await proofFor('crash@x.com')); CS.put = realPut;
 ok('a failed sign-up leaves no client, no claim and no link', st5 === 500 && !has('crash-aaaa') && rows('crash-aaaa') === 0 && !OT.mp.has('email_client:crash@x.com') && !OT.mp.has('email_used:crash@x.com'), String(st5));
 ok('the same mailbox can sign up straight after the failure', (await reg('crash-bbbb', 'crash.com', await proofFor('crash@x.com')))[0] === 200);
+
+// ── The hourly limit counts sign-ups, not mistyped websites ──────────────────
+// Every proof is fetched first: asking for a link clears the suite's rate-limit counters (anHourLater)
+const regFrom = (addr, id, site, proof) => call('POST', '/api/register', { clientId: id, signupProof: proof, settings: { companyName: id, website: site } }, null, addr);
+const lp = await proofFor('limit@x.com');
+const more = []; for (let i = 0; i < 5; i++) more.push(await proofFor(`limit${i}@x.com`));
+const badSix = []; for (let i = 0; i < 6; i++) badSix.push(await regFrom('10.9.9.9', 'lim-aaaa', `nosuch-${i}.com`, lp));
+const good = await regFrom('10.9.9.9', 'lim-aaaa', 'limit-site.com', lp);
+ok('six bad websites do not use up the sign-up limit', badSix.every(([st, j]) => st === 400 && j.field === 'website') && good[0] === 200, badSix.map(([st]) => st).join() + ' ' + good[0]);
+const four = []; for (let i = 0; i < 4; i++) four.push((await regFrom('10.9.9.9', `lim-b${i}bb`, `limit-${i}.com`, more[i]))[0]);
+ok('the sixth real sign-up from one network in an hour is refused', four.join() === '200,200,200,200' && (await regFrom('10.9.9.9', 'lim-cccc', 'limit-9.com', more[4]))[0] === 429, four.join());
