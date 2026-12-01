@@ -224,3 +224,44 @@ back = await callback('google', { id: 'g20', name: 'Gus', email: 'gus@example.co
 ok('nor does a Google sign-in whose email Google has not confirmed', /social_token=/.test(back) && usersOf('google') === gUsers, `${back} ${usersOf('google')} vs ${gUsers}`);
 back = await callback('google', { id: 'g21', name: 'Gia', email: 'gia@example.com', verified_email: true }, nonce('k'));
 ok('a Google sign-in with a confirmed email still makes one', usersOf('google') === gUsers + 1, `${usersOf('google')} vs ${gUsers}`);
+
+// ── A Facebook owner signing in to the dashboard is sent a sign-in link ──────
+// The provider alone gives no session (above), so the sign-in is finished by a link to the address
+// on the Facebook account. Whoever holds that mailbox is the owner.
+OT.mp.set('email_client:fbowner@example.com', 'fbo-1234');
+anHourLater(); sent.length = 0;
+back = await callback('facebook', { id: 'f2', name: 'Flo', email: 'FbOwner@example.com' }, nonce('e'), 'dashboard');
+let to = new URL(back);
+ok('a Facebook owner gets no session from the provider', to.searchParams.get('signin') === 'link_sent' && !to.search.includes('session_grant') && !/fbowner/i.test(back), back);
+ok('  and is sent a sign-in link at the address on the Facebook account', sent.length === 1 && sent[0].to === 'fbowner@example.com' && /email_signin=/.test(lastLink()), `${sent.length} ${sent[0]?.to} ${lastLink()}`);
+const noticeToken = to.searchParams.get('notice');
+[st, j] = await get(`/api/auth/exchange?token=${noticeToken}&nonce=${nonce('x')}`);
+ok('another browser cannot read where the link went', st === 401 && !j.email, `${st} ${JSON.stringify(j)}`);
+OT.mp.set('email_client:fbowner2@example.com', 'fbo-5678');
+back = await callback('facebook', { id: 'f6', name: 'Fox', email: 'fbowner2@example.com' }, nonce('m'), 'dashboard');
+[st, j] = await get(`/api/auth/exchange?token=${new URL(back).searchParams.get('notice')}&nonce=${nonce('m')}`);
+ok('the notice can show where the link went', st === 200 && j.email === 'fbowner2@example.com' && j.provider === 'facebook', `${st} ${JSON.stringify(j)}`);
+ok('  and that is kept for five minutes', ttls[`exchange:${new URL(back).searchParams.get('notice')}`] === 300, String(ttls[`exchange:${new URL(back).searchParams.get('notice')}`]));
+[st, j] = await post('/api/auth/email-signin', { token: tokenIn(lastLink()), nonce: nonce('m') });
+[st, j] = await get(`/api/auth/redeem-grant?token=${j.sessionGrant}&nonce=${nonce('m')}`);
+const [, fbMe] = await get('/api/auth/me', { tok: j.sessionToken });
+ok('the link signs the owner in to their own dashboard', fbMe.role === 'client' && fbMe.clientId === 'fbo-5678', JSON.stringify(fbMe));
+// The same limit as any other link: three an hour to one mailbox, and the reply does not change
+sent.length = 0;
+const fbTries = [];
+for (let i = 0; i < 3; i++) fbTries.push(new URL(await callback('facebook', { id: 'f2', name: 'Flo', email: 'fbowner@example.com' }, nonce('e'), 'dashboard')).searchParams.get('signin'));
+ok('a fourth Facebook sign-in in the hour gets the same reply and no email', fbTries.join() === 'link_sent,link_sent,link_sent' && sent.length === 2, `${fbTries.join()} sent ${sent.length}`);
+mailWorks = false;
+anHourLater();
+back = await callback('facebook', { id: 'f2', name: 'Flo', email: 'fbowner@example.com' }, nonce('e'), 'dashboard');
+ok('the reply is the same when the email could not be sent', new URL(back).searchParams.get('signin') === 'link_sent', back);
+mailWorks = true;
+// Who this does not change
+OT.mp.set('email_client:gowner@example.com', 'go-1234');
+back = await callback('google', { id: 'g30', email: 'gowner@example.com', verified_email: true, name: 'Go' }, nonce('n'), 'dashboard');
+ok('a Google owner with a confirmed email still gets a session at once', back.includes('session_grant='), back);
+back = await callback('facebook', { id: 'f3', name: 'Nobody', email: 'nobody@example.com' }, nonce('p'), 'dashboard');
+ok('a Facebook account with no chatbot still gets the free-trial offer', /social_error=not_authorized&signup_token=[0-9a-f-]{36}$/.test(back), back);
+sent.length = 0;
+back = await callback('facebook', { id: 'f4', name: 'Boss', email: 'boss@bytesfx.com' }, nonce('q'), 'dashboard');
+ok('an admin address on a Facebook account is sent nothing and gets no session', back.endsWith('social_error=not_authorized') && sent.length === 0, `${back} ${sent.length}`);

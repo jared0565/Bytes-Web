@@ -125,6 +125,35 @@ function showTrialOffer(signupToken) {
     return true;
 }
 
+// An owner signed in with Facebook. Facebook does not confirm the email on an account, so the
+// sign-in is finished by a link sent to that address. The address is not in the page's address:
+// it is read once from the server, by the browser that started the sign-in, to say where the link
+// went. If that read fails the notice is shown without it.
+async function showLinkSent(notice) {
+    let email = '';
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(notice)) {
+        try {
+            const res = await fetch(`${API_BASE}/api/auth/exchange?token=${encodeURIComponent(notice)}&nonce=${encodeURIComponent(loginNonce())}`);
+            if (res.ok) email = String((await res.json()).email || '');
+        } catch (_) {}
+    }
+    const text = (email
+        ? `We emailed a sign-in link to ${email}. Open it to reach your dashboard. This is the email on your Facebook account, so it cannot be changed here.`
+        : 'We emailed a sign-in link to the email on your Facebook account. Open it to reach your dashboard.')
+        + ' The link works once and lasts 15 minutes. If it is not there, look in your spam folder.';
+    const box = document.getElementById('link-sent');
+    if (!box || typeof box.showModal !== 'function') {
+        // A browser that cannot show the notice in the middle of the screen: the line under the email form
+        const status = document.getElementById('email-signin-status');
+        status.textContent = text;
+        status.style.display = 'block';
+        return;
+    }
+    document.getElementById('link-sent-text').textContent = text;
+    document.getElementById('link-sent-close').addEventListener('click', () => box.close());
+    box.showModal();
+}
+
 (async () => {
     const params = new URLSearchParams(window.location.search);
     const step = params.get('step');
@@ -144,6 +173,13 @@ function showTrialOffer(signupToken) {
         // Sent here from onboarding: this email already has a chatbot
         loginError.innerText = 'You already have a chatbot. Sign in with the same account you signed up with.';
         history.replaceState(null, '', window.location.pathname);
+    }
+    if (params.get('signin') === 'link_sent') {
+        // A Facebook sign-in by an owner: the link that finishes it is in their inbox
+        const notice = params.get('notice') || '';
+        history.replaceState(null, '', window.location.pathname);
+        showLinkSent(notice);
+        return;
     }
 
     // Redeem session grant from OAuth redirect (mobile-safe cookie establishment).

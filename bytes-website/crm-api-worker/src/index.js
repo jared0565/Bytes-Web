@@ -1735,6 +1735,18 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 // Clients sign in with the email they onboarded with and only ever see their own client
                 const clientId = email && userData.emailVerified !== false ? await c.env.OAUTH_TOKENS.get(`email_client:${email}`) : null;
                 if (!clientId || clientId === 'agency_demo' || clientId === HOUSE_CLIENT_ID || adminEmails.includes(email)) {
+                    // An owner who signs in with Facebook: Facebook does not confirm the email, so the
+                    // sign-in is finished by a link sent to the address on the account. Whoever holds that
+                    // mailbox is the owner. The reply is the same whether or not an email went (the hourly
+                    // limit, a mail fault). The address never travels in the page's address: the page reads
+                    // it once, with the nonce of the browser that started the sign-in, to show where the
+                    // link went. Never for an admin address: admins do not sign in by link.
+                    if (provider === 'facebook' && email && !adminEmails.includes(email) && await clientForEmail(c.env, email)) {
+                        if (!(await overAddressLimit(c.env, email))) await sendEmailLink(c.env, 'signin', email);
+                        const notice = crypto.randomUUID();
+                        if (nonce) await c.env.OAUTH_TOKENS.put(`exchange:${notice}`, JSON.stringify({ name: '', email, provider, nonce }), { expirationTtl: 300 });
+                        return c.redirect(`${dashUrl}?signin=link_sent&notice=${notice}`);
+                    }
                     console.warn(`[OAuth] Dashboard login refused for ${provider} user ${userId ?? '(no record)'}`);
                     // Someone new who pressed "Log in": the page asks whether to create a free trial
                     // with this account. A yes takes this token to the onboarding page, which reads
