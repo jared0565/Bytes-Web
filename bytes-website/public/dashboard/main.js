@@ -125,22 +125,28 @@ function showTrialOffer(signupToken) {
     return true;
 }
 
-// An owner signed in with Facebook. Facebook does not confirm the email on an account, so the
-// sign-in is finished by a link sent to that address. The address is not in the page's address:
-// it is read once from the server, by the browser that started the sign-in, to say where the link
-// went. If that read fails the notice is shown without it.
+// Someone signed in with an account whose email the provider has not confirmed (every Facebook one).
+// That address could be anyone's, so the sign-in is finished by a link sent to it, and the page is
+// not told whether the address has a chatbot: the notice is the same for an owner (who is sent a
+// sign-in link) and for someone new (who is sent the link that starts a free trial). The address is
+// not in the page's address: it is read once from the server, by the browser that started the
+// sign-in, to say where the link went. If that read fails the notice is shown without it.
 async function showLinkSent(notice) {
-    let email = '';
+    let email = '', account = '';
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(notice)) {
         try {
             const res = await fetch(`${API_BASE}/api/auth/exchange?token=${encodeURIComponent(notice)}&nonce=${encodeURIComponent(loginNonce())}`);
-            if (res.ok) email = String((await res.json()).email || '');
+            if (res.ok) {
+                const sent = await res.json();
+                email = String(sent.email || '');
+                account = { facebook: 'Facebook', google: 'Google', linkedin: 'LinkedIn' }[sent.provider] || '';
+            }
         } catch (_) {}
     }
     const text = (email
-        ? `We emailed a sign-in link to ${email}. Open it to reach your dashboard. This is the email on your Facebook account, so it cannot be changed here.`
-        : 'We emailed a sign-in link to the email on your Facebook account. Open it to reach your dashboard.')
-        + ' The link works once and lasts 15 minutes. If it is not there, look in your spam folder.';
+        ? `We emailed a link to ${email}. Open it to carry on. This is the email on your ${account ? account + ' ' : ''}account, so it cannot be changed here.`
+        : 'We emailed a link to the email on your account. Open it to carry on.')
+        + ' The link works once. If it is not there, look in your spam folder.';
     const box = document.getElementById('link-sent');
     if (!box || typeof box.showModal !== 'function') {
         // A browser that cannot show the notice in the middle of the screen: the line under the email form
@@ -175,7 +181,7 @@ async function showLinkSent(notice) {
         history.replaceState(null, '', window.location.pathname);
     }
     if (params.get('signin') === 'link_sent') {
-        // A Facebook sign-in by an owner: the link that finishes it is in their inbox
+        // A sign-in whose email the provider has not confirmed: the link that finishes it is in the inbox
         const notice = params.get('notice') || '';
         history.replaceState(null, '', window.location.pathname);
         showLinkSent(notice);

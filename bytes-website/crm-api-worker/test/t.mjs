@@ -40,7 +40,7 @@ const ctok = j.sessionToken; ok('grant redeemed', !!ctok);
 r = await req('GET', '/api/auth/me', null, ctok); j = await r.json();
 ok('me is client acme', j.role === 'client' && j.clientId === 'acme-1234' && j.companyName === 'Acme', JSON.stringify(j));
 loc = await login({ id: 'g2', email: 'stranger@x.com', name: 'S' }); ok('unknown email refused (and offered a free trial: see offer.mjs)', /[?&]social_error=not_authorized(&signup_token=[0-9a-f-]{36})?$/.test(loc) && !loc.includes('session_grant'), loc);
-loc = await login({ id: 'g3', email: 'owner@acme.com', name: 'U', verified_email: false }); ok('unverified refused', loc.endsWith('social_error=not_authorized'), loc);
+loc = await login({ id: 'g3', email: 'owner@acme.com', name: 'U', verified_email: false }); ok('unverified gets no session (a link by email instead: see maillink.mjs)', /[?&]signin=link_sent&notice=[0-9a-f-]{36}$/.test(loc), loc);
 loc = await login({ id: 'g4', email: 'boss@bytesfx.com', name: 'B' }); ok('admin → 2FA setup', /step=setup-2fa/.test(loc), loc);
 
 // Client data scoping

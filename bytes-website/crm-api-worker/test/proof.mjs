@@ -109,6 +109,9 @@ ok('the exchange reports an existing chatbot', owner.hasSetup === true, JSON.str
 const fresh = await signIn({ id: 'g8', email: 'new@x.com', verified_email: true, name: 'New' });
 ok('the exchange reports a new address as new', fresh.hasSetup === false, JSON.stringify(fresh));
 ok('a sign-in with no email is reported as new', (await signIn({ id: 'g9', name: 'No Email' })).hasSetup === false);
+// A sign-in whose email the provider has not confirmed could carry anyone's address: it is told nothing
+const notOwner = await signIn({ id: 'g10', email: 'owner@x.com', verified_email: false, name: 'Not Owner' });
+ok('an email the provider has not confirmed is not told whether it has a chatbot', notOwner.hasSetup === false && notOwner.email === 'owner@x.com', JSON.stringify(notOwner));
 ok('check-setup is gone', (await get('/api/check-setup?email=owner@x.com')).status === 404);
 // The sign-up page stopped calling this route when the install and fine-tune steps moved to the dashboard
 ok('register-settings is gone', (await post('/api/register-settings', { setupToken: 'x', settings: {} }))[0] === 404);

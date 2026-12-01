@@ -1594,9 +1594,11 @@ app.get('/api/auth/exchange', async (c) => {
     // A provider sign-in is no proof of the email for a sign-up: it only fills the address in on the
     // onboarding page, and the link sent to it is what proves it (/api/signup/email-confirm).
     // Whether this email already has a chatbot is told here, to the browser that signed in with it,
-    // and nowhere else: the onboarding page sends such a visitor to the dashboard.
+    // and nowhere else: the onboarding page sends such a visitor to the dashboard. Only when the
+    // provider confirmed the email: an unconfirmed one could be someone else's address, and is told
+    // nothing (its owner gets a sign-in link when the page's "Verify my email" is pressed).
     const linkEmail = typeof data.email === 'string' ? data.email.toLowerCase().trim() : '';
-    const hasSetup = !!linkEmail && !!(await c.env.OAUTH_TOKENS.get(`email_client:${linkEmail}`));
+    const hasSetup = data.emailVerified === true && !!linkEmail && !!(await c.env.OAUTH_TOKENS.get(`email_client:${linkEmail}`));
     // With the ad tag the visitor arrived with, when the server kept one through the sign-in
     return c.json({ name: data.name, email: data.email, provider: data.provider, hasSetup,
         ...(data.source && { source: data.source }), ...(data.campaign && { campaign: data.campaign }) });
@@ -1733,31 +1735,36 @@ app.get('/api/auth/:provider/callback', async (c) => {
             const thirtyDays = 30 * 24 * 3600;
             // Admin access needs a provider-verified email (an unverified address could be anyone's)
             if (!email || !adminEmails.includes(email) || userData.emailVerified !== true) {
-                // Clients sign in with the email they onboarded with and only ever see their own client
-                const clientId = email && userData.emailVerified !== false ? await c.env.OAUTH_TOKENS.get(`email_client:${email}`) : null;
-                if (!clientId || clientId === 'agency_demo' || clientId === HOUSE_CLIENT_ID || adminEmails.includes(email)) {
-                    // An owner who signs in with Facebook: Facebook does not confirm the email, so the
-                    // sign-in is finished by a link sent to the address on the account. Whoever holds that
-                    // mailbox is the owner. The reply is the same whether or not an email went (the hourly
-                    // limit, a mail fault). The address never travels in the page's address: the page reads
-                    // it once, with the nonce of the browser that started the sign-in, to show where the
-                    // link went. Never for an admin address: admins do not sign in by link.
-                    if (provider === 'facebook' && email && !adminEmails.includes(email) && await clientForEmail(c.env, email)) {
-                        if (!(await overAddressLimit(c.env, email))) await sendEmailLink(c.env, 'signin', email);
-                        const notice = crypto.randomUUID();
-                        if (nonce) await c.env.OAUTH_TOKENS.put(`exchange:${notice}`, JSON.stringify({ name: '', email, provider, nonce }), { expirationTtl: 300 });
-                        return c.redirect(`${dashUrl}?signin=link_sent&notice=${notice}`);
+                // An email the provider has not confirmed (every Facebook one: see auth.js) could be
+                // anyone's, so this sign-in gets no session and is not told what we know about the
+                // address. The browser always gets the same reply; what differs goes to the mailbox,
+                // and whoever holds it carries on from there: an owner is sent a sign-in link, a new
+                // address the sign-up link, and an admin address or one used before is sent nothing
+                // (admins do not sign in by link). The reply is also the same when no email went (the
+                // hourly limit, a mail fault). The address never travels in the page's address: the
+                // page reads it once, with the nonce of the browser that started the sign-in, to show
+                // where the link went.
+                if (email && userData.emailVerified !== true) {
+                    if (!adminEmails.includes(email) && !(await overAddressLimit(c.env, email))) {
+                        if (await clientForEmail(c.env, email)) await sendEmailLink(c.env, 'signin', email);
+                        else if (!(await c.env.OAUTH_TOKENS.get(`email_client:${email}`)) && !(await emailUsed(c.env, email))) await sendEmailLink(c.env, 'signup', email);
                     }
+                    const notice = crypto.randomUUID();
+                    if (nonce) await c.env.OAUTH_TOKENS.put(`exchange:${notice}`, JSON.stringify({ name: '', email, provider, nonce }), { expirationTtl: 300 });
+                    return c.redirect(`${dashUrl}?signin=link_sent&notice=${notice}`);
+                }
+                // Clients sign in with the email they onboarded with and only ever see their own client
+                const clientId = email ? await c.env.OAUTH_TOKENS.get(`email_client:${email}`) : null;
+                if (!clientId || clientId === 'agency_demo' || clientId === HOUSE_CLIENT_ID || adminEmails.includes(email)) {
                     console.warn(`[OAuth] Dashboard login refused for ${provider} user ${userId ?? '(no record)'}`);
-                    // Someone new who pressed "Log in": the page asks whether to create a free trial
-                    // with this account. A yes takes this token to the onboarding page, which reads
-                    // the name and email from it as after a sign-in there, and sends the link that
-                    // verifies the address. It gives no session and no proof. Never for an admin
-                    // address, nor for one that has a client of any kind: that includes an owner's
-                    // address signed in to from an account whose email the provider has not confirmed.
+                    // Someone new who pressed "Log in" with an email the provider has confirmed: the page
+                    // asks whether to create a free trial with this account. A yes takes this token to
+                    // the onboarding page, which reads the name and email from it as after a sign-in
+                    // there, and sends the link that verifies the address. It gives no session and no
+                    // proof. Never for an admin address, nor for one that has a client of any kind.
                     if (email && !adminEmails.includes(email) && !(await c.env.OAUTH_TOKENS.get(`email_client:${email}`))) {
                         const signupToken = crypto.randomUUID();
-                        await c.env.OAUTH_TOKENS.put(`exchange:${signupToken}`, JSON.stringify({ name: userData.name || '', email: userData.email || '', provider, ...(userId && { userId }), nonce }), { expirationTtl: 900 });
+                        await c.env.OAUTH_TOKENS.put(`exchange:${signupToken}`, JSON.stringify({ name: userData.name || '', email: userData.email || '', provider, emailVerified: true, ...(userId && { userId }), nonce }), { expirationTtl: 900 });
                         return c.redirect(`${dashUrl}?social_error=not_authorized&signup_token=${signupToken}`);
                     }
                     return c.redirect(`${dashUrl}?social_error=not_authorized`);
@@ -1812,6 +1819,8 @@ app.get('/api/auth/:provider/callback', async (c) => {
             name: userData.name || '',
             email: userData.email || '',
             provider,
+            // Whether the provider confirmed the email: only then is the page told if it has a chatbot
+            ...(userData.emailVerified === true && { emailVerified: true }),
             // Who signed in, when the provider confirmed their email
             ...(userRecord && { userId: userRecord.id }),
             nonce,

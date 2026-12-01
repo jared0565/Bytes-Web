@@ -333,18 +333,25 @@ account's email is confirmed (`emailVerified` in `src/auth.js`).
 | Google | Yes, unless Google says `verified_email: false` | A session at once | Made or reused |
 | LinkedIn | Yes, unless LinkedIn says `email_verified: false` | A session at once | Made or reused |
 | Facebook | Never: Facebook does not say | A sign-in link is emailed to the account's address | None |
+| Google or LinkedIn, marked not confirmed | No | As Facebook | None |
 | Emailed link | Yes: opening the link is the proof | A session when the button is pressed | Made or reused (`userForEmail`) |
 
 - **A sign-in whose email is not confirmed** gets no session and reads or makes no user record. Before this, a
   Facebook sign-in for an address that already had a record ended in an error (`users.email` is unique).
-- **A Facebook owner** is redirected to `/dashboard/?signin=link_sent&notice=<uuid>` and sees "Check your email" with
-  the address. The page reads the address once through `/api/auth/exchange` (the `notice` entry, 5 minutes, checked
-  against the browser's nonce). The address is never in the page's address. The reply is the same when no email
-  went (the mailbox limit, a mail fault). An admin address is sent nothing.
-- **A Google or LinkedIn sign-in marked not confirmed** by an owner is still refused, as before.
+- **A dashboard sign-in whose email is not confirmed** (every Facebook one, and a Google or LinkedIn one marked not
+  confirmed) is always redirected to `/dashboard/?signin=link_sent&notice=<uuid>` and sees "Check your email" with
+  the address. What differs goes to the mailbox: an owner is sent a sign-in link, a new address the sign-up link,
+  and an admin address or one used before is sent nothing. The page reads the address once through
+  `/api/auth/exchange` (the `notice` entry, 5 minutes, checked against the browser's nonce). The address is never
+  in the page's address. The reply is the same when no email went (the mailbox limit, a mail fault).
+- **Such a sign-in is never told whether its address has a chatbot** (it could be someone else's address). The
+  redirect above is the same either way, and `/api/auth/exchange` returns `hasSetup: true` only for an entry whose
+  email the provider confirmed (`emailVerified` in the entry). On the sign-up page a Facebook owner is therefore
+  not sent on to the dashboard; "Verify my email" sends them a sign-in link. The free-trial offer on the dashboard
+  is shown only to a new account whose email is confirmed.
 - **No provider sign-in is proof for a sign-up.** It only fills the name and email in; the emailed link is the proof.
 - **Admins** need a provider-confirmed email and 2FA, so an admin cannot sign in with Facebook or by link.
-- Tests: `test/maillink.mjs` (the two Facebook blocks at the end).
+- Tests: `test/maillink.mjs` (the three blocks at the end), `test/proof.mjs`, `test/offer.mjs`.
 
 **Hiding the AI model from a client (since December 2026).** An admin can stop a client seeing which model runs
 their chatbot and what it costs.

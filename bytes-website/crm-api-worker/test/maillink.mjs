@@ -260,8 +260,39 @@ mailWorks = true;
 OT.mp.set('email_client:gowner@example.com', 'go-1234');
 back = await callback('google', { id: 'g30', email: 'gowner@example.com', verified_email: true, name: 'Go' }, nonce('n'), 'dashboard');
 ok('a Google owner with a confirmed email still gets a session at once', back.includes('session_grant='), back);
-back = await callback('facebook', { id: 'f3', name: 'Nobody', email: 'nobody@example.com' }, nonce('p'), 'dashboard');
-ok('a Facebook account with no chatbot still gets the free-trial offer', /social_error=not_authorized&signup_token=[0-9a-f-]{36}$/.test(back), back);
+back = await callback('google', { id: 'g31', email: 'gnew@example.com', verified_email: true, name: 'New' }, nonce('r'), 'dashboard');
+ok('a new Google account with a confirmed email still gets the free-trial offer', /social_error=not_authorized&signup_token=[0-9a-f-]{36}$/.test(back), back);
+
+// ── An unconfirmed email is never told whether it has a chatbot ──────────────
+// The address on such a sign-in could be anyone's. Whatever we know about it, the browser gets the
+// same reply, and what differs goes to the mailbox: an owner's sign-in link, a new address's
+// sign-up link, or nothing.
+const shape = (url) => { const u = new URL(url); return [...u.searchParams.keys()].sort().join() + ' ' + (u.searchParams.get('signin') || u.searchParams.get('social_error')); };
+anHourLater(); sent.length = 0;
+const ownerBack = await callback('facebook', { id: 'f2', name: 'Flo', email: 'fbowner@example.com' }, nonce('e'), 'dashboard');
+const newBack = await callback('facebook', { id: 'f3', name: 'Nobody', email: 'nobody@example.com' }, nonce('p'), 'dashboard');
+ok('a Facebook account with no chatbot gets the same reply as an owner', shape(newBack) === shape(ownerBack) && shape(newBack) === 'notice,signin link_sent', `${shape(newBack)} vs ${shape(ownerBack)}`);
+ok('  and is sent the sign-up link', sent.length === 2 && sent[1].to === 'nobody@example.com' && /email_token=/.test(lastLink()), `${sent.length} ${sent[1]?.to} ${lastLink()}`);
+[st, j] = await post('/api/signup/email-confirm', { token: tokenIn(lastLink()), nonce: nonce('p') });
+ok('  which proves the address as any sign-up link does', st === 200 && !!j.signupProof, `${st} ${JSON.stringify(j)}`);
+[st, j] = await get(`/api/auth/exchange?token=${new URL(ownerBack).searchParams.get('notice')}&nonce=${nonce('e')}`);
+const ownerNotice = j;
+[st, j] = await get(`/api/auth/exchange?token=${new URL(newBack).searchParams.get('notice')}&nonce=${nonce('p')}`);
+ok('the notice says the same for both', ownerNotice.hasSetup === false && j.hasSetup === false && j.email === 'nobody@example.com', `${JSON.stringify(ownerNotice)} ${JSON.stringify(j)}`);
 sent.length = 0;
 back = await callback('facebook', { id: 'f4', name: 'Boss', email: 'boss@bytesfx.com' }, nonce('q'), 'dashboard');
-ok('an admin address on a Facebook account is sent nothing and gets no session', back.endsWith('social_error=not_authorized') && sent.length === 0, `${back} ${sent.length}`);
+ok('an admin address on a Facebook account gets the same reply, no email and no session', shape(back) === shape(ownerBack) && sent.length === 0 && !back.includes('session_grant'), `${back} ${sent.length}`);
+OT.mp.delete('email_client:hana@example.com');   // hana signed up above; her chatbot is gone, the address stays used
+back = await callback('facebook', { id: 'fb1', name: 'Hana', email: 'hana@example.com' }, nonce('s'), 'dashboard');
+ok('an address that was used before gets the same reply and no email', shape(back) === shape(ownerBack) && sent.length === 0, `${back} ${sent.length}`);
+back = await callback('google', { id: 'g32', email: 'gowner@example.com', verified_email: false, name: 'Go' }, nonce('t'), 'dashboard');
+ok('a Google owner whose email Google has not confirmed is sent a sign-in link too', shape(back) === shape(ownerBack) && sent.length === 1 && sent[0].to === 'gowner@example.com' && /email_signin=/.test(lastLink()), `${back} ${sent.length}`);
+back = await callback('facebook', { id: 'f7', name: 'No Email' }, nonce('u'), 'dashboard');
+ok('a Facebook account with no email is told there is no chatbot', back.endsWith('social_error=not_authorized'), back);
+// The sign-up page: the same sign-in is not sent on to the dashboard
+back = await callback('facebook', { id: 'f2', name: 'Flo', email: 'fbowner@example.com' }, nonce('v'));
+[st, j] = await get(`/api/auth/exchange?token=${new URL(back).searchParams.get('social_token')}&nonce=${nonce('v')}`);
+ok('on the sign-up page a Facebook sign-in is not told the address has a chatbot', st === 200 && j.hasSetup === false && j.email === 'fbowner@example.com', `${st} ${JSON.stringify(j)}`);
+back = await callback('google', { id: 'g30', email: 'gowner@example.com', verified_email: true, name: 'Go' }, nonce('w'));
+[st, j] = await get(`/api/auth/exchange?token=${new URL(back).searchParams.get('social_token')}&nonce=${nonce('w')}`);
+ok('  and a Google owner with a confirmed email still is', st === 200 && j.hasSetup === true, `${st} ${JSON.stringify(j)}`);

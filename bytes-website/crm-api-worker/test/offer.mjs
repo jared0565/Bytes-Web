@@ -53,13 +53,14 @@ ok('the browser that signed in reads the name and email from it, and no proof', 
 r = await get(`/api/auth/exchange?token=${to.searchParams.get('signup_token')}&nonce=${n}`);
 ok('the token works once', r.status === 404, String(r.status));
 to = await logIn({ id: 'g2', email: 'maybe@example.com', verified_email: false, name: 'Maybe' }, nonce());
-ok('an account whose email the provider has not confirmed is offered it too (the link will confirm it)', /^[0-9a-f-]{36}$/.test(to.searchParams.get('signup_token') || ''), to.href);
+// (it is sent the sign-up link by email, with the reply an owner's address would get: see maillink.mjs)
+ok('an account whose email the provider has not confirmed gets no token on the page', to.searchParams.get('signin') === 'link_sent' && !to.searchParams.has('signup_token') && !to.searchParams.has('session_grant'), to.href);
 
 // ── Who is not offered a trial ───────────────────────────────────────────────
 to = await logIn({ id: 'g3', name: 'No Email' }, nonce());
 ok('an account that shares no email gets no token', to.searchParams.get('social_error') === 'not_authorized' && !to.searchParams.has('signup_token'), to.href);
 to = await logIn({ id: 'g4', email: 'boss@bytesfx.com', verified_email: false, name: 'Boss?' }, nonce());
-ok('an admin address the provider has not confirmed gets no token and no session', to.searchParams.get('social_error') === 'not_authorized' && !to.searchParams.has('signup_token') && !to.searchParams.has('session_grant'), to.href);
+ok('an admin address the provider has not confirmed gets no token and no session', to.searchParams.get('signin') === 'link_sent' && !to.searchParams.has('signup_token') && !to.searchParams.has('session_grant'), to.href);
 OT.mp.set('email_client:house@example.com', 'default'); OT.mp.set('email_client:demo@example.com', 'agency_demo');
 for (const email of ['house@example.com', 'demo@example.com']) {
   to = await logIn({ id: `g-${email}`, email, verified_email: true, name: 'X' }, nonce());
@@ -68,7 +69,7 @@ for (const email of ['house@example.com', 'demo@example.com']) {
 
 OT.mp.set('email_client:otto@example.com', 'otto-1234');
 to = await logIn({ id: 'g6', email: 'otto@example.com', verified_email: false, name: 'Not Otto' }, nonce());
-ok('an address that has a chatbot, from an account whose email is not confirmed, gets no session and no offer', to.searchParams.get('social_error') === 'not_authorized' && !to.searchParams.has('signup_token') && !to.searchParams.has('session_grant'), to.href);
+ok('an address that has a chatbot, from an account whose email is not confirmed, gets no session and no offer', to.searchParams.get('signin') === 'link_sent' && !to.searchParams.has('signup_token') && !to.searchParams.has('session_grant'), to.href);
 
 // ── An owner still signs in ──────────────────────────────────────────────────
 OT.mp.set('email_client:olga@example.com', 'olga-1234');
