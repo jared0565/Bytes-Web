@@ -790,6 +790,66 @@ async function markEmailUsed(env, email, clientId) {
     return true;
 }
 
+// ── Sign-up claims ───────────────────────────────────────────────────────────
+// The one gate a sign-up goes through. The checks in KV above are read, then written, by separate
+// requests, so two sign-ups racing each other both pass them. Here the mailbox and the client ID are
+// each one row of a table whose key is unique: the database lets exactly one request insert it.
+//   - A claim starts unfinished (done = 0) and is finished when the sign-up has written everything.
+//     One left unfinished for 10 minutes (the worker was cut off halfway) can be taken over, so a
+//     crash never locks a mailbox out.
+//   - A finished claim is kept for good. Deleting the client keeps both rows: the mailbox has had
+//     its sign-up, and the client ID is in install snippets that may still be on a website.
+//     An admin releasing a used email removes the mailbox row, never the client ID's.
+//   - The mailbox is kept as a keyed hash of its one form (canonicalEmail): the address cannot be
+//     read back from the table.
+const CLAIM_STALE_MS = 10 * 60 * 1000;
+let claimsReady = false;
+async function ensureClaims(env) {
+    if (claimsReady) return;
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS signup_claims (
+        kind TEXT NOT NULL, value TEXT NOT NULL, client_id TEXT NOT NULL, at INTEGER NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, value))`).run();
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_signup_claims_client ON signup_claims (client_id)').run();
+    // The first time: every client ID in use, and every one a deletion left a record of, is held
+    if (!(await env.DB.prepare("SELECT 1 AS held FROM signup_claims WHERE kind = 'client' LIMIT 1").first())) {
+        await ensureHistory(env);
+        await env.DB.prepare("INSERT OR IGNORE INTO signup_claims (kind, value, client_id, at, done) SELECT 'client', client_id, client_id, 0, 1 FROM crm_settings").run();
+        await env.DB.prepare("INSERT OR IGNORE INTO signup_claims (kind, value, client_id, at, done) SELECT DISTINCT 'client', client_id, client_id, 0, 1 FROM settings_history").run();
+    }
+    claimsReady = true;
+}
+const emailClaimValue = (env, email) => signHmac(canonicalEmail(email), `${env.JWT_SECRET || ''}|claims`);
+async function claimKeys(env, email, clientId) {
+    return [{ kind: 'email', value: await emailClaimValue(env, email) }, { kind: 'client', value: clientId }];
+}
+// Takes every key or none. Returns { ok: true }, or { ok: false, taken } naming the first key someone else holds.
+async function claimSignup(env, keys, clientId, now) {
+    await ensureClaims(env);
+    const won = [];
+    for (const k of keys) {
+        // The row comes back only when it was inserted or taken over: that is what winning the claim means
+        const row = await env.DB.prepare(`INSERT INTO signup_claims (kind, value, client_id, at, done) VALUES (?, ?, ?, ?, 0)
+            ON CONFLICT(kind, value) DO UPDATE SET client_id = excluded.client_id, at = excluded.at
+            WHERE signup_claims.done = 0 AND signup_claims.at < excluded.at - ${CLAIM_STALE_MS}
+            RETURNING client_id`).bind(k.kind, k.value, clientId, now).first();
+        if (!row) {
+            // Give back exactly the rows this call won: another unfinished sign-up may hold rows under the same ID
+            for (const w of won) await env.DB.prepare('DELETE FROM signup_claims WHERE kind = ? AND value = ? AND client_id = ? AND done = 0').bind(w.kind, w.value, clientId).run();
+            return { ok: false, taken: k.kind };
+        }
+        won.push(k);
+    }
+    return { ok: true };
+}
+async function finishSignup(env, clientId) {
+    await env.DB.prepare('UPDATE signup_claims SET done = 1 WHERE client_id = ?').bind(clientId).run();
+}
+// For a sign-up that held every key and then failed: its unfinished rows go, a finished row never does
+async function dropPendingClaims(env, clientId) {
+    await ensureClaims(env);
+    await env.DB.prepare('DELETE FROM signup_claims WHERE client_id = ? AND done = 0').bind(clientId).run();
+}
+
 // The client an address signs in to, or null. Never an admin address, the agency account or the Bytes website.
 async function clientForEmail(env, email) {
     if (!email || isAdminEmail(env, email)) return null;
