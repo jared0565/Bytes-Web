@@ -1140,7 +1140,8 @@ app.get('/api/chatbot/status', requireAuth, async (c) => {
             mailReady: !mailIssue,
             mailIssue,
             mode: clientId === HOUSE_CLIENT_ID ? normalizeMode(cfg.mode) : effectiveMode(cfg.mode, await getPlanStatus(c.env, clientId)),
-            llmModel: cfg.llmModel || '',
+            // Left out for a client whose model an admin has hidden (see GET /api/config)
+            ...(cfg.hideModel === true && user.role !== 'admin' ? { hideModel: true } : { llmModel: cfg.llmModel || '' }),
             domains: (cfg.allowedDomains || []).length,
         });
     } catch (err) {
@@ -2655,11 +2656,17 @@ app.get('/api/config', requireAuth, async (c) => {
         delete config.widgetAvatar;
     }
     config.mode = effectiveMode(config.mode, planStatus);
+    // An admin can hide a client's AI model from that client (Manage Clients). The page hides the
+    // block, and the model is left out here too: otherwise it could be read in the browser's
+    // network panel. An admin is always sent everything.
+    if (config.hideModel === true && (c.get('user') || {}).role !== 'admin') {
+        for (const k of ['llmModel', 'llmEffort', 'draftModel', 'readModel']) delete config[k];
+    }
     return c.json({ ...config, plan: planStatus.plan, inTrial: planStatus.inTrial, brandingMandatory, whiteLabelEnabled, modesAllowed: modesForPlan(planStatus), canSetMode: (c.get('user') || {}).role === 'admin' });
 });
 
 // Fields the chatbot settings forms may write (badgeUrl/allowedDomains are further limited for clients)
-const CONFIG_FIELDS = ['companyName', 'mode', 'services', 'systemPrompt', 'llmModel', 'llmEffort', 'showBranding', 'referralId', 'allowedDomains', 'badgeUrl', 'widgetName', 'widgetAccentColor', 'widgetAvatar', 'askQuestions', 'bookingUrl', 'alertEmail', 'draftModel', 'readModel', ...OFFER_FIELDS];
+const CONFIG_FIELDS = ['companyName', 'mode', 'services', 'systemPrompt', 'llmModel', 'llmEffort', 'showBranding', 'referralId', 'allowedDomains', 'badgeUrl', 'widgetName', 'widgetAccentColor', 'widgetAvatar', 'askQuestions', 'bookingUrl', 'alertEmail', 'draftModel', 'readModel', 'hideModel', ...OFFER_FIELDS];
 
 app.post('/api/config', requireAuth, async (c) => {
     let body;
@@ -2671,8 +2678,9 @@ app.post('/api/config', requireAuth, async (c) => {
     const { clientId } = scope;
     const planStatus = await getPlanStatus(c.env, clientId);
     // Bot mode: admins only, within what the client's plan includes
-    // Bot mode, AI model and effort: admins only (Manage Clients); a client's save never changes them
-    if ((c.get('user') || {}).role !== 'admin') { for (const k of ['mode', 'llmModel', 'llmEffort', 'draftModel', 'readModel']) delete settings[k]; }
+    // Bot mode, AI model and effort, and whether the client is shown the model: admins only
+    // (Manage Clients); a client's save never changes them
+    if ((c.get('user') || {}).role !== 'admin') { for (const k of ['mode', 'llmModel', 'llmEffort', 'draftModel', 'readModel', 'hideModel']) delete settings[k]; }
     else if (settings.mode !== undefined) {
         if (!knownMode(settings.mode)) return c.json({ error: 'Unknown bot mode.' }, 400);
         settings.mode = normalizeMode(settings.mode);
@@ -2694,6 +2702,7 @@ app.post('/api/config', requireAuth, async (c) => {
     const bad = (msg) => c.json({ error: msg }, 400);
     if (settings.mode !== undefined && !BOT_MODES.includes(settings.mode)) return bad('Unknown bot mode.');
     if (settings.llmEffort !== undefined && !['low', 'medium', 'high'].includes(settings.llmEffort)) return bad('Effort must be low, medium or high.');
+    if (settings.hideModel !== undefined && typeof settings.hideModel !== 'boolean') return bad('hideModel must be true or false.');
     if (settings.llmModel !== undefined && (typeof settings.llmModel !== 'string' || !/^[\w.:/\-]{0,120}$/.test(settings.llmModel))) return bad('Unknown AI model.');
     for (const [k, n] of [['companyName', 80], ['systemPrompt', 20000], ['referralId', 60], ['widgetName', 40]]) {
         if (settings[k] !== undefined) { if (typeof settings[k] !== 'string') return bad(`${k} must be text.`); settings[k] = settings[k].trim().slice(0, n); }

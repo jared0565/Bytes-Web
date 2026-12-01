@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>BytesFX Agency Dashboard</title>
     <link rel="icon" type="image/png" href="/favicon.png">
-    <link rel="stylesheet" href="style.css?v=9">
+    <link rel="stylesheet" href="style.css?v=10">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 
@@ -498,6 +498,13 @@
                                     </select>
                                     <p id="config-llm-effort-note" class="cb-hint" aria-live="polite"></p>
                                 </div>
+                                <div class="sett-toggle-row" style="margin-bottom:1rem;">
+                                    <div>
+                                        <p class="sett-label" id="config-show-model-label">Show the AI model to this client</p>
+                                        <p class="sett-note">Off: the client's Chatbot page does not name the model or its cost</p>
+                                    </div>
+                                    <label class="sett-toggle"><input type="checkbox" id="config-show-model" aria-labelledby="config-show-model-label" checked><span class="sett-toggle-thumb"></span></label>
+                                </div>
                                 <div class="form-group">
                                     <label for="config-prompt">System prompt <span class="site-hint">What the bot knows about the business</span></label>
                                     <textarea id="config-prompt" rows="7" maxlength="20000" aria-describedby="config-prompt-meta" placeholder="You are the friendly assistant for [Company]…"></textarea>
@@ -696,7 +703,8 @@
                             <p id="settings-mode-note" class="cb-hint"></p>
                         </div>
                         <div class="form-group" data-services="settings-services"></div>
-                        <div class="form-group cb-ai-only">
+                        <!-- Hidden when Bytes has switched "Show the AI model to this client" off (Manage Clients) -->
+                        <div class="form-group cb-ai-only" id="settings-llm-group">
                             <label>AI Model <span style="font-size:0.75rem;font-weight:400;color:var(--text-secondary);">Used in AI and AI Plus modes</span></label>
                             <!-- Assigned by Bytes (Manage Clients); clients see it read-only -->
                             <select id="settings-llm-model" hidden aria-hidden="true" tabindex="-1">
@@ -1346,7 +1354,7 @@
         <p class="sg-note">You can open this again any time from Setup guide in the menu.</p>
     </dialog>
 
-    <script src="main.js?v=2"></script>
+    <script src="main.js?v=3"></script>
 
     <!-- Starfield background — mirrors home page for brand consistency -->
     <script src="stars.js"></script>

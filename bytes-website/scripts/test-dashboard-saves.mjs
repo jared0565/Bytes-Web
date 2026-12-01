@@ -130,3 +130,18 @@ test('Bytes website settings: saving works after a good load, and not after a fa
   await p.byId('site-save-btn').listeners.click();
   assert.deepEqual(p.posts, [], 'an empty website form is not posted');
 });
+
+// An admin can hide a client's AI model from that client. The switch reads "Show the AI model to
+// this client", so the setting saved is its opposite.
+test('Manage Clients: the "show the AI model" switch is saved as hideModel', async () => {
+  const p = page(`const MCB = { cid: '', plan: 'free', inTrial: false, loaded: false };\n${fn('mcbLoad')}\n${handler('saveConfigBtn')}`, ['MCB', 'mcbLoad']);
+  const save = () => p.known.saveConfigBtn.listeners.click();
+  await p.out.mcbLoad('acme');
+  assert.equal(p.byId('config-show-model').checked, true, 'a client with no setting is shown the model');
+  await save();
+  assert.equal(p.posts[0].body.settings.hideModel, false, 'switched on: the model is not hidden');
+  p.posts.length = 0;
+  p.byId('config-show-model').checked = false;
+  await save();
+  assert.equal(p.posts[0].body.settings.hideModel, true, 'switched off: the model is hidden');
+});
