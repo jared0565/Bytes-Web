@@ -103,3 +103,16 @@ const good = await regFrom('10.9.9.9', 'lim-aaaa', 'limit-site.com', lp);
 ok('six bad websites do not use up the sign-up limit', badSix.every(([st, j]) => st === 400 && j.field === 'website') && good[0] === 200, badSix.map(([st]) => st).join() + ' ' + good[0]);
 const four = []; for (let i = 0; i < 4; i++) four.push((await regFrom('10.9.9.9', `lim-b${i}bb`, `limit-${i}.com`, more[i]))[0]);
 ok('the sixth real sign-up from one network in an hour is refused', four.join() === '200,200,200,200' && (await regFrom('10.9.9.9', 'lim-cccc', 'limit-9.com', more[4]))[0] === 429, four.join());
+
+// ── A setup token ends with its client; a release frees the mailbox only ─────
+const fresh = await reg('tok-aaaa', 'tok.com', await proofFor('tok@x.com'));
+ok('a fresh sign-up still gets its session', (await post('/api/register-session', { setupToken: fresh[1].setupToken }))[1].sessionGrant?.length === 36);
+const doomed = await reg('tok-bbbb', 'tok2.com', await proofFor('tok2@x.com'));
+await call('DELETE', '/api/admin/clients/tok-bbbb', { confirm: 'tok-bbbb' }, admin);
+const late = await post('/api/register-session', { setupToken: doomed[1].setupToken });
+ok('a setup token for a deleted client gives no session', late[0] === 401 && !late[1].sessionGrant, `${late[0]} ${JSON.stringify(late[1])}`);
+ok('and it is used up all the same', !OT.mp.has(`setup:${doomed[1].setupToken}`));
+ok('the mailbox stays used after the delete', (await ask('tok2@x.com')).st === 409);
+await post('/api/admin/used-emails/release', { email: 'tok2@x.com' }, admin);
+ok('a released mailbox can register again', (await reg('tok-cccc', 'tok2.com', await proofFor('tok2@x.com')))[0] === 200);
+ok('releasing never frees the client ID', (await reg('tok-bbbb', 'tok3.com', await proofFor('tok3@x.com')))[0] === 409);

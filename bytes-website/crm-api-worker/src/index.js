@@ -733,6 +733,11 @@ app.post('/api/register-session', async (c) => {
     await c.env.OAUTH_TOKENS.delete(`setup:${setupToken}`);
     let setup = null;
     try { setup = JSON.parse(raw); } catch (_) { setup = null; }
+    // The token lasts an hour, and the client may have been deleted in that time: no session for a client
+    // that is gone. The database is asked, not KV: a KV read this soon after a sign-up's write may not see it.
+    if (!setup?.clientId || !(await c.env.DB.prepare('SELECT 1 AS live FROM crm_settings WHERE client_id = ?').bind(setup.clientId).first())) {
+        return c.json({ error: 'Setup session expired.' }, 401);
+    }
     const sessionGrant = await signupSessionGrant(c, setup);
     return c.json({ success: true, ...(sessionGrant && { sessionGrant }) });
 });
