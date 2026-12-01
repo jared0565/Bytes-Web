@@ -254,6 +254,8 @@ never committed. Neither worker has one today.
 - `lead_messages`: the email thread, plus scheduled tasks stored as `direction='task'`
 - `lead_files`: lead attachments
 - `settings_history`: every change to a client's settings (see "Settings change history" below)
+- `signup_claims`: the gate a sign-up goes through (see "Sign-up claims" below)
+- `website_trials`: which client has had which website (see "Sign-up claims" below)
 
 **Schema made by migrations.** `bytes-website/crm-api-worker/migrations/` holds three files:
 
@@ -277,9 +279,40 @@ never committed. Neither worker has one today.
   label for the message) and `visitor` (the scrambled visitor ID), plus indexes. It creates no tables. crm-api's
   `/api/logs` leaves `visitor` out of what it returns.
 - crm-api `ensureHistory()`: the `settings_history` table and its indexes, on the first settings change or history read.
+- crm-api `ensureClaims()`: the `signup_claims` and `website_trials` tables, on the first sign-up, saved website list,
+  load of Manage Clients or release of a used email.
 
 So the migrations alone do not give the live schema. A fresh database matches production only after both workers have
 run.
+
+**Sign-up claims (since December 2026).** `/api/register` used to check the mailbox and the client ID in KV and then
+write, so two requests racing with one proof both passed. Now each is one row of `signup_claims`, whose key
+(`kind`, `value`) is unique, and the database lets exactly one request insert it.
+
+- **Rows:** `kind = 'email'` holds a keyed hash of the mailbox's one form (`canonicalEmail`, hashed with
+  `JWT_SECRET`); the address cannot be read back. `kind = 'client'` holds the client ID. `client_id` is the sign-up
+  that holds the row, `at` when, `done` whether that sign-up finished.
+- **Unfinished claims:** a row starts `done = 0` and is set to 1 when the sign-up has written everything. One left at
+  0 for 10 minutes (the worker was cut off) can be taken over by the next sign-up. A sign-up that fails takes back
+  exactly what it made: its settings, its email link, its used-email mark and its unfinished rows.
+- **Kept after deletion:** deleting a client keeps both rows. Releasing a used email in Manage Clients removes the
+  mailbox's row with the KV mark. No route removes a client ID's row: the ID is in install snippets that may still be
+  on a website, so it is never handed out again. The first use copies in every client ID in `crm_settings` and
+  `settings_history`.
+- **If `JWT_SECRET` changes,** the mailbox rows no longer match. The KV mark `email_used:<address>` is still checked
+  first, so a used mailbox stays refused.
+- **The KV checks stay** (`email_client:`, `email_used:`), for accounts made before the table.
+- **Websites are flagged, not refused.** `website_trials` gets a row (`domain`, `client_id`, `at`) for each website a
+  client has, at sign-up and when the client saves its website list, and keeps it when the client is deleted. The
+  domain is the one someone can own: `blog.shop.co.uk` and `shop.co.uk` are one, two `github.io` sites are two, and
+  hosts shared by path (`SHARED_HOSTS`: a Facebook page) are left out. `GET /api/admin/clients` returns
+  `earlierWebsites` for each client, and Manage Clients shows "Website seen before" on an account whose website an
+  earlier account had. Nobody proves they own the website they type, so a refusal would let a stranger use up a
+  business's trial; the admin decides. Websites of accounts made before this are recorded the next time they save
+  their list.
+- **The hourly sign-up limit** (5 from one network) is counted just before the claim, so a mistyped website does not
+  use it up. A wider limit of 30 tries an hour sits at the top of the route.
+- Tests: `test/claims.mjs`.
 
 **Settings change history (since 2 Nov 2026).** crm-api records every change to a client's settings in
 `settings_history`, one row per changed setting:
