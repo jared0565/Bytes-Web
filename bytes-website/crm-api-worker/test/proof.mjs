@@ -100,3 +100,13 @@ ok('the setup token saves the follow-up settings', st === 200 && JSON.parse(CS.m
 [st, j] = await post('/api/register-settings', { setupToken: firstToken, settings: { systemPrompt: 'Changed by someone else' } });
 ok('and cannot be used a second time', st === 401 && JSON.parse(CS.mp.get('client:ferdy-1234')).systemPrompt === 'Be kind', `${st} ${CS.mp.get('client:ferdy-1234')}`);
 ok('it is kept for an hour, not a day', ttls[`setup:${firstToken}`] === 3600, String(ttls[`setup:${firstToken}`]));
+
+// ── Whether an email has a chatbot is told only to its own sign-in ───────────
+// There used to be a public route that answered this for any address anyone typed.
+OT.mp.set('email_client:owner@x.com', 'own-1234');
+const owner = await signIn({ id: 'g7', email: 'Owner@x.com', verified_email: true, name: 'Owner' });
+ok('the exchange reports an existing chatbot', owner.hasSetup === true, JSON.stringify(owner));
+const fresh = await signIn({ id: 'g8', email: 'new@x.com', verified_email: true, name: 'New' });
+ok('the exchange reports a new address as new', fresh.hasSetup === false, JSON.stringify(fresh));
+ok('a sign-in with no email is reported as new', (await signIn({ id: 'g9', name: 'No Email' })).hasSetup === false);
+ok('check-setup is gone', (await get('/api/check-setup?email=owner@x.com')).status === 404);

@@ -118,18 +118,11 @@ async function handleSignInReturn() {
             // The ad tag the server kept while the visitor signed in
             if (!optedOut()) Object.assign(signupTag, tagOf(userData.source, userData.campaign));
 
-            // If this email already has a chatbot, send them to the dashboard to sign in
-            if (email) {
-                try {
-                    const setupRes = await fetch(`${API_BASE}/api/check-setup?email=${encodeURIComponent(email)}`);
-                    if (setupRes.ok) {
-                        const { hasSetup } = await setupRes.json();
-                        if (hasSetup) {
-                            window.location.href = '/dashboard/?signin=existing';
-                            return;
-                        }
-                    }
-                } catch { /* proceed with onboarding if check fails */ }
+            // If this email already has a chatbot, send them to the dashboard to sign in.
+            // The sign-in's own reply says so: there is no second request.
+            if (email && userData.hasSetup === true) {
+                window.location.href = '/dashboard/?signin=existing';
+                return;
             }
 
             // A sign-in is a shortcut that fills the email in. Every sign-up confirms its email

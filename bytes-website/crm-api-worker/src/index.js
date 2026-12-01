@@ -775,17 +775,6 @@ app.post('/api/register-settings', async (c) => {
     return c.json({ success: true, ...(sessionGrant && { sessionGrant }) });
 });
 
-// Check if an email has already completed onboarding (no auth required — public)
-app.get('/api/check-setup', async (c) => {
-    if (await overIpLimit(c, 'check-setup', 30, 3600)) return c.json({ hasSetup: false });
-    const email = c.req.query('email');
-    if (!email || typeof email !== 'string') return c.json({ hasSetup: false });
-    const safeEmail = email.toLowerCase().trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) return c.json({ hasSetup: false });
-    const clientId = await c.env.OAUTH_TOKENS.get(`email_client:${safeEmail}`);
-    return c.json({ hasSetup: !!clientId });
-});
-
 // ─── Sign-up and sign-in by a link sent by email ─────────────────────────────
 // A sign-up needs proof of the email (see /api/register), and this is the only thing that gives
 // one: we send a link to the address, and whoever opens it and presses the button on the page has
@@ -1633,8 +1622,12 @@ app.get('/api/auth/exchange', async (c) => {
     if (data.nonce && !(await safeEqual(cleanNonce(c.req.query('nonce')), data.nonce))) return c.json({ error: 'This sign-in link was started in another browser. Please sign in again.' }, 401);
     // A provider sign-in is no proof of the email for a sign-up: it only fills the address in on the
     // onboarding page, and the link sent to it is what proves it (/api/signup/email-confirm).
+    // Whether this email already has a chatbot is told here, to the browser that signed in with it,
+    // and nowhere else: the onboarding page sends such a visitor to the dashboard.
+    const linkEmail = typeof data.email === 'string' ? data.email.toLowerCase().trim() : '';
+    const hasSetup = !!linkEmail && !!(await c.env.OAUTH_TOKENS.get(`email_client:${linkEmail}`));
     // With the ad tag the visitor arrived with, when the server kept one through the sign-in
-    return c.json({ name: data.name, email: data.email, provider: data.provider,
+    return c.json({ name: data.name, email: data.email, provider: data.provider, hasSetup,
         ...(data.source && { source: data.source }), ...(data.campaign && { campaign: data.campaign }) });
 });
 
