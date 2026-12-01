@@ -346,6 +346,19 @@ account's email is confirmed (`emailVerified` in `src/auth.js`).
 - **Admins** need a provider-confirmed email and 2FA, so an admin cannot sign in with Facebook or by link.
 - Tests: `test/maillink.mjs` (the two Facebook blocks at the end).
 
+**Hiding the AI model from a client (since December 2026).** An admin can stop a client seeing which model runs
+their chatbot and what it costs.
+
+- **The switch:** Manage Clients, in the client's panel under the AI model and effort pickers: "Show the AI model to
+  this client". On by default. It is saved as `hideModel` in the client's settings (`client:<id>` in
+  `CLIENT_SETTINGS`), the opposite of the switch. Only an admin's save can set it.
+- **What the server sends a client when hidden:** `GET /api/config` leaves out `llmModel`, `llmEffort`, `draftModel`
+  and `readModel` and sends `hideModel: true`. `GET /api/chatbot/status` leaves out `llmModel` too. Hiding the block
+  on the page alone would leave the model readable in the browser's network panel. An admin is sent everything.
+- **What the client sees:** the "AI Model" group is gone from the Chatbot page, and the status strip says "AI"
+  without the model's name. The chatbot keeps using the same model.
+- Tests: `test/modes.mjs`, `scripts/test-dashboard-saves.mjs`.
+
 **Settings change history (since 2 Nov 2026).** crm-api records every change to a client's settings in
 `settings_history`, one row per changed setting:
 
