@@ -5,7 +5,7 @@ import { routePath } from 'hono/route';
 import { AuthProvider } from './auth.js';
 import PostalMime from 'postal-mime';
 // The public list of shared endings ("co.uk", "github.io"), for the website-rule check
-import { getPublicSuffix } from 'tldts';
+import { getPublicSuffix, getDomain } from 'tldts';
 // The one list of plans (prices, limits, features), shared with the website and dashboard
 import PLAN_DATA from '../../public/plans.json';
 // Proof and offers settings, and the framework copy built from them
@@ -361,6 +361,12 @@ async function deleteClientSettings(env, clientId, by) {
     } catch (err) { console.error('[History] Client deletion not recorded:', clientId, err); }
     return removed;
 }
+// A sign-up that failed after it began (/api/register): takes back the settings that request wrote, and
+// only those. `made` says which. Its history rows stay: they say what happened, and the client ID is spent.
+async function undoNewClient(env, clientId, made) {
+    if (made.config) await env.CLIENT_SETTINGS.delete(`client:${clientId}`);
+    if (made.plan) await env.DB.prepare('DELETE FROM crm_settings WHERE client_id = ?').bind(clientId).run();
+}
 // Hourly: history older than 2 years is removed
 async function pruneSettingsHistory(env) {
     await ensureHistory(env);
@@ -604,7 +610,9 @@ app.post('/api/register', async (c) => {
     if (!clientId || typeof clientId !== 'string') return c.json({ error: 'clientId is required' }, 400);
     if (!settings || typeof settings !== 'object') return c.json({ error: 'settings is required' }, 400);
     if (!/^[a-z0-9][a-z0-9\-]{2,60}$/.test(clientId)) return c.json({ error: 'Invalid clientId format' }, 400);
-    if (await overIpLimit(c, 'register', 5, 3600)) return c.json({ error: 'Too many sign-ups from this network. Please try again later.' }, 429);
+    // A flood guard on tries. The limit on sign-ups themselves (5 an hour from one network) is counted further
+    // down, just before the claim: a mistyped website must not use it up.
+    if (await overIpLimit(c, 'register-try', 30, 3600)) return c.json({ error: 'Too many sign-ups from this network. Please try again later.' }, 429);
     // Never hand out the house bot, the agency account or a client that exists only in KV
     if (['default', 'agency_demo', 'admin', 'test_client'].includes(clientId) || await c.env.CLIENT_SETTINGS.get(`client:${clientId}`)) {
         return c.json({ error: 'Client already registered' }, 409);
@@ -640,6 +648,16 @@ app.post('/api/register', async (c) => {
     const now = Date.now();
     const trialEndsAt = now + PLAN_DATA.trial.days * 24 * 60 * 60 * 1000;
 
+    // The gate (see "Sign-up claims"): the mailbox and the client ID are claimed in the database before
+    // anything is written. Of two sign-ups racing with one proof, or for one ID, exactly one gets past here.
+    // The checks above stay for accounts made before the table existed.
+    if (await overIpLimit(c, 'register', 5, 3600)) return c.json({ error: 'Too many sign-ups from this network. Please try again later.' }, 429);
+    // A proof with no usable address (none is issued today) claims the client ID alone, and links no email below
+    const hasEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail);
+    const keys = await claimKeys(c.env, safeEmail, clientId);
+    const claimed = await claimSignup(c.env, hasEmail ? keys : keys.filter(k => k.kind === 'client'), clientId, now);
+    if (!claimed.ok) return claimed.taken === 'email' ? c.json({ error: USED_EMAIL_ERROR, used: true }, 409) : c.json({ error: 'Client already registered' }, 409);
+
     // Save chatbot config (mode = 'ai' during trial; badge mandatory with pricing link)
     const badgeUrl = BADGE_URL;
     // Only the onboarding fields are accepted (no mode, domains, model or branding from the caller)
@@ -650,27 +668,45 @@ app.post('/api/register', async (c) => {
     // went to the sender address, which for a client with no sender of their own is BytesFX's.
     if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(safeEmail)) initial.alertEmail = safeEmail.slice(0, 200);
     const by = signUpBy(c, safeEmail);
-    // Create the crm_settings row with trial dates first, as a strict create: it claims the client ID, so a
-    // second sign-up racing for the same ID is refused here, before it can write settings, get a setup token
-    // or link its email to this client
-    if (!(await savePlanRow(c.env, clientId, { default_campaign_mode: 'ai', auto_approve_campaigns: 0, plan: 'free', trial_started_at: now, trial_ends_at: trialEndsAt }, by, 'insert'))) {
-        return c.json({ error: 'Client already registered' }, 409);
-    }
-    await saveClientConfig(c.env, clientId, {}, { ...initial, mode: 'ai', showBranding: true, badgeUrl, allowedDomains: [website] }, by);
-    // The ad tag the visitor arrived with, for Analytics → Visitors (never stops a sign-up)
-    await saveSignupSource(c, clientId, body);
-
-    // Issue a short-lived setup token for post-onboarding settings (no auth required)
+    // What this request has written so far. If a later step fails, exactly these are taken back: the sign-up
+    // leaves no client without an owner, and never touches anything it did not make.
+    const made = { plan: false, config: false, link: false, mark: false };
     const setupToken = crypto.randomUUID();
-    // The email rides along so the settings history can say whose sign-up the follow-up save was
-    // Who signed in rides along too, so finishing the sign-up can start their dashboard session
-    await c.env.OAUTH_TOKENS.put(`setup:${setupToken}`, JSON.stringify({ clientId, email: safeEmail, userId: proof.userId, provider: proof.provider, nonce: proof.nonce }), { expirationTtl: 3600 }); // 1 hour, and one use
+    try {
+        // The crm_settings row with trial dates, as a strict create
+        if (!(await savePlanRow(c.env, clientId, { default_campaign_mode: 'ai', auto_approve_campaigns: 0, plan: 'free', trial_started_at: now, trial_ends_at: trialEndsAt }, by, 'insert'))) {
+            await dropPendingClaims(c.env, clientId);
+            return c.json({ error: 'Client already registered' }, 409);
+        }
+        made.plan = true;
+        made.config = true; // set before the write: a write that fails halfway may still have landed
+        await saveClientConfig(c.env, clientId, {}, { ...initial, mode: 'ai', showBranding: true, badgeUrl, allowedDomains: [website] }, by);
+        // The ad tag the visitor arrived with, for Analytics → Visitors (never stops a sign-up)
+        await saveSignupSource(c, clientId, body);
 
-    // Store email→clientId mapping: returning-user detection and client dashboard login
-    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
-        await c.env.OAUTH_TOKENS.put(`email_client:${safeEmail}`, clientId);
-        await markEmailUsed(c.env, safeEmail, clientId);
+        // The email → client link: returning-user detection and the owner's dashboard sign-in
+        if (hasEmail) {
+            made.link = true;
+            await c.env.OAUTH_TOKENS.put(`email_client:${safeEmail}`, clientId);
+            made.mark = await markEmailUsed(c.env, safeEmail, clientId);
+        }
+
+        // A short-lived setup token: finishing the sign-up starts the owner's dashboard session with it.
+        // The email rides along for the settings history, and who signed in for the session.
+        await c.env.OAUTH_TOKENS.put(`setup:${setupToken}`, JSON.stringify({ clientId, email: safeEmail, userId: proof.userId, provider: proof.provider, nonce: proof.nonce }), { expirationTtl: 3600 }); // 1 hour, and one use
+        await finishSignup(c.env, clientId);
+    } catch (err) {
+        // Each step of the undo on its own, so one that fails does not stop the rest
+        const undo = async (step) => { try { await step(); } catch (e) { console.error('[Register] Undo step failed:', clientId, e); } };
+        await undo(() => c.env.OAUTH_TOKENS.delete(`setup:${setupToken}`));
+        if (made.mark) await undo(() => c.env.OAUTH_TOKENS.delete(usedEmailKey(safeEmail)));
+        if (made.link) await undo(() => c.env.OAUTH_TOKENS.delete(`email_client:${safeEmail}`));
+        await undo(() => undoNewClient(c.env, clientId, made));
+        await undo(() => dropPendingClaims(c.env, clientId));
+        throw err;
     }
+    // For Manage Clients: this website has now had a trial (never stops a sign-up)
+    await noteWebsites(c.env, clientId, [website], now);
     // The proof has done its job. It is kept until here so a sign-up refused above (a missing
     // website, a taken ID) can be corrected and sent again without signing in a second time.
     await c.env.OAUTH_TOKENS.delete(proofKey);
@@ -699,6 +735,11 @@ app.post('/api/register-session', async (c) => {
     await c.env.OAUTH_TOKENS.delete(`setup:${setupToken}`);
     let setup = null;
     try { setup = JSON.parse(raw); } catch (_) { setup = null; }
+    // The token lasts an hour, and the client may have been deleted in that time: no session for a client
+    // that is gone. The database is asked, not KV: a KV read this soon after a sign-up's write may not see it.
+    if (!setup?.clientId || !(await c.env.DB.prepare('SELECT 1 AS live FROM crm_settings WHERE client_id = ?').bind(setup.clientId).first())) {
+        return c.json({ error: 'Setup session expired.' }, 401);
+    }
     const sessionGrant = await signupSessionGrant(c, setup);
     return c.json({ success: true, ...(sessionGrant && { sessionGrant }) });
 });
@@ -788,6 +829,99 @@ async function markEmailUsed(env, email, clientId) {
     if (!EMAIL_ADDRESS_RE.test(email) || await env.OAUTH_TOKENS.get(key)) return false;
     await env.OAUTH_TOKENS.put(key, JSON.stringify({ email, clientId: clientId || '', at: Date.now() }));
     return true;
+}
+
+// ── Sign-up claims ───────────────────────────────────────────────────────────
+// The one gate a sign-up goes through. The checks in KV above are read, then written, by separate
+// requests, so two sign-ups racing each other both pass them. Here the mailbox and the client ID are
+// each one row of a table whose key is unique: the database lets exactly one request insert it.
+//   - A claim starts unfinished (done = 0) and is finished when the sign-up has written everything.
+//     One left unfinished for 10 minutes (the worker was cut off halfway) can be taken over, so a
+//     crash never locks a mailbox out.
+//   - A finished claim is kept for good. Deleting the client keeps both rows: the mailbox has had
+//     its sign-up, and the client ID is in install snippets that may still be on a website.
+//     An admin releasing a used email removes the mailbox row, never the client ID's.
+//   - The mailbox is kept as a keyed hash of its one form (canonicalEmail): the address cannot be
+//     read back from the table.
+const CLAIM_STALE_MS = 10 * 60 * 1000;
+let claimsReady = false;
+async function ensureClaims(env) {
+    if (claimsReady) return;
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS signup_claims (
+        kind TEXT NOT NULL, value TEXT NOT NULL, client_id TEXT NOT NULL, at INTEGER NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, value))`).run();
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_signup_claims_client ON signup_claims (client_id)').run();
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS website_trials (domain TEXT NOT NULL, client_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (domain, client_id))').run();
+    // The first time: every client ID in use, and every one a deletion left a record of, is held
+    if (!(await env.DB.prepare("SELECT 1 AS held FROM signup_claims WHERE kind = 'client' LIMIT 1").first())) {
+        await ensureHistory(env);
+        await env.DB.prepare("INSERT OR IGNORE INTO signup_claims (kind, value, client_id, at, done) SELECT 'client', client_id, client_id, 0, 1 FROM crm_settings").run();
+        await env.DB.prepare("INSERT OR IGNORE INTO signup_claims (kind, value, client_id, at, done) SELECT DISTINCT 'client', client_id, client_id, 0, 1 FROM settings_history").run();
+    }
+    claimsReady = true;
+}
+const emailClaimValue = (env, email) => signHmac(canonicalEmail(email), `${env.JWT_SECRET || ''}|claims`);
+async function claimKeys(env, email, clientId) {
+    return [{ kind: 'email', value: await emailClaimValue(env, email) }, { kind: 'client', value: clientId }];
+}
+// Takes every key or none. Returns { ok: true }, or { ok: false, taken } naming the first key someone else holds.
+async function claimSignup(env, keys, clientId, now) {
+    await ensureClaims(env);
+    const won = [];
+    for (const k of keys) {
+        // The row comes back only when it was inserted or taken over: that is what winning the claim means
+        const row = await env.DB.prepare(`INSERT INTO signup_claims (kind, value, client_id, at, done) VALUES (?, ?, ?, ?, 0)
+            ON CONFLICT(kind, value) DO UPDATE SET client_id = excluded.client_id, at = excluded.at
+            WHERE signup_claims.done = 0 AND signup_claims.at < excluded.at - ${CLAIM_STALE_MS}
+            RETURNING client_id`).bind(k.kind, k.value, clientId, now).first();
+        if (!row) {
+            // Give back exactly the rows this call won: another unfinished sign-up may hold rows under the same ID
+            for (const w of won) await env.DB.prepare('DELETE FROM signup_claims WHERE kind = ? AND value = ? AND client_id = ? AND done = 0').bind(w.kind, w.value, clientId).run();
+            return { ok: false, taken: k.kind };
+        }
+        won.push(k);
+    }
+    return { ok: true };
+}
+async function finishSignup(env, clientId) {
+    await env.DB.prepare('UPDATE signup_claims SET done = 1 WHERE client_id = ?').bind(clientId).run();
+}
+// For a sign-up that held every key and then failed: its unfinished rows go, a finished row never does
+async function dropPendingClaims(env, clientId) {
+    await ensureClaims(env);
+    await env.DB.prepare('DELETE FROM signup_claims WHERE client_id = ? AND done = 0').bind(clientId).run();
+}
+
+// ── Websites that have had a trial ───────────────────────────────────────────
+// A mailbox registers once, but a new mailbox costs nothing, so one website could take trial after trial.
+// A website is not refused for that: nobody proves they own the website they type, so a refusal would let
+// a stranger use up a business's trial. Each website a client has is written down instead, and kept when
+// the client is deleted. Manage Clients then shows which accounts came to a website that an earlier
+// account already had ("Website seen before"), and the admin decides.
+// Counted per domain someone can own: blog.shop.co.uk and shop.co.uk are one, a.github.io and b.github.io
+// are two. A host that many businesses share by path (a Facebook page) says nothing, so it is left out.
+const SHARED_HOSTS = ['facebook.com', 'instagram.com', 'linkedin.com', 'google.com', 'linktr.ee'];
+const ownedDomain = (d) => { const name = String(d || '').trim().toLowerCase().replace(/^\*\./, ''); return getDomain(name, { allowPrivateDomains: true }) || name; };
+// Never stops the caller: a sign-up or a saved website list matters more than this record
+async function noteWebsites(env, clientId, domains, now) {
+    try {
+        await ensureClaims(env);
+        for (const domain of new Set((domains || []).map(ownedDomain).filter(d => d && !SHARED_HOSTS.includes(d)))) {
+            await env.DB.prepare('INSERT OR IGNORE INTO website_trials (domain, client_id, at) VALUES (?, ?, ?)').bind(domain, clientId, now).run();
+        }
+    } catch (err) { claimsReady = false; console.error('[Website trials] Not recorded:', clientId, err); }
+}
+// For Manage Clients: client ID → the earlier accounts on one of its websites, oldest first. {} if it cannot be read.
+async function earlierWebsites(env) {
+    const by = {};
+    try {
+        await ensureClaims(env);
+        const { results } = await env.DB.prepare(`SELECT a.client_id AS cid, b.domain AS domain, b.client_id AS other, b.at AS at
+            FROM website_trials a JOIN website_trials b ON b.domain = a.domain AND b.client_id != a.client_id AND b.rowid < a.rowid
+            ORDER BY b.rowid LIMIT 2000`).all();
+        for (const r of results || []) (by[r.cid] ||= []).push({ domain: r.domain, clientId: r.other, at: r.at });
+    } catch (err) { claimsReady = false; console.error('[Website trials] Not read:', err); }
+    return by;
 }
 
 // The client an address signs in to, or null. Never an admin address, the agency account or the Bytes website.
@@ -1014,6 +1148,8 @@ app.post('/api/installations', requireAuth, async (c) => {
     const notFound = added.find((_, i) => gone[i]);
     if (notFound) return c.json({ error: `We could not find ${notFound.replace(/^\*\./, '')}. Check the address and try again.`, notFound }, 400);
     await saveClientConfig(c.env, clientId, config, { ...config, allowedDomains: clean }, await changedBy(c));
+    // A website swapped in here counts as one this client has had, as at sign-up
+    await noteWebsites(c.env, clientId, added, Date.now());
     return c.json({ success: true, allowedDomains: clean });
 });
 
@@ -1137,6 +1273,9 @@ app.post('/api/admin/used-emails/release', requireAuth, async (c) => {
     const live = await c.env.OAUTH_TOKENS.get(`email_client:${mark.email || email}`);
     if (live) return c.json({ error: `This email still has a chatbot (${live}). Delete that client first.` }, 409);
     await c.env.OAUTH_TOKENS.delete(key);
+    // The mailbox's claim goes with the mark (see "Sign-up claims"). The client ID's claim is never removed.
+    await ensureClaims(c.env);
+    await c.env.DB.prepare("DELETE FROM signup_claims WHERE kind = 'email' AND value = ?").bind(await emailClaimValue(c.env, mark.email || email)).run();
     console.log(`[Admin] Released used email ${key.slice('email_used:'.length)}`, { by: (await changedBy(c)) });
     return c.json({ success: true });
 });
@@ -1177,7 +1316,10 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
             if (cfg) Object.assign(e, { companyName: cfg.companyName || '', mode: normalizeMode(cfg.mode), llmModel: cfg.llmModel || '', domains: (cfg.allowedDomains || []).length });
         });
 
+        // Accounts that came to a website an earlier account already had (see "Websites that have had a trial")
+        const seenBefore = await earlierWebsites(c.env);
         const clients = [...map.values()].map(e => {
+            e.earlierWebsites = seenBefore[e.clientId] || [];
             const plan = e.plan || 'free';
             const inTrial = !!e.trialEndsAt && now < e.trialEndsAt;
             const lastActivity = Math.max(e.lastChatAt || 0, e.lastLeadAt || 0) || null;

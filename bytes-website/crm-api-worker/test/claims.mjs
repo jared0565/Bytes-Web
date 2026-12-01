@@ -1,0 +1,137 @@
+// One gate for a sign-up.
+//
+// A sign-up used to pass a row of separate checks in KV before anything was written: two requests
+// racing with one proof both passed and made two accounts, a client ID freed by a deletion could be
+// registered again by anyone who read it from the old install snippet, and a sign-up that failed
+// halfway left a client with no owner. Now the mailbox and the client ID are each claimed by one
+// conditional insert in the database before anything else is written:
+//   - the second of two racing sign-ups is refused;
+//   - a client ID is held for good, deleted or not;
+//   - a claim not finished within 10 minutes (a crash) can be taken over, so nobody is locked out;
+//   - a sign-up that fails undoes only what it made.
+import { DatabaseSync } from 'node:sqlite';
+const mod = await import('./src/index.js');
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE crm_settings (client_id TEXT PRIMARY KEY, default_campaign_mode TEXT, auto_approve_campaigns INTEGER, plan TEXT DEFAULT 'free', trial_started_at INTEGER DEFAULT 0, trial_ends_at INTEGER DEFAULT 0);
+CREATE TABLE users (id INTEGER PRIMARY KEY, social_id TEXT, provider TEXT, email TEXT UNIQUE, name TEXT, picture TEXT, created_at INTEGER);
+CREATE TABLE leads (id INTEGER PRIMARY KEY, client_id TEXT, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, is_verified INTEGER, verification_token TEXT, pipeline_stage TEXT, next_best_action TEXT, timestamp INTEGER, updated_at INTEGER, session_id TEXT);
+CREATE TABLE email_sequences (id INTEGER PRIMARY KEY, lead_id INTEGER, client_id TEXT, email_number INTEGER, subject TEXT, body TEXT, status TEXT, scheduled_for INTEGER);
+CREATE TABLE chat_logs (id INTEGER PRIMARY KEY, client_id TEXT, user_message TEXT, bot_response TEXT, timestamp INTEGER, session_id TEXT);`);
+const prep = (sql) => { let a = []; const o = { bind: (...x) => { a = x; return o; },
+  all: async () => ({ results: db.prepare(sql).all(...a) }), first: async () => db.prepare(sql).get(...a) ?? null,
+  run: async () => { const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } }; return o; };
+const kvs = () => { const mp = new Map(); return { mp, get: async k => mp.get(k) ?? null, put: async (k, v) => { mp.set(k, v); }, delete: async k => mp.delete(k),
+  list: async ({ prefix = '' } = {}) => ({ keys: [...mp.keys()].filter(k => k.startsWith(prefix)).map(name => ({ name })), list_complete: true }) }; };
+const OT = kvs(), CS = kvs();
+const env = { DB: { prepare: prep, batch: async s => { for (const x of s) await x.run(); } }, JWT_SECRET: 'x', OAUTH_STATE_SECRET: 's', OAUTH_TOKENS: OT, CLIENT_SETTINGS: CS, ADMIN_EMAILS: 'boss@bytesfx.com',
+  FILES: { delete: async () => {} }, GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gs',
+  FRONTEND_ONBOARDING_URL: 'https://web.test/onboarding/', FRONTEND_DASHBOARD_URL: 'https://web.test/dashboard/' };
+OT.mp.set('mail:default', JSON.stringify({ provider: 'resend', apiKey: 'test-key', fromEmail: 'contact@bytesfx.test', fromName: 'BytesFX' }));
+
+// The mail service and the public DNS service, played here. A name that starts "nosuch-" does not exist.
+const sent = [];
+globalThis.fetch = async (u, opt = {}) => {
+  u = String(u);
+  if (u.includes('dns-query')) return new Response(JSON.stringify(new URL(u).searchParams.get('name').replace(/^www\./, '').startsWith('nosuch-') ? { Status: 3 } : { Status: 0, Answer: [{ type: 1 }] }));
+  if (u.startsWith('https://api.resend.com/')) { const b = JSON.parse(opt.body); sent.push({ to: b.to[0], subject: b.subject, html: b.html }); return new Response('{}'); }
+  throw new Error('no network in this suite: ' + u.slice(0, 60));
+};
+const ok = (l, c, x = '') => console.log(c ? 'PASS' : 'FAIL', l, x);
+let ip = 0;
+const call = async (method, path, body, tok, addr) => { const h = { 'Content-Type': 'application/json', 'CF-Connecting-IP': addr || `10.7.${Math.floor(++ip / 250)}.${ip % 250}` }; if (tok) h.Authorization = 'Bearer ' + tok;
+  const r = await mod.__app.fetch(new Request('http://x' + path, { method, headers: h, body: body && JSON.stringify(body), redirect: 'manual' }), env, { waitUntil() {} });
+  return [r.status, await r.clone().json().catch(() => ({})), r]; };
+const post = (path, body, tok) => call('POST', path, body, tok);
+const get = (path, tok) => call('GET', path, null, tok);
+const nonce = (c) => c.repeat(32);
+const tokenIn = (m) => { try { return new URL(m.html.match(/href="([^"]+)"/)[1]).searchParams.get('email_token') || ''; } catch { return ''; } };
+const anHourLater = () => [...OT.mp.keys()].filter(k => k.startsWith('rl:')).forEach(k => OT.mp.delete(k));
+// Asks for a sign-up link. Returns the status, the reply and how many emails went out.
+const ask = async (email) => { anHourLater(); const n = sent.length; const [st, j] = await post('/api/signup/email-link', { email }); return { st, j, mails: sent.length - n }; };
+const admin = await mod.signJWT({ role: 'admin' }, 'x');
+await get('/api/leads', admin); // creates the sales tables a client deletion clears
+
+// ── The claims table ─────────────────────────────────────────────────────────
+const { claimKeys, claimSignup, finishSignup, dropPendingClaims } = mod.__internals;
+const rows = (id) => db.prepare('SELECT COUNT(*) n FROM signup_claims WHERE client_id = ?').get(id).n;
+const claim = async (email, id, at) => claimSignup(env, await claimKeys(env, email, id), id, at);
+ok('first claim wins', (await claim('a.b+x@gmail.com', 'one-1', 1e6)).ok === true);
+ok('other spelling of the mailbox is refused', (await claim('ab@googlemail.com', 'two-2', 1e6 + 1)).taken === 'email');
+ok('a refused claim leaves nothing behind', rows('two-2') === 0);
+ok('same client ID is refused', (await claim('f@x.com', 'one-1', 1e6 + 5)).taken === 'client');
+ok('the address is not stored', db.prepare("SELECT COUNT(*) n FROM signup_claims WHERE value LIKE '%@%'").get().n === 0);
+ok('stale pending claim is taken over', (await claim('a.b@gmail.com', 'six-6', 1e6 + 600001)).ok === true);
+await finishSignup(env, 'six-6');
+ok('a finished claim is never taken over', (await claim('ab@gmail.com', 'seven-7', 9e12)).taken === 'email');
+await claim('d@x.com', 'four-4', 1e6 + 6); await dropPendingClaims(env, 'four-4');
+ok('dropping frees a pending claim', (await claim('d@x.com', 'eight-8', 1e6 + 7)).ok === true);
+await dropPendingClaims(env, 'six-6');
+ok('dropping never frees a finished claim', rows('six-6') === 2);
+
+// ── /api/register goes through the gate ──────────────────────────────────────
+const proofFor = async (email) => { await ask(email); const [, c] = await post('/api/signup/email-confirm', { token: tokenIn(sent.at(-1)), nonce: nonce('n') }); return c.signupProof; };
+const reg = (id, site, proof) => post('/api/register', { clientId: id, signupProof: proof, settings: { companyName: id, website: site } });
+const signUp = async (email, id) => reg(id, `${id}.com`, await proofFor(email));
+const has = (id) => db.prepare('SELECT COUNT(*) n FROM crm_settings WHERE client_id = ?').get(id).n === 1;
+
+const p = await proofFor('race@x.com');
+const both = await Promise.all([reg('race-aaaa', 'race-a.com', p), reg('race-bbbb', 'race-b.com', p)]);
+ok('one proof makes one account', both.filter(([st]) => st === 200).length === 1 && both.filter(([st]) => st === 409).length === 1, both.map(([st]) => st).join());
+ok('the loser left no client behind', has('race-aaaa') !== has('race-bbbb') && CS.mp.has('client:race-aaaa') !== CS.mp.has('client:race-bbbb'));
+
+ok('a sign-up finishes its claims', (await signUp('first@x.com', 'gone-aaaa'))[0] === 200 && db.prepare("SELECT COUNT(*) n FROM signup_claims WHERE client_id = 'gone-aaaa' AND done = 1").get().n === 2);
+await call('DELETE', '/api/admin/clients/gone-aaaa', { confirm: 'gone-aaaa' }, admin);
+ok('a deleted client ID cannot be registered again', (await reg('gone-aaaa', 'brand-new.com', await proofFor('third@x.com')))[0] === 409);
+
+OT.mp.set('email_used:old@x.com', JSON.stringify({ email: 'old@x.com', clientId: 'gone', at: 1 }));
+db.exec("INSERT INTO crm_settings (client_id) VALUES ('legacy-1111')");
+ok('account from before the table is still refused', (await ask('old@x.com')).st === 409 && (await reg('legacy-1111', 'legacy.com', await proofFor('fourth@x.com')))[0] === 409);
+ok('a sign-up that fails on a taken ID leaves the existing client whole', has('legacy-1111') && rows('legacy-1111') === 0);
+
+const realPut = CS.put; CS.put = async () => { throw new Error('KV down'); };
+const [st5] = await reg('crash-aaaa', 'crash.com', await proofFor('crash@x.com')); CS.put = realPut;
+ok('a failed sign-up leaves no client, no claim and no link', st5 === 500 && !has('crash-aaaa') && rows('crash-aaaa') === 0 && !OT.mp.has('email_client:crash@x.com') && !OT.mp.has('email_used:crash@x.com'), String(st5));
+ok('the same mailbox can sign up straight after the failure', (await reg('crash-bbbb', 'crash.com', await proofFor('crash@x.com')))[0] === 200);
+
+// ── The hourly limit counts sign-ups, not mistyped websites ──────────────────
+// Every proof is fetched first: asking for a link clears the suite's rate-limit counters (anHourLater)
+const regFrom = (addr, id, site, proof) => call('POST', '/api/register', { clientId: id, signupProof: proof, settings: { companyName: id, website: site } }, null, addr);
+const lp = await proofFor('limit@x.com');
+const more = []; for (let i = 0; i < 5; i++) more.push(await proofFor(`limit${i}@x.com`));
+const badSix = []; for (let i = 0; i < 6; i++) badSix.push(await regFrom('10.9.9.9', 'lim-aaaa', `nosuch-${i}.com`, lp));
+const good = await regFrom('10.9.9.9', 'lim-aaaa', 'limit-site.com', lp);
+ok('six bad websites do not use up the sign-up limit', badSix.every(([st, j]) => st === 400 && j.field === 'website') && good[0] === 200, badSix.map(([st]) => st).join() + ' ' + good[0]);
+const four = []; for (let i = 0; i < 4; i++) four.push((await regFrom('10.9.9.9', `lim-b${i}bb`, `limit-${i}.com`, more[i]))[0]);
+ok('the sixth real sign-up from one network in an hour is refused', four.join() === '200,200,200,200' && (await regFrom('10.9.9.9', 'lim-cccc', 'limit-9.com', more[4]))[0] === 429, four.join());
+
+// ── A setup token ends with its client; a release frees the mailbox only ─────
+const fresh = await reg('tok-aaaa', 'tok.com', await proofFor('tok@x.com'));
+ok('a fresh sign-up still gets its session', (await post('/api/register-session', { setupToken: fresh[1].setupToken }))[1].sessionGrant?.length === 36);
+const doomed = await reg('tok-bbbb', 'tok2.com', await proofFor('tok2@x.com'));
+await call('DELETE', '/api/admin/clients/tok-bbbb', { confirm: 'tok-bbbb' }, admin);
+const late = await post('/api/register-session', { setupToken: doomed[1].setupToken });
+ok('a setup token for a deleted client gives no session', late[0] === 401 && !late[1].sessionGrant, `${late[0]} ${JSON.stringify(late[1])}`);
+ok('and it is used up all the same', !OT.mp.has(`setup:${doomed[1].setupToken}`));
+ok('the mailbox stays used after the delete', (await ask('tok2@x.com')).st === 409);
+await post('/api/admin/used-emails/release', { email: 'tok2@x.com' }, admin);
+ok('a released mailbox can register again', (await reg('tok-cccc', 'tok2.com', await proofFor('tok2@x.com')))[0] === 200);
+ok('releasing never frees the client ID', (await reg('tok-bbbb', 'tok3.com', await proofFor('tok3@x.com')))[0] === 409);
+
+// ── A website that has had a trial before is flagged for the admin, not refused ──
+const clientsNow = async () => (await get('/api/admin/clients', admin))[1].clients;
+const earlier = (list, id) => list.find(c => c.clientId === id)?.earlierWebsites;
+await reg('web-aaaa', 'https://www.Repeat.co.uk/about', await proofFor('w1@x.com'));
+const second = await reg('web-bbbb', 'blog.repeat.co.uk', await proofFor('w2@x.com'));
+ok('a repeat website still signs up', second[0] === 200, String(second[0]));
+let list = await clientsNow();
+ok('the second account is flagged with the first', earlier(list, 'web-bbbb')?.length === 1 && earlier(list, 'web-bbbb')[0].clientId === 'web-aaaa' && earlier(list, 'web-bbbb')[0].domain === 'repeat.co.uk', JSON.stringify(earlier(list, 'web-bbbb')));
+ok('the first account is not flagged', earlier(list, 'web-aaaa')?.length === 0);
+await reg('web-cccc', 'a.github.io', await proofFor('w3@x.com')); await reg('web-dddd', 'b.github.io', await proofFor('w4@x.com'));
+await reg('web-eeee', 'facebook.com', await proofFor('w5@x.com')); await reg('web-ffff', 'facebook.com', await proofFor('w6@x.com'));
+list = await clientsNow();
+ok('two sites on a shared ending or a shared host are not a repeat', ['web-dddd', 'web-ffff'].every(id => earlier(list, id)?.length === 0), JSON.stringify(['web-dddd', 'web-ffff'].map(id => earlier(list, id))));
+const owner = await mod.signJWT({ role: 'client', clientId: 'web-cccc' }, 'x');
+const swap = await post('/api/installations', { allowedDomains: ['repeat.co.uk'] }, owner);
+ok('a website swapped in on the dashboard is flagged too', swap[0] === 200 && earlier(await clientsNow(), 'web-cccc')?.some(w => w.domain === 'repeat.co.uk'), String(swap[0]));
+await call('DELETE', '/api/admin/clients/web-aaaa', { confirm: 'web-aaaa' }, admin);
+ok('the flag outlives the deleted first account', earlier(await clientsNow(), 'web-bbbb')?.length === 1);

@@ -3935,6 +3935,21 @@ function mcPlanBadge(c) {
     if (c.plan && c.plan !== 'free') return `<span class="ld-chip ld-chip-ok">${mcPlanName(c.plan)}</span>`;
     return `<span class="ld-chip">${mcPlanName(c.plan)}${c.registered ? '' : ' · not registered'}</span>`;
 }
+// A website this client has was an earlier account's too (the API lists those accounts, oldest first).
+// A new mailbox is free, so this is how a website taking trial after trial shows up. It is a flag for
+// the admin to weigh, not proof: nobody proves they own the website they type.
+const mcSeenBefore = (c) => (c && Array.isArray(c.earlierWebsites) ? c.earlierWebsites : []);
+function mcSeenChip(c) {
+    const n = mcSeenBefore(c).length;
+    return n ? ` <span class="ld-chip mc-chip-warn" title="${n} earlier account${n === 1 ? '' : 's'} had this client's website. Open the client to see which.">Website seen before</span>` : '';
+}
+function mcSeenLines(c) {
+    const seen = mcSeenBefore(c);
+    if (!seen.length) return '';
+    const day = (ts) => ts ? new Date(ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : 'date not known';
+    return `<div class="mc-seen"><p><span class="ld-chip mc-chip-warn">Website seen before</span></p><ul>${seen.map(w =>
+        `<li class="mc-sub"><strong>${escapeHtml(w.domain)}</strong> was on account <code>${escapeHtml(w.clientId)}</code> from ${day(w.at)}</li>`).join('')}</ul></div>`;
+}
 function mcAgo(ts) {
     if (!ts) return 'Never';
     const h = (Date.now() - ts) / 3600000;
@@ -4024,7 +4039,7 @@ function renderClients() {
     body.innerHTML = shown.map(c => `
         <tr data-cid="${escapeHtml(c.clientId)}" tabindex="0" aria-label="Open ${escapeHtml(c.companyName || c.clientId)}">
             <td data-label="Client"><div class="mc-name">${escapeHtml(c.companyName || c.clientId)}</div><div class="mc-sub"><code>${escapeHtml(c.clientId)}</code>${c.ownerEmail ? ` · ${escapeHtml(c.ownerEmail)}` : ''}</div></td>
-            <td data-label="Plan">${mcPlanBadge(c)}</td>
+            <td data-label="Plan">${mcPlanBadge(c)}${mcSeenChip(c)}</td>
             <td data-label="Bot"><span class="mc-sub">${c.hasConfig ? CB_MODE_NAMES[cbMode(c.mode)] : 'not set up'}${c.domains ? ` · ${c.domains} domain${c.domains === 1 ? '' : 's'}` : ''}</span></td>
             <td data-label="Leads 30d" class="num">${c.leads30d}<span class="mc-sub"> / ${c.leadsTotal}</span></td>
             <td data-label="Chats 30d" class="num">${c.messages30d}</td>
@@ -4076,7 +4091,7 @@ function mcFillHeader(c) {
     document.querySelectorAll('#mc-plan-save, #mc-trial-extend').forEach(b => { b.disabled = !id; });
     document.getElementById('mc-quick').innerHTML = c ? `
         <div class="mc-quick-stats"><span><strong>${c.leads30d}</strong> leads (30d)</span><span><strong>${c.leadsTotal}</strong> leads total</span><span><strong>${c.messages30d}</strong> chat messages (30d)</span></div>
-        <div class="mc-quick-links"><button type="button" class="cl-btn" data-qgo="leads">View leads</button><button type="button" class="cl-btn" data-qgo="logs">View chats</button><button type="button" class="cl-btn" data-qgo="analytics">View analytics</button></div>` : '';
+        <div class="mc-quick-links"><button type="button" class="cl-btn" data-qgo="leads">View leads</button><button type="button" class="cl-btn" data-qgo="logs">View chats</button><button type="button" class="cl-btn" data-qgo="analytics">View analytics</button></div>${mcSeenLines(c)}` : '';
     document.querySelectorAll('#mc-quick [data-qgo]').forEach(b => b.addEventListener('click', () => mcGo(b.dataset.qgo, id)));
 }
 
