@@ -192,7 +192,8 @@ test('Sign-in link: "sent" is told in the "Check your email" notice, not in the 
   assert.equal(f.calls[0].body.email, 'owner@example.com');
   assert.equal(f.byId('link-sent').open, true, 'the notice is open');
   assert.equal(f.byId('link-sent-title').textContent, 'Check your email');
-  assert.match(f.byId('link-sent-text').textContent, /^If owner@example\.com has a chatbot, a sign-in link is on its way\./);
+  // The words never say whether the address has a chatbot; either way an email is on its way
+  assert.equal(f.byId('link-sent-text').textContent, 'We are emailing owner@example.com. If this address has a chatbot, the email has your sign-in link (it works once and lasts 15 minutes). If not, it says what to do next. Nothing in a few minutes? Look in your spam folder, and check this is the address you signed up with.');
   assert.notEqual(f.byId('email-signin-status').style.display, 'block', 'the small line stays hidden');
   assert.equal(f.byId('email-signin-btn').textContent, 'Send again');
   f.byId('link-sent-close').listeners.click();
@@ -229,7 +230,7 @@ test('Sign-in link: a browser that cannot show the notice gets the line under th
   let f = signinForm({ reply: answer(200, { success: true }), dialogs: false });
   await f.submit('owner@example.com');
   assert.equal(f.byId('email-signin-status').style.display, 'block');
-  assert.match(f.byId('email-signin-status').textContent, /a sign-in link is on its way/);
+  assert.match(f.byId('email-signin-status').textContent, /^We are emailing owner@example\.com\. /);
   f = signinForm({ reply: answer(502, { error: 'We could not send the email just now. Please try again later.' }), dialogs: false });
   await f.submit('owner@example.com');
   assert.equal(f.loginError.innerText, 'We could not send the email just now. Please try again later.');

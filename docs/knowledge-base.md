@@ -350,10 +350,19 @@ account's email is confirmed (`emailVerified` in `src/auth.js`).
   in the page's address. The reply is the same when no email went (the mailbox limit, a mail fault).
 - **"Email me a sign-in link" on the sign-in screen** answers in the same notice in the middle of the screen
   (`#link-sent`, set by `showLoginNotice` in `dashboard/main.js`), not in a small line under the form, which was
-  easy to miss (the owner's request, 2 Dec 2026). Sent: "Check your email" with "If <address> has a chatbot, a
-  sign-in link is on its way. ...". Refused by the server (rate limit, mail fault) or no connection: "Email not
-  sent" with the reason. An address that is not one stays as a line next to the field. A browser that cannot show
-  a `<dialog>` still gets the old line. Tests: `scripts/test-dashboard-saves.mjs` ("Sign-in link: ...").
+  easy to miss (the owner's request, 2 Dec 2026). Sent: "Check your email" with "We are emailing <address>. If
+  this address has a chatbot, the email has your sign-in link ... If not, it says what to do next. ...". Refused
+  by the server (the hourly limits) or no connection: "Email not sent" with the reason. An address that is not one
+  stays as a line next to the field. A browser that cannot show a `<dialog>` still gets the old line. Tests:
+  `scripts/test-dashboard-saves.mjs` ("Sign-in link: ...").
+- **An address that no chatbot uses is emailed too** (`sendNoAccountEmail`, the owner's choice, 2 Dec 2026), so
+  someone who typed the wrong address is not left waiting. Subject "Your BytesFX sign-in request": no chatbot uses
+  this address; sign in with the address you signed up with; "Start for free" (the onboarding page), left out for
+  an address used to sign up before, in any form, since it cannot start a second trial. It has no link that signs
+  in or signs up. The page's reply is the same either way. Admin addresses and the agency's own and the house
+  addresses are sent nothing. It counts towards the same limits (3 an hour per mailbox, 5 per network). A failed
+  send is only logged ("[Email link] no-account email not sent"). Before this, such an address was sent nothing.
+  Tests: `crm-api-worker/test/maillink.mjs` ("Who gets no sign-in link").
 - **Such a sign-in is never told whether its address has a chatbot** (it could be someone else's address). The
   redirect above is the same either way, and `/api/auth/exchange` returns `hasSetup: true` only for an entry whose
   email the provider confirmed (`emailVerified` in the entry). On the sign-up page a Facebook owner is therefore

@@ -124,9 +124,36 @@ const [, me2] = await get('/api/auth/me', { tok: j.sessionToken });
 ok('the browser that pressed the button is signed in to its own client', me2.role === 'client' && me2.clientId === 'erin-1234', JSON.stringify(me2));
 
 // ── Who gets no sign-in link ─────────────────────────────────────────────────
+// An address with no chatbot gets the same reply on the page; what differs goes to its inbox, which
+// is told no chatbot uses it (the owner's choice, 2 Dec 2026): someone who typed the wrong address
+// is not left waiting for a link that never comes.
 sent.length = 0;
-[st, j] = await post('/api/auth/email-link', { email: 'stranger@example.com' });
-ok('an address with no chatbot gets the same reply and no email', st === 200 && j.success === true && sent.length === 0, `${st} ${JSON.stringify(j)} ${sent.length}`);
+let linksBefore = links();
+[st, j] = await post('/api/auth/email-link', { email: 'Stranger@example.com' });
+ok('an address with no chatbot gets the same reply', st === 200 && j.success === true, `${st} ${JSON.stringify(j)}`);
+ok('  and its inbox is told that no chatbot uses it', sent.length === 1 && sent[0].to === 'stranger@example.com' && /sign-in request/i.test((sent[0]?.subject || '')) && /no chatbot uses this address/i.test((sent[0]?.html || '')) && /the email address you signed up with/i.test((sent[0]?.html || '')), `${sent.length} ${sent[0]?.subject}`);
+ok('  from the Bytes website\'s own sender', sent[0]?.from === 'BytesFX <contact@bytesfx.test>', sent[0]?.from);
+ok('  with a way to start for free, on the onboarding page', lastLink() === 'https://web.test/onboarding/' && /Start for free/.test((sent[0]?.html || '')) && /create one for free/i.test((sent[0]?.html || '')), lastLink());
+ok('  no link that signs in or signs up, and none is kept', !/email_signin=|email_token=/.test((sent[0]?.html || '')) && links() === linksBefore, `${links()} vs ${linksBefore}`);
+ok('  and it says what to do if it was not asked for, with no em dash', /did not ask/i.test((sent[0]?.html || '')) && !/—/.test((sent[0]?.subject || '') + (sent[0]?.html || '')));
+// Another spelling of a mailbox that has signed up (erin above): it cannot start a second trial,
+// so its email does not offer one. (A new hour: erin's mailbox had its three links above.)
+anHourLater(); sent.length = 0;
+[st, j] = await post('/api/auth/email-link', { email: 'erin+shop@example.com' });
+ok('another spelling of a used mailbox gets the same reply and the email', st === 200 && j.success === true && sent.length === 1 && sent[0].to === 'erin+shop@example.com' && /no chatbot uses this address/i.test((sent[0]?.html || '')), `${st} ${sent.length}`);
+ok('  without the free-trial offer', !/for free/i.test((sent[0]?.html || '')) && !/href=/.test((sent[0]?.html || '')), sent[0]?.html);
+// The mail service is down: the page still gets the same reply
+mailWorks = false; sent.length = 0;
+[st, j] = await post('/api/auth/email-link', { email: 'stranger2@example.com' });
+ok('when that email cannot be sent the reply is the same', st === 200 && j.success === true && sent.length === 0, `${st} ${JSON.stringify(j)}`);
+mailWorks = true;
+// The agency's own and the house addresses are not clients and are told nothing
+OT.mp.set('email_client:demo@agency.test', 'agency_demo');
+OT.mp.set('email_client:site@bytesfx.test', 'default');
+sent.length = 0;
+[st, j] = await post('/api/auth/email-link', { email: 'demo@agency.test' });
+await post('/api/auth/email-link', { email: 'site@bytesfx.test' });
+ok('the agency\'s own and the house addresses get the same reply and no email', st === 200 && sent.length === 0, `${st} ${sent.length}`);
 OT.mp.set('email_client:boss@bytesfx.com', 'agency_demo');
 [st, j] = await post('/api/auth/email-link', { email: 'boss@bytesfx.com' });
 ok('an admin is never sent a sign-in link', st === 200 && sent.length === 0, `${st} ${sent.length}`);
