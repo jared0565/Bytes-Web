@@ -929,6 +929,26 @@ async function sendEmailLink(env, kind, email, extra = {}) {
     return result;
 }
 
+// Someone asked for a sign-in link with an address no chatbot uses. The page gives the same reply as
+// for an owner, so it cannot be used to find out who has an account; the inbox is told instead, so
+// whoever typed the wrong address is not left waiting (the owner's choice, 2 Dec 2026). The email
+// carries no link that signs in or signs up. An address that has been used to sign up, in this form or
+// another, cannot start a second trial, so it is not offered one. Returns { ok } as sendMail does.
+async function sendNoAccountEmail(env, email) {
+    const start = await emailUsed(env, email) ? '' : `
+        <p>If you do not have one yet, you can create one for free.</p>
+        <p><a href="${env.FRONTEND_ONBOARDING_URL || '/onboarding/'}" style="display:inline-block;background:#6366f1;color:#fff;padding:0.7rem 1.2rem;border-radius:8px;text-decoration:none;">Start for free</a></p>`;
+    const html = emailShell(`
+        <p>Someone asked for a link to sign in to a BytesFX dashboard with this email address, but no chatbot uses this address.</p>
+        <p>If you have a chatbot, sign in with the email address you signed up with.</p>${start}
+        <p style="font-size:0.85rem;color:#6b7280;">If you did not ask for this, ignore this email and nothing will happen.</p>`);
+    let result;
+    try { result = await sendMail(await getMailSettings(env, HOUSE_CLIENT_ID), email, 'Your BytesFX sign-in request', html); }
+    catch (err) { result = { ok: false, error: String(err?.message || err) }; }
+    if (!result.ok) console.error('[Email link] no-account email not sent:', result.error);
+    return result;
+}
+
 // A link's entry, or null. Only ever our own email_link:<uuid> keys.
 async function readEmailLink(env, token) {
     if (typeof token !== 'string' || !LINK_TOKEN_RE.test(token)) return null;
@@ -976,12 +996,14 @@ app.post('/api/signup/email-link', async (c) => {
     return c.json({ success: true });
 });
 
-// The dashboard's sign-in screen: "email me a sign-in link". Always the same reply. Only an address
-// with a chatbot is sent anything.
+// The dashboard's sign-in screen: "email me a sign-in link". Always the same reply. An address with a
+// chatbot is sent a sign-in link; one that no chatbot uses is told so by email (sendNoAccountEmail).
+// An admin address, and the agency's own and the house addresses, are sent nothing.
 app.post('/api/auth/email-link', async (c) => {
     const { email, refuse } = await emailLinkRequest(c);
     if (refuse) return refuse;
     if (await clientForEmail(c.env, email)) await sendEmailLink(c.env, 'signin', email);
+    else if (!isAdminEmail(c.env, email) && !(await c.env.OAUTH_TOKENS.get(`email_client:${email}`))) await sendNoAccountEmail(c.env, email);
     return c.json({ success: true });
 });
 

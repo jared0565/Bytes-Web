@@ -294,7 +294,8 @@ document.getElementById('link-sent')?.addEventListener('close', (e) => {
         try {
             const res = await fetch(`${API_BASE}/api/auth/email-link`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
             if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'We could not send the email. Please try again.');
-            const sent = `If ${email} has a chatbot, a sign-in link is on its way. It works once and lasts 15 minutes. If it is not there, look in your spam folder.`;
+            // An address with no chatbot is emailed too, to say so: the words fit both, and do not tell which
+            const sent = `We are emailing ${email}. If this address has a chatbot, the email has your sign-in link (it works once and lasts 15 minutes). If not, it says what to do next. Nothing in a few minutes? Look in your spam folder, and check this is the address you signed up with.`;
             if (!showLoginNotice('Check your email', sent)) say(sent);
             label('Send again');
             setTimeout(() => { btn.disabled = false; }, 20000);
