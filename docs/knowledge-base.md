@@ -60,6 +60,7 @@ HANDOVER.md                        Owner's running handover log (kept up to date
 CLAUDE.md                          Frontend rules: design guardrails and the screenshot workflow
 wrangler.jsonc                     Website worker: serves bytes-website/dist as static assets
 .github/workflows/deploy-worker.yml   CI: deploys chatbot-api, then crm-api, then the website, on every push to main
+                                   (or on a manual start from main)
 
 chatbot-api/                       Chat worker (TypeScript), at ai.bytesfx.com
   src/index.ts                     Chat endpoint, bot modes, scripted flow, website gate, LlmService (RPC)
@@ -1002,7 +1003,9 @@ model-catalogue requests mocked. Never point a UI check at production.
   a full stop or parentheses instead. Code comments, CSS comments and the internal docs are not customer-facing, so
   they keep theirs.
 - **Branches and pull requests:** work on a branch, run the tests in section 9, commit, push, and open a pull request.
-  Merge with **squash**. Each merge to `main` deploys automatically, so check the "Deploy Agency" action.
+  Merge with **squash**. Each merge to `main` deploys automatically, so check the "Deploy Agency" action. If a
+  merge gets no run at all (GitHub lost #151's push during an outage on 2 Dec 2026), redeploy `main` by hand with
+  `gh workflow run "Deploy Agency" --ref main`.
 - **The commit gate (aramid).** Git hooks run aramid on every commit and push (see `ARAMID.md`). Run
   `aramid check --staged` before committing. Never pass `--no-verify`: it switches off the secret scan too. A result
   that lists "skipped (degraded tools)", such as a `gitleaks-inline` timeout, is not a pass: run it again.
