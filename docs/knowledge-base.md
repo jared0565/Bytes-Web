@@ -364,12 +364,12 @@ account's email is confirmed (`emailVerified` in `src/auth.js`).
   It counts towards the same limits (3 an hour per mailbox, 5 per network). A failed send is only logged
   ("[Email link] no-account email not sent"). Before this, such an address was sent nothing.
   Tests: `crm-api-worker/test/maillink.mjs` ("Who gets no sign-in link").
-- **An admin address is emailed a note** (`sendAdminNoteEmail`, the owner's choice, 2 Dec 2026), same subject:
-  "This is an admin address, and admin accounts cannot sign in with a link sent by email. To sign in, use Google or
-  LinkedIn on the sign-in page, then enter the code from your authenticator app." No link. So every address that is
-  not over the limit is sent an email, and every reply waits for that send (before, only an address with a chatbot
-  waited for one, then every address but an admin's; reply times were not measured). The onboarding page's
-  "email me a link" still sends an admin address nothing.
+- **An admin address gets exactly the email a used address gets** (no chatbot uses this address, no free trial,
+  no link), so nothing in it marks the address as an admin's (the owner's choice, 2 Dec 2026). From #150
+  (`8e8ab13`, 2 Dec) until the next merge, admins were sent a note saying "This is an admin address"; the owner
+  ruled that out, as it singles the address out. Every address that is not over the limit is now sent an email, and every reply
+  waits for that send (before, only an address with a chatbot waited for one; reply times were not measured). The
+  onboarding page's "email me a link" still sends an admin address nothing.
 - **Such a sign-in is never told whether its address has a chatbot** (it could be someone else's address). The
   redirect above is the same either way, and `/api/auth/exchange` returns `hasSetup: true` only for an entry whose
   email the provider confirmed (`emailVerified` in the entry). On the sign-up page a Facebook owner is therefore

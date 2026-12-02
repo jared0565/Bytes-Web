@@ -934,7 +934,9 @@ async function sendEmailLink(env, kind, email, extra = {}) {
 // whoever typed the wrong address is not left waiting (the owner's choice, 2 Dec 2026). The email
 // carries no link that signs in or signs up. An address that has been used to sign up, in this form or
 // another, cannot start a second trial, so it is not offered one; nor is an address that cannot sign
-// up (noTrial: the agency's own and the house addresses). Returns { ok } as sendMail does.
+// up (noTrial: admin addresses, and the agency's own and the house addresses). An admin address gets
+// exactly what a used address gets, so nothing in the email marks it as an admin's (the owner's choice,
+// 2 Dec 2026). Returns { ok } as sendMail does.
 async function sendNoAccountEmail(env, email, { noTrial = false } = {}) {
     const start = noTrial || await emailUsed(env, email) ? '' : `
         <p>If you do not have one yet, you can create one for free.</p>
@@ -942,14 +944,6 @@ async function sendNoAccountEmail(env, email, { noTrial = false } = {}) {
     return sendSigninRequestEmail(env, email, 'no-account', `
         <p>Someone asked for a link to sign in to a BytesFX dashboard with this email address, but no chatbot uses this address.</p>
         <p>If you have a chatbot, sign in with the email address you signed up with.</p>${start}`);
-}
-
-// The same for an admin address: admins sign in with a provider that confirms the email, and 2FA,
-// never by link (the owner's choice, 2 Dec 2026). The email carries no link.
-function sendAdminNoteEmail(env, email) {
-    return sendSigninRequestEmail(env, email, 'admin note', `
-        <p>Someone asked for a link to sign in to the BytesFX dashboard with this email address. This is an admin address, and admin accounts cannot sign in with a link sent by email.</p>
-        <p>To sign in, use Google or LinkedIn on the sign-in page, then enter the code from your authenticator app.</p>`);
 }
 
 // "Your BytesFX sign-in request", from the Bytes website's own sender. A failed send is only logged:
@@ -1012,16 +1006,14 @@ app.post('/api/signup/email-link', async (c) => {
 });
 
 // The dashboard's sign-in screen: "email me a sign-in link". Always the same reply, and every address
-// is sent an email, so the reply takes about as long whatever the address is: an address with a
-// chatbot gets a sign-in link; an admin address is told admins do not sign in by link
-// (sendAdminNoteEmail); any other is told no chatbot uses it (sendNoAccountEmail), the agency's own
-// and the house addresses with no free trial, as they cannot sign up.
+// is sent an email, so every reply waits for a send: an address with a chatbot gets a sign-in link; any
+// other is told no chatbot uses it (sendNoAccountEmail). An admin address (which never signs in by link)
+// and the agency's own and the house addresses get it with no free trial, as they cannot sign up.
 app.post('/api/auth/email-link', async (c) => {
     const { email, refuse } = await emailLinkRequest(c);
     if (refuse) return refuse;
-    if (isAdminEmail(c.env, email)) await sendAdminNoteEmail(c.env, email);
-    else if (await clientForEmail(c.env, email)) await sendEmailLink(c.env, 'signin', email);
-    else await sendNoAccountEmail(c.env, email, { noTrial: !!(await c.env.OAUTH_TOKENS.get(`email_client:${email}`)) });
+    if (await clientForEmail(c.env, email)) await sendEmailLink(c.env, 'signin', email);
+    else await sendNoAccountEmail(c.env, email, { noTrial: isAdminEmail(c.env, email) || !!(await c.env.OAUTH_TOKENS.get(`email_client:${email}`)) });
     return c.json({ success: true });
 });
 
