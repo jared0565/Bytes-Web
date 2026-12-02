@@ -156,15 +156,17 @@ sent.length = 0; linksBefore = links();
 const [st2] = await post('/api/auth/email-link', { email: 'site@bytesfx.test' });
 ok('the agency\'s own and the house addresses get the same reply', st === 200 && st2 === 200 && j.success === true, `${st} ${st2}`);
 ok('  and the no-chatbot email, without the free trial and with no link', sent.length === 2 && sent.every(m => /no chatbot uses this address/i.test(m.html) && !/for free|href=/i.test(m.html)) && links() === linksBefore, `${sent.length} ${sent.map(m => m.to)}`);
-// An admin signs in with Google or LinkedIn and 2FA, never by link: the inbox is told so, the page
-// gets the same reply (the owner's choice, 2 Dec 2026)
+// An admin signs in with Google or LinkedIn and 2FA, never by link. Its inbox gets exactly the email a
+// used address gets, so nothing in it marks the address as an admin's (the owner's choice, 2 Dec
+// 2026); the page gets the same reply.
 OT.mp.set('email_client:boss@bytesfx.com', 'agency_demo');
 sent.length = 0; linksBefore = links();
 [st, j] = await post('/api/auth/email-link', { email: 'Boss@bytesfx.com' });
 ok('an admin address gets the same reply', st === 200 && j.success === true, `${st} ${JSON.stringify(j)}`);
 ok('  and is never sent a sign-in link: no link is made', links() === linksBefore && !/email_signin=|email_token=|href=/.test(sent[0]?.html || ''), `${links()} vs ${linksBefore}`);
-ok('  its inbox is told it is an admin address, which signs in with Google or LinkedIn and an authenticator code', sent.length === 1 && sent[0].to === 'boss@bytesfx.com' && /sign-in request/i.test(sent[0].subject) && /This is an admin address, and admin accounts cannot sign in with a link sent by email\./.test(sent[0].html) && /use Google or LinkedIn on the sign-in page, then enter the code from your authenticator app/.test(sent[0].html), `${sent.length} ${sent[0]?.subject}`);
-ok('  and what to do if it was not asked for, with no em dash', /did not ask/i.test(sent[0]?.html || '') && !/—/.test((sent[0]?.subject || '') + (sent[0]?.html || '')));
+const usedMail = await (async () => { const at = sent.length; await post('/api/auth/email-link', { email: 'erin+admincheck@example.com' }); return sent.splice(at)[0]; })();
+ok('  its email is the one a used address gets, word for word', sent.length === 1 && sent[0].to === 'boss@bytesfx.com' && sent[0].subject === usedMail?.subject && sent[0].html === usedMail?.html, `${sent.length} ${sent[0]?.subject}`);
+ok('  with nothing that says admin', !/admin|authenticator|two-factor|2FA/i.test((sent[0]?.subject || '') + (sent[0]?.html || '')));
 mailWorks = false;
 [st, j] = await post('/api/auth/email-link', { email: 'boss@bytesfx.com' });
 ok('  when it cannot be sent the reply is the same', st === 200 && j.success === true, `${st} ${JSON.stringify(j)}`);
