@@ -295,6 +295,10 @@ write, so two requests racing with one proof both passed. Now each is one row of
 - **Unfinished claims:** a row starts `done = 0` and is set to 1 when the sign-up has written everything. One left at
   0 for 10 minutes (the worker was cut off) can be taken over by the next sign-up. A sign-up that fails takes back
   exactly what it made: its settings, its email link, its used-email mark and its unfinished rows.
+- **Known limits, left as they are (owner's decision, 1 December 2026):** if that taking back also fails, the
+  mailbox waits out the 10 minutes before it can sign up again. The hourly limits (sign-ups per network, emailed
+  links per mailbox) are KV counters that are read and then written, so requests arriving at the same instant can
+  each pass once more than the limit allows.
 - **Kept after deletion:** deleting a client keeps both rows. Releasing a used email in Manage Clients removes the
   mailbox's row with the KV mark. No route removes a client ID's row: the ID is in install snippets that may still be
   on a website, so it is never handed out again. The first use copies in every client ID in `crm_settings` and
@@ -363,7 +367,9 @@ their chatbot and what it costs.
   and `readModel` and sends `hideModel: true`. `GET /api/chatbot/status` leaves out `llmModel` too. Hiding the block
   on the page alone would leave the model readable in the browser's network panel. An admin is sent everything.
 - **What the client sees:** the "AI Model" group is gone from the Chatbot page, and the status strip says "AI"
-  without the model's name. The chatbot keeps using the same model.
+  without the model's name. The chatbot keeps using the same model. The Bot Mode note no longer points at "the AI
+  model below": in AI mode it reads "Replies are written by an AI model", and the Scripted note drops its last
+  sentence (`cbModeNote` in `dashboard/main.js`).
 - Tests: `test/modes.mjs`, `scripts/test-dashboard-saves.mjs`.
 
 **Settings change history (since 2 Nov 2026).** crm-api records every change to a client's settings in

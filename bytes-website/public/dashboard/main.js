@@ -2049,6 +2049,7 @@ async function loadChatbotView() {
 // ─── AI model picker (catalog + prices come from the chatbot service) ─────────
 let modelCatalog = null;
 let savedLlmModel = '';
+let cbModelHidden = false; // an admin has hidden the AI model from this client (see cbModeNote)
 
 // Two decimals, or three where the price has a third (OpenRouter lists $0.825): rounding it away showed a price nobody charges
 const formatPrice = (n) => `$${(Number(n) > 0 && Number(n) < 0.1) || Math.abs(Number(n) * 100 - Math.round(Number(n) * 100)) > 1e-6 ? Number(n).toFixed(3) : Number(n).toFixed(2)}`;
@@ -2235,7 +2236,8 @@ function populateChatbotSettings(data) {
     savedLlmModel = data.llmModel || '';
     // Bytes can hide the model from a client (Manage Clients). The server then sends no model, and
     // the whole "AI Model" group leaves the page.
-    document.getElementById('settings-llm-group')?.toggleAttribute('hidden', data.hideModel === true);
+    cbModelHidden = data.hideModel === true;
+    document.getElementById('settings-llm-group')?.toggleAttribute('hidden', cbModelHidden);
     cbApplyModeLocks();
     const llmSelect = document.getElementById('settings-llm-model');
     if (llmSelect && llmSelect.dataset.filled) { llmSelect.value = savedLlmModel; if (llmSelect.value !== savedLlmModel) llmSelect.value = ''; cbMarkPremium(llmSelect, cbMode(data.mode)); renderModelCost(); }
@@ -3834,6 +3836,14 @@ const CB_MODE_NOTES = {
     ai: 'Replies are written by the AI model below. 2,000 messages a day; premium models need AI Plus.',
     ai_plus: 'AI replies with a higher limit (5,000 messages a day) and premium models.',
 };
+// For a client whose model is hidden (Manage Clients): there is no "AI model below" on their page
+const CB_MODE_NOTES_MODEL_HIDDEN = {
+    scripted: 'Guided questions, no AI: what they need (from the services list), name and email, then timeline and budget. 400 messages a day.',
+    ai: 'Replies are written by an AI model. 2,000 messages a day; premium models need AI Plus.',
+};
+function cbModeNote(mode, modelHidden) {
+    return (modelHidden && CB_MODE_NOTES_MODEL_HIDDEN[mode]) || CB_MODE_NOTES[mode] || '';
+}
 const CB_MODE_NAMES = { scripted: 'Scripted', ai: 'AI', ai_plus: 'AI Plus' };
 // Older saved names: free/standard → scripted, pro → ai, elite → ai_plus
 const cbMode = (m) => (m === 'ai_plus' || m === 'elite' ? 'ai_plus' : m === 'ai' || m === 'pro' ? 'ai' : 'scripted');
@@ -3893,7 +3903,7 @@ function cbModeChanged() {
     const sel = document.getElementById('settings-mode');
     if (!sel) return;
     const note = document.getElementById('settings-mode-note');
-    if (note) note.textContent = CB_MODE_NOTES[sel.value] || '';
+    if (note) note.textContent = cbModeNote(sel.value, cbModelHidden);
     const scripted = cbMode(sel.value) === 'scripted';
     cbMarkPremium(document.getElementById('settings-llm-model'), cbMode(sel.value));
     document.querySelectorAll('#chatbot-settings-card .cb-ai-only').forEach(g => {

@@ -145,3 +145,19 @@ test('Manage Clients: the "show the AI model" switch is saved as hideModel', asy
   await save();
   assert.equal(p.posts[0].body.settings.hideModel, true, 'switched off: the model is hidden');
 });
+
+// With the model hidden, the client's page has no "AI Model" group, so the Bot Mode note must not point at one.
+test('Bot Mode note: a client whose model is hidden is not told about "the AI model below"', () => {
+  const code = `${lift(/^const CB_MODE_NOTES = \{\r?\n[\s\S]*?^\};/m, 'CB_MODE_NOTES')}\n${lift(/^const CB_MODE_NOTES_MODEL_HIDDEN = \{\r?\n[\s\S]*?^\};/m, 'CB_MODE_NOTES_MODEL_HIDDEN')}\n${lift(/^function cbModeNote\([^)]*\) \{\r?\n[\s\S]*?^\}/m, 'cbModeNote')}`;
+  const { cbModeNote } = page(code, ['cbModeNote']).out;
+  // Control: a client who sees the model keeps the wording that points at it
+  assert.match(cbModeNote('ai', false), /written by the AI model below/);
+  assert.match(cbModeNote('scripted', false), /The AI model below is not used\./);
+  for (const mode of ['scripted', 'ai', 'ai_plus']) {
+    assert.ok(cbModeNote(mode, true), `${mode} has a note`);
+    assert.doesNotMatch(cbModeNote(mode, true), /below/, `${mode}: nothing on the page is "below"`);
+  }
+  assert.match(cbModeNote('ai', true), /^Replies are written by an AI model\. /);
+  assert.equal(cbModeNote('ai_plus', true), cbModeNote('ai_plus', false), 'AI Plus never named the model');
+  assert.equal(cbModeNote('nonsense', true), '');
+});
