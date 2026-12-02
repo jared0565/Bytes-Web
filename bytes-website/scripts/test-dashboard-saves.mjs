@@ -161,3 +161,76 @@ test('Bot Mode note: a client whose model is hidden is not told about "the AI mo
   assert.equal(cbModeNote('ai_plus', true), cbModeNote('ai_plus', false), 'AI Plus never named the model');
   assert.equal(cbModeNote('nonsense', true), '');
 });
+
+// The sign-in screen's "Email me a sign-in link": what happened is told in a notice in the middle of
+// the screen, not in a small line under the form that is easy to miss. A browser that cannot show
+// the notice still gets the line.
+function signinForm({ reply, dialogs = true }) {
+  const calls = [];
+  const fetch = async (url, opts) => { calls.push({ url, body: JSON.parse(opts.body) }); return reply(); };
+  const code = `${lift(/^function showLoginNotice\([^)]*\) \{\r?\n[\s\S]*?^\}/m, 'showLoginNotice')}\n${lift(/^document\.getElementById\('link-sent-close'\).*$/m, 'the OK button of the notice')}\n${lift(/^\/\/ --- Sign in with a link sent by email ---\r?\n[\s\S]*?^\}\)\(\);/m, 'the sign-in link form')}`;
+  const loginError = element();
+  const els = new Map();
+  const byId = (id) => {
+    if (!els.has(id)) {
+      const el = element();
+      if (id === 'link-sent' && dialogs) Object.assign(el, { open: false, showModal() { this.open = true; }, close() { this.open = false; } });
+      els.set(id, el);
+    }
+    return els.get(id);
+  };
+  page(code, ['showLoginNotice'], { fetch, loginError, setTimeout: () => {}, document: { getElementById: byId } });
+  const submit = async (email) => { byId('email-signin-input').value = email; await byId('email-signin-form').listeners.submit({ preventDefault() {} }); };
+  return { byId, loginError, calls, submit };
+}
+const answer = (status, body) => () => ({ ok: status < 400, status, json: async () => body });
+
+test('Sign-in link: "sent" is told in the "Check your email" notice, not in the line under the form', async () => {
+  const f = signinForm({ reply: answer(200, { success: true }) });
+  await f.submit('owner@example.com');
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].body.email, 'owner@example.com');
+  assert.equal(f.byId('link-sent').open, true, 'the notice is open');
+  assert.equal(f.byId('link-sent-title').textContent, 'Check your email');
+  assert.match(f.byId('link-sent-text').textContent, /^If owner@example\.com has a chatbot, a sign-in link is on its way\./);
+  assert.notEqual(f.byId('email-signin-status').style.display, 'block', 'the small line stays hidden');
+  assert.equal(f.byId('email-signin-btn').textContent, 'Send again');
+  f.byId('link-sent-close').listeners.click();
+  assert.equal(f.byId('link-sent').open, false, 'OK closes it');
+});
+
+test('Sign-in link: a refusal from the server is told in an "Email not sent" notice', async () => {
+  const f = signinForm({ reply: answer(429, { error: 'Too many emails requested from this network. Please try again in an hour.' }) });
+  await f.submit('owner@example.com');
+  assert.equal(f.byId('link-sent').open, true);
+  assert.equal(f.byId('link-sent-title').textContent, 'Email not sent');
+  assert.equal(f.byId('link-sent-text').textContent, 'Too many emails requested from this network. Please try again in an hour.');
+  assert.equal(f.loginError.innerText ?? '', '', 'nothing in the line under the form');
+  assert.equal(f.byId('email-signin-btn').textContent, 'Email me a sign-in link');
+  assert.equal(f.byId('email-signin-btn').disabled, false);
+});
+
+test('Sign-in link: no connection is told in the "Email not sent" notice', async () => {
+  const f = signinForm({ reply: () => { throw new TypeError('Failed to fetch'); } });
+  await f.submit('owner@example.com');
+  assert.equal(f.byId('link-sent-title').textContent, 'Email not sent');
+  assert.equal(f.byId('link-sent-text').textContent, 'Could not reach our servers. Check your connection and try again.');
+});
+
+test('Sign-in link: an address that is not one stays next to the field, with no notice and no request', async () => {
+  const f = signinForm({ reply: answer(200, { success: true }) });
+  await f.submit('not an address');
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.byId('link-sent').open, false);
+  assert.equal(f.loginError.innerText, 'Enter your email address.');
+});
+
+test('Sign-in link: a browser that cannot show the notice gets the line under the form', async () => {
+  let f = signinForm({ reply: answer(200, { success: true }), dialogs: false });
+  await f.submit('owner@example.com');
+  assert.equal(f.byId('email-signin-status').style.display, 'block');
+  assert.match(f.byId('email-signin-status').textContent, /a sign-in link is on its way/);
+  f = signinForm({ reply: answer(502, { error: 'We could not send the email just now. Please try again later.' }), dialogs: false });
+  await f.submit('owner@example.com');
+  assert.equal(f.loginError.innerText, 'We could not send the email just now. Please try again later.');
+});

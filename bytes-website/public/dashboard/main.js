@@ -147,18 +147,30 @@ async function showLinkSent(notice) {
         ? `We emailed a link to ${email}. Open it to carry on. This is the email on your ${account ? account + ' ' : ''}account, so it cannot be changed here.`
         : 'We emailed a link to the email on your account. Open it to carry on.')
         + ' The link works once. If it is not there, look in your spam folder.';
-    const box = document.getElementById('link-sent');
-    if (!box || typeof box.showModal !== 'function') {
-        // A browser that cannot show the notice in the middle of the screen: the line under the email form
-        const status = document.getElementById('email-signin-status');
-        status.textContent = text;
-        status.style.display = 'block';
-        return;
-    }
-    document.getElementById('link-sent-text').textContent = text;
-    document.getElementById('link-sent-close').addEventListener('click', () => box.close());
-    box.showModal();
+    if (showLoginNotice('Check your email', text)) return;
+    // A browser that cannot show the notice in the middle of the screen: the line under the email form
+    const status = document.getElementById('email-signin-status');
+    status.textContent = text;
+    status.style.display = 'block';
 }
+
+// A notice in the middle of the sign-in screen, where it is not missed: "Check your email" when a
+// link went out, "Email not sent" when it did not. Returns false when the browser cannot show it,
+// so the caller falls back to a line on the page.
+function showLoginNotice(title, text) {
+    const box = document.getElementById('link-sent');
+    if (!box || typeof box.showModal !== 'function') return false;
+    document.getElementById('link-sent-title').textContent = title;
+    document.getElementById('link-sent-text').textContent = text;
+    if (!box.open) box.showModal();
+    return true;
+}
+document.getElementById('link-sent-close')?.addEventListener('click', () => document.getElementById('link-sent').close());
+// The button that opened it stays disabled for a while after a send, so focus would be lost: give it to the email field
+document.getElementById('link-sent')?.addEventListener('close', (e) => {
+    const at = document.activeElement;
+    if (!at || at === document.body || e.target.contains(at)) document.getElementById('email-signin-input')?.focus();
+});
 
 (async () => {
     const params = new URLSearchParams(window.location.search);
@@ -282,11 +294,13 @@ async function showLinkSent(notice) {
         try {
             const res = await fetch(`${API_BASE}/api/auth/email-link`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
             if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'We could not send the email. Please try again.');
-            say(`If ${email} has a chatbot, a sign-in link is on its way. It works once and lasts 15 minutes. If it is not there, look in your spam folder.`);
+            const sent = `If ${email} has a chatbot, a sign-in link is on its way. It works once and lasts 15 minutes. If it is not there, look in your spam folder.`;
+            if (!showLoginNotice('Check your email', sent)) say(sent);
             label('Send again');
             setTimeout(() => { btn.disabled = false; }, 20000);
         } catch (err) {
-            loginError.innerText = err.message === 'Failed to fetch' ? 'Could not reach our servers. Check your connection and try again.' : err.message;
+            const why = err.message === 'Failed to fetch' ? 'Could not reach our servers. Check your connection and try again.' : err.message;
+            if (!showLoginNotice('Email not sent', why)) loginError.innerText = why;
             label('Email me a sign-in link');
             btn.disabled = false;
         }

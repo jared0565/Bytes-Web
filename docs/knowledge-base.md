@@ -348,6 +348,12 @@ account's email is confirmed (`emailVerified` in `src/auth.js`).
   and an admin address or one used before is sent nothing. The page reads the address once through
   `/api/auth/exchange` (the `notice` entry, 5 minutes, checked against the browser's nonce). The address is never
   in the page's address. The reply is the same when no email went (the mailbox limit, a mail fault).
+- **"Email me a sign-in link" on the sign-in screen** answers in the same notice in the middle of the screen
+  (`#link-sent`, set by `showLoginNotice` in `dashboard/main.js`), not in a small line under the form, which was
+  easy to miss (the owner's request, 2 Dec 2026). Sent: "Check your email" with "If <address> has a chatbot, a
+  sign-in link is on its way. ...". Refused by the server (rate limit, mail fault) or no connection: "Email not
+  sent" with the reason. An address that is not one stays as a line next to the field. A browser that cannot show
+  a `<dialog>` still gets the old line. Tests: `scripts/test-dashboard-saves.mjs` ("Sign-in link: ...").
 - **Such a sign-in is never told whether its address has a chatbot** (it could be someone else's address). The
   redirect above is the same either way, and `/api/auth/exchange` returns `hasSetup: true` only for an entry whose
   email the provider confirmed (`emailVerified` in the entry). On the sign-up page a Facebook owner is therefore
