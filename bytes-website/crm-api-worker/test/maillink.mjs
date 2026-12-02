@@ -147,16 +147,29 @@ mailWorks = false; sent.length = 0;
 [st, j] = await post('/api/auth/email-link', { email: 'stranger2@example.com' });
 ok('when that email cannot be sent the reply is the same', st === 200 && j.success === true && sent.length === 0, `${st} ${JSON.stringify(j)}`);
 mailWorks = true;
-// The agency's own and the house addresses are not clients and are told nothing
+// The agency's own and the house addresses are not clients and cannot sign in to a dashboard at all:
+// they are told no chatbot uses them, with no free trial (they cannot sign up either)
 OT.mp.set('email_client:demo@agency.test', 'agency_demo');
 OT.mp.set('email_client:site@bytesfx.test', 'default');
-sent.length = 0;
+sent.length = 0; linksBefore = links();
 [st, j] = await post('/api/auth/email-link', { email: 'demo@agency.test' });
-await post('/api/auth/email-link', { email: 'site@bytesfx.test' });
-ok('the agency\'s own and the house addresses get the same reply and no email', st === 200 && sent.length === 0, `${st} ${sent.length}`);
+const [st2] = await post('/api/auth/email-link', { email: 'site@bytesfx.test' });
+ok('the agency\'s own and the house addresses get the same reply', st === 200 && st2 === 200 && j.success === true, `${st} ${st2}`);
+ok('  and the no-chatbot email, without the free trial and with no link', sent.length === 2 && sent.every(m => /no chatbot uses this address/i.test(m.html) && !/for free|href=/i.test(m.html)) && links() === linksBefore, `${sent.length} ${sent.map(m => m.to)}`);
+// An admin signs in with Google or LinkedIn and 2FA, never by link: the inbox is told so, the page
+// gets the same reply (the owner's choice, 2 Dec 2026)
 OT.mp.set('email_client:boss@bytesfx.com', 'agency_demo');
+sent.length = 0; linksBefore = links();
+[st, j] = await post('/api/auth/email-link', { email: 'Boss@bytesfx.com' });
+ok('an admin address gets the same reply', st === 200 && j.success === true, `${st} ${JSON.stringify(j)}`);
+ok('  and is never sent a sign-in link: no link is made', links() === linksBefore && !/email_signin=|email_token=|href=/.test(sent[0]?.html || ''), `${links()} vs ${linksBefore}`);
+ok('  its inbox is told it is an admin address, which signs in with Google or LinkedIn and an authenticator code', sent.length === 1 && sent[0].to === 'boss@bytesfx.com' && /sign-in request/i.test(sent[0].subject) && /This is an admin address, and admin accounts cannot sign in with a link sent by email\./.test(sent[0].html) && /use Google or LinkedIn on the sign-in page, then enter the code from your authenticator app/.test(sent[0].html), `${sent.length} ${sent[0]?.subject}`);
+ok('  and what to do if it was not asked for, with no em dash', /did not ask/i.test(sent[0]?.html || '') && !/—/.test((sent[0]?.subject || '') + (sent[0]?.html || '')));
+mailWorks = false;
 [st, j] = await post('/api/auth/email-link', { email: 'boss@bytesfx.com' });
-ok('an admin is never sent a sign-in link', st === 200 && sent.length === 0, `${st} ${sent.length}`);
+ok('  when it cannot be sent the reply is the same', st === 200 && j.success === true, `${st} ${JSON.stringify(j)}`);
+mailWorks = true;
+sent.length = 0;
 [st, j] = await post('/api/signup/email-link', { email: 'boss@bytesfx.com' });
 ok('nor a sign-up link', st === 200 && sent.length === 0 && links() === 0, `${st} ${sent.length}`);
 // a link made for an owner who is then made an admin must not sign them in

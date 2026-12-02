@@ -359,10 +359,17 @@ account's email is confirmed (`emailVerified` in `src/auth.js`).
   someone who typed the wrong address is not left waiting. Subject "Your BytesFX sign-in request": no chatbot uses
   this address; sign in with the address you signed up with; "Start for free" (the onboarding page), left out for
   an address used to sign up before, in any form, since it cannot start a second trial. It has no link that signs
-  in or signs up. The page's reply is the same either way. Admin addresses and the agency's own and the house
-  addresses are sent nothing. It counts towards the same limits (3 an hour per mailbox, 5 per network). A failed
-  send is only logged ("[Email link] no-account email not sent"). Before this, such an address was sent nothing.
+  in or signs up. The page's reply is the same either way. The agency's own and the house addresses (an
+  `email_client` entry of `agency_demo` or `default`) get it without the free trial: they cannot sign up or sign in.
+  It counts towards the same limits (3 an hour per mailbox, 5 per network). A failed send is only logged
+  ("[Email link] no-account email not sent"). Before this, such an address was sent nothing.
   Tests: `crm-api-worker/test/maillink.mjs` ("Who gets no sign-in link").
+- **An admin address is emailed a note** (`sendAdminNoteEmail`, the owner's choice, 2 Dec 2026), same subject:
+  "This is an admin address, and admin accounts cannot sign in with a link sent by email. To sign in, use Google or
+  LinkedIn on the sign-in page, then enter the code from your authenticator app." No link. So every address that is
+  not over the limit is sent an email, and every reply waits for that send (before, only an address with a chatbot
+  waited for one, then every address but an admin's; reply times were not measured). The onboarding page's
+  "email me a link" still sends an admin address nothing.
 - **Such a sign-in is never told whether its address has a chatbot** (it could be someone else's address). The
   redirect above is the same either way, and `/api/auth/exchange` returns `hasSetup: true` only for an entry whose
   email the provider confirmed (`emailVerified` in the entry). On the sign-up page a Facebook owner is therefore

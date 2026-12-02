@@ -933,19 +933,34 @@ async function sendEmailLink(env, kind, email, extra = {}) {
 // for an owner, so it cannot be used to find out who has an account; the inbox is told instead, so
 // whoever typed the wrong address is not left waiting (the owner's choice, 2 Dec 2026). The email
 // carries no link that signs in or signs up. An address that has been used to sign up, in this form or
-// another, cannot start a second trial, so it is not offered one. Returns { ok } as sendMail does.
-async function sendNoAccountEmail(env, email) {
-    const start = await emailUsed(env, email) ? '' : `
+// another, cannot start a second trial, so it is not offered one; nor is an address that cannot sign
+// up (noTrial: the agency's own and the house addresses). Returns { ok } as sendMail does.
+async function sendNoAccountEmail(env, email, { noTrial = false } = {}) {
+    const start = noTrial || await emailUsed(env, email) ? '' : `
         <p>If you do not have one yet, you can create one for free.</p>
         <p><a href="${env.FRONTEND_ONBOARDING_URL || '/onboarding/'}" style="display:inline-block;background:#6366f1;color:#fff;padding:0.7rem 1.2rem;border-radius:8px;text-decoration:none;">Start for free</a></p>`;
-    const html = emailShell(`
+    return sendSigninRequestEmail(env, email, 'no-account', `
         <p>Someone asked for a link to sign in to a BytesFX dashboard with this email address, but no chatbot uses this address.</p>
-        <p>If you have a chatbot, sign in with the email address you signed up with.</p>${start}
+        <p>If you have a chatbot, sign in with the email address you signed up with.</p>${start}`);
+}
+
+// The same for an admin address: admins sign in with a provider that confirms the email, and 2FA,
+// never by link (the owner's choice, 2 Dec 2026). The email carries no link.
+function sendAdminNoteEmail(env, email) {
+    return sendSigninRequestEmail(env, email, 'admin note', `
+        <p>Someone asked for a link to sign in to the BytesFX dashboard with this email address. This is an admin address, and admin accounts cannot sign in with a link sent by email.</p>
+        <p>To sign in, use Google or LinkedIn on the sign-in page, then enter the code from your authenticator app.</p>`);
+}
+
+// "Your BytesFX sign-in request", from the Bytes website's own sender. A failed send is only logged:
+// the page's reply never changes.
+async function sendSigninRequestEmail(env, email, what, body) {
+    const html = emailShell(`${body}
         <p style="font-size:0.85rem;color:#6b7280;">If you did not ask for this, ignore this email and nothing will happen.</p>`);
     let result;
     try { result = await sendMail(await getMailSettings(env, HOUSE_CLIENT_ID), email, 'Your BytesFX sign-in request', html); }
     catch (err) { result = { ok: false, error: String(err?.message || err) }; }
-    if (!result.ok) console.error('[Email link] no-account email not sent:', result.error);
+    if (!result.ok) console.error(`[Email link] ${what} email not sent:`, result.error);
     return result;
 }
 
@@ -996,14 +1011,17 @@ app.post('/api/signup/email-link', async (c) => {
     return c.json({ success: true });
 });
 
-// The dashboard's sign-in screen: "email me a sign-in link". Always the same reply. An address with a
-// chatbot is sent a sign-in link; one that no chatbot uses is told so by email (sendNoAccountEmail).
-// An admin address, and the agency's own and the house addresses, are sent nothing.
+// The dashboard's sign-in screen: "email me a sign-in link". Always the same reply, and every address
+// is sent an email, so the reply takes about as long whatever the address is: an address with a
+// chatbot gets a sign-in link; an admin address is told admins do not sign in by link
+// (sendAdminNoteEmail); any other is told no chatbot uses it (sendNoAccountEmail), the agency's own
+// and the house addresses with no free trial, as they cannot sign up.
 app.post('/api/auth/email-link', async (c) => {
     const { email, refuse } = await emailLinkRequest(c);
     if (refuse) return refuse;
-    if (await clientForEmail(c.env, email)) await sendEmailLink(c.env, 'signin', email);
-    else if (!isAdminEmail(c.env, email) && !(await c.env.OAUTH_TOKENS.get(`email_client:${email}`))) await sendNoAccountEmail(c.env, email);
+    if (isAdminEmail(c.env, email)) await sendAdminNoteEmail(c.env, email);
+    else if (await clientForEmail(c.env, email)) await sendEmailLink(c.env, 'signin', email);
+    else await sendNoAccountEmail(c.env, email, { noTrial: !!(await c.env.OAUTH_TOKENS.get(`email_client:${email}`)) });
     return c.json({ success: true });
 });
 
