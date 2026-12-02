@@ -101,7 +101,8 @@
                 <button type="button" id="trial-offer-no" class="btn btn-social"><span>Use another account</span></button>
             </dialog>
 
-            <!-- Shown when an owner signs in with Facebook: the sign-in is finished by a link sent to their email -->
+            <!-- "Check your email" / "Email not sent": after a Facebook sign-in (finished by a link sent to the
+                 email) and after "Email me a sign-in link". The title is set by showLoginNotice in main.js. -->
             <dialog id="link-sent" class="login-dialog" aria-labelledby="link-sent-title" aria-describedby="link-sent-text">
                 <h2 id="link-sent-title">Check your email</h2>
                 <p id="link-sent-text" style="overflow-wrap:anywhere;"></p>
@@ -1354,7 +1355,7 @@
         <p class="sg-note">You can open this again any time from Setup guide in the menu.</p>
     </dialog>
 
-    <script src="main.js?v=5"></script>
+    <script src="main.js?v=6"></script>
 
     <!-- Starfield background — mirrors home page for brand consistency -->
     <script src="stars.js"></script>
