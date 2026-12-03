@@ -5,6 +5,8 @@ on:
     branches:
       - main
   pull_request:
+  # Manual start: redeploys main when a push's run never started (GitHub lost #151's during an outage)
+  workflow_dispatch:
 
 jobs:
   # Runs on every pull request and before every deploy. Nothing below is deployed unless all of it passes.
@@ -41,7 +43,8 @@ jobs:
 
   deploy:
     needs: test
-    if: github.event_name == 'push'
+    # Only main deploys: a manual run started from another branch tests it and stops here
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
