@@ -1771,15 +1771,18 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 // anyone's, so this sign-in gets no session and is not told what we know about the
                 // address. The browser always gets the same reply; what differs goes to the mailbox,
                 // and whoever holds it carries on from there: an owner is sent a sign-in link, a new
-                // address the sign-up link, and an admin address or one used before is sent nothing
-                // (admins do not sign in by link). The reply is also the same when no email went (the
-                // hourly limit, a mail fault). The address never travels in the page's address: the
-                // page reads it once, with the nonce of the browser that started the sign-in, to show
-                // where the link went.
+                // address the sign-up link, and any other (an admin address, which never signs in by
+                // link, one used before, the agency's own and the house addresses) is told no chatbot
+                // uses it, with no free trial, as on /api/auth/email-link. The reply is also the same
+                // when no email went (the hourly limit, a mail fault). The address never travels in
+                // the page's address: the page reads it once, with the nonce of the browser that
+                // started the sign-in, to show where the link went.
                 if (email && userData.emailVerified !== true) {
-                    if (!adminEmails.includes(email) && !(await overAddressLimit(c.env, email))) {
-                        if (await clientForEmail(c.env, email)) await sendEmailLink(c.env, 'signin', email);
+                    if (!(await overAddressLimit(c.env, email))) {
+                        if (adminEmails.includes(email)) await sendNoAccountEmail(c.env, email, { noTrial: true });
+                        else if (await clientForEmail(c.env, email)) await sendEmailLink(c.env, 'signin', email);
                         else if (!(await c.env.OAUTH_TOKENS.get(`email_client:${email}`)) && !(await emailUsed(c.env, email))) await sendEmailLink(c.env, 'signup', email);
+                        else await sendNoAccountEmail(c.env, email, { noTrial: true });
                     }
                     const notice = crypto.randomUUID();
                     if (nonce) await c.env.OAUTH_TOKENS.put(`exchange:${notice}`, JSON.stringify({ name: '', email, provider, nonce }), { expirationTtl: 300 });
