@@ -195,6 +195,8 @@ body.login-page::before {
     border-radius: 8px;
     padding: 0.5rem 0.75rem;
 }
+/* No message, no red bar */
+.error:empty { display: none; }
 
 /* A question over the sign-in screen (for example: create a free trial with this account?) */
 .login-dialog { position: fixed; inset: 0; margin: auto; height: fit-content; max-height: calc(100vh - 2rem); overflow-y: auto; width: min(26rem, calc(100vw - 2rem)); padding: 1.75rem; border: 1px solid rgba(255,255,255,0.14); border-radius: 16px; background: #14141c; color: #fff; text-align: center; box-shadow: 0 30px 80px -20px rgba(0,0,0,0.85), 0 0 0 1px rgba(124,58,237,0.18); }
