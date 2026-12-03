@@ -346,7 +346,8 @@ account's email is confirmed (`emailVerified` in `src/auth.js`).
 - **A dashboard sign-in whose email is not confirmed** (every Facebook one, and a Google or LinkedIn one marked not
   confirmed) is always redirected to `/dashboard/?signin=link_sent&notice=<uuid>` and sees "Check your email" with
   the address. What differs goes to the mailbox: an owner is sent a sign-in link, a new address the sign-up link,
-  and an admin address or one used before is sent nothing. The page reads the address once through
+  and any other address (an admin's, one used before, the agency's own or the house address) the email
+  `/api/auth/email-link` sends it: no chatbot uses this address, with no link and no free trial. The page reads the address once through
   `/api/auth/exchange` (the `notice` entry, 5 minutes, checked against the browser's nonce). The address is never
   in the page's address. The reply is the same when no email went (the mailbox limit, a mail fault).
 - **"Email me a sign-in link" on the sign-in screen** answers in the same notice in the middle of the screen
