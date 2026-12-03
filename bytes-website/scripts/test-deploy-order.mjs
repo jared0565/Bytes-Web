@@ -34,9 +34,14 @@ test('the deploy job waits for the test job', () => {
   assert.match(deploy, /^ {4}needs: test$/m);
 });
 
-test('the test job runs on pull requests, and only a push deploys', () => {
+test('the test job runs on pull requests, and only a push or a manual start on main deploys', () => {
   assert.match(text, /^ {2}pull_request:/m);
-  assert.match(deploy, /^ {4}if: github\.event_name == 'push'$/m);
+  // The manual start redeploys main when GitHub loses a push's run (as it did for #151)
+  assert.match(text, /^ {2}workflow_dispatch:/m);
+  assert.match(
+    deploy,
+    /^ {4}if: \(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\) && github\.ref == 'refs\/heads\/main'$/m,
+  );
 });
 
 test('the test job runs every suite: both workers, the type check and the website build', () => {
