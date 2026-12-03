@@ -235,3 +235,108 @@ test('Sign-in link: a browser that cannot show the notice gets the line under th
   await f.submit('owner@example.com');
   assert.equal(f.loginError.innerText, 'We could not send the email just now. Please try again later.');
 });
+
+// The page opened from the link in a sign-in email. A link that does not work is told in the same
+// notice in the middle of the screen, not in the small line under the sign-in options.
+const EXPIRED_TITLE = 'This link has expired';
+const EXPIRED_TEXT = 'Sign-in links work once and last 15 minutes. Enter your email address below and choose "Email me a sign-in link" to get a new one.';
+const EXPIRED_LINE = 'This sign-in link has expired or was already used. Ask for a new one below.';
+const TOKEN = '00000000-0000-4000-8000-000000000000';
+function openedLink({ check, signin = answer(200, { success: true, sessionGrant: 'g' }), dialogs = true }) {
+  const calls = [];
+  const fetch = async (url) => { calls.push(url); return (url.endsWith('/api/email-link/check') ? check : signin)(); };
+  const code = `${lift(/^function showLoginNotice\([^)]*\) \{\r?\n[\s\S]*?^\}/m, 'showLoginNotice')}\n${lift(/^document\.getElementById\('link-sent-close'\).*$/m, 'the OK button of the notice')}\n${fn('showEmailSignin')}`;
+  const loginError = element();
+  const els = new Map();
+  const byId = (id) => {
+    if (!els.has(id)) {
+      const el = element();
+      if (id === 'link-sent' && dialogs) Object.assign(el, { open: false, showModal() { this.open = true; }, close() { this.open = false; } });
+      els.set(id, el);
+    }
+    return els.get(id);
+  };
+  const replaced = [];
+  const { out } = page(code, ['showLoginNotice', 'showEmailSignin'], {
+    fetch, loginError, loginNonce: () => 'n', document: { getElementById: byId },
+    window: { location: { pathname: '/dashboard/', replace: (u) => replaced.push(u) } },
+  });
+  const open = () => out.showEmailSignin(TOKEN);
+  const press = () => byId('email-signin-confirm').listeners.click();
+  return { byId, loginError, calls, replaced, open, press };
+}
+const shut = () => () => { throw new TypeError('Failed to fetch'); };
+
+test('Opened link: one that has expired or was used is told in the notice, and the sign-in options come back', async () => {
+  const f = openedLink({ check: answer(404, { error: 'This link has expired or was already used.' }) });
+  await f.open();
+  assert.equal(f.byId('link-sent').open, true, 'the notice is open');
+  assert.equal(f.byId('link-sent-title').textContent, EXPIRED_TITLE);
+  assert.equal(f.byId('link-sent-text').textContent, EXPIRED_TEXT);
+  assert.equal(f.loginError.innerText ?? '', '', 'nothing in the small line');
+  assert.equal(f.byId('social-login-section').style.display, 'block', 'the sign-in options are back, to ask for a new link');
+  assert.equal(f.byId('email-signin-section').style.display, 'none');
+  f.byId('link-sent-close').listeners.click();
+  assert.equal(f.byId('link-sent').open, false, 'OK closes it');
+});
+
+test('Opened link: one used up between opening and pressing "Sign in" gets the same notice', async () => {
+  const f = openedLink({ check: answer(200, { kind: 'signin', email: 'o***@example.com' }), signin: answer(401, { error: 'This sign-in link has expired or was already used. Ask for a new one.' }) });
+  await f.open();
+  assert.equal(f.byId('link-sent').open ?? false, false, 'a good link opens no notice');
+  assert.equal(f.byId('email-signin-text').textContent, 'Sign in as o***@example.com.');
+  await f.press();
+  assert.equal(f.byId('link-sent').open, true);
+  assert.equal(f.byId('link-sent-title').textContent, EXPIRED_TITLE);
+  assert.equal(f.byId('link-sent-text').textContent, EXPIRED_TEXT);
+  assert.equal(f.byId('social-login-section').style.display, 'block');
+  assert.equal(f.replaced.length, 0, 'not signed in');
+});
+
+test('Opened link: any other refusal is told in a "Could not sign in" notice, in the server\'s words', async () => {
+  const f = openedLink({ check: answer(200, { kind: 'signin', email: 'o***@example.com' }), signin: answer(429, { error: 'Too many tries. Please try again later.' }) });
+  await f.open();
+  await f.press();
+  assert.equal(f.byId('link-sent-title').textContent, 'Could not sign in');
+  assert.equal(f.byId('link-sent-text').textContent, 'Too many tries. Please try again later.');
+  assert.equal(f.loginError.innerText ?? '', '');
+});
+
+test('Opened link: no connection is told in a "Could not sign in" notice, on opening and on pressing', async () => {
+  let f = openedLink({ check: shut() });
+  await f.open();
+  assert.equal(f.byId('link-sent-title').textContent, 'Could not sign in');
+  assert.equal(f.byId('link-sent-text').textContent, 'Could not reach our servers. Check your connection and open the link again.');
+  assert.equal(f.byId('social-login-section').style.display, 'block');
+  f = openedLink({ check: answer(200, { kind: 'signin', email: 'o***@example.com' }), signin: shut() });
+  await f.open();
+  await f.press();
+  assert.equal(f.byId('link-sent-title').textContent, 'Could not sign in');
+  assert.equal(f.byId('link-sent-text').textContent, 'Could not reach our servers. Check your connection and try again.');
+  assert.equal(f.loginError.innerText ?? '', '');
+  // The link was not used: the button comes back to try again
+  assert.equal(f.byId('email-signin-confirm').disabled, false);
+  assert.equal(f.byId('email-signin-confirm').textContent, 'Sign in to my dashboard');
+});
+
+test('Opened link: a good link signs in and opens no notice', async () => {
+  const f = openedLink({ check: answer(200, { kind: 'signin', email: 'o***@example.com' }) });
+  await f.open();
+  await f.press();
+  assert.equal(f.byId('link-sent').open ?? false, false);
+  assert.deepEqual(f.replaced, ['/dashboard/?session_grant=g']);
+});
+
+test('Opened link: a browser that cannot show the notice gets the small line, as before', async () => {
+  let f = openedLink({ check: answer(404, {}), dialogs: false });
+  await f.open();
+  assert.equal(f.loginError.innerText, EXPIRED_LINE);
+  f = openedLink({ check: answer(200, { kind: 'signin', email: 'o***@example.com' }), signin: answer(429, { error: 'Too many tries. Please try again later.' }), dialogs: false });
+  await f.open();
+  await f.press();
+  assert.equal(f.loginError.innerText, 'Too many tries. Please try again later.');
+  f = openedLink({ check: answer(200, { kind: 'signin', email: 'o***@example.com' }), signin: shut(), dialogs: false });
+  await f.open();
+  await f.press();
+  assert.equal(f.loginError.innerText, 'Could not reach our servers. Check your connection and try again.');
+});
