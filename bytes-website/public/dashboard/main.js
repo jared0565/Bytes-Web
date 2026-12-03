@@ -166,10 +166,13 @@ function showLoginNotice(title, text) {
     return true;
 }
 document.getElementById('link-sent-close')?.addEventListener('click', () => document.getElementById('link-sent').close());
-// The button that opened it stays disabled for a while after a send, so focus would be lost: give it to the email field
+// The button that opened it stays disabled for a while after a send, so focus would be lost: give it to the email field,
+// or to "Sign in to my dashboard" when that is still on screen (a link that could not be used for want of a connection)
 document.getElementById('link-sent')?.addEventListener('close', (e) => {
     const at = document.activeElement;
-    if (!at || at === document.body || e.target.contains(at)) document.getElementById('email-signin-input')?.focus();
+    if (at && at !== document.body && !e.target.contains(at)) return;
+    const confirm = document.getElementById('email-signin-confirm');
+    (confirm?.offsetParent ? confirm : document.getElementById('email-signin-input'))?.focus();
 });
 
 (async () => {
@@ -313,14 +316,24 @@ document.getElementById('link-sent')?.addEventListener('close', (e) => {
 async function showEmailSignin(token) {
     const social = document.getElementById('social-login-section');
     const section = document.getElementById('email-signin-section');
-    const back = (msg) => { section.style.display = 'none'; social.style.display = 'block'; loginError.innerText = msg || 'This sign-in link has expired or was already used. Ask for a new one below.'; };
+    // A link that does not work is told in the notice in the middle of the screen, where it is not
+    // missed, and the sign-in options come back to ask for a new one. A browser that cannot show the
+    // notice gets the line under them.
+    const back = (title, msg, line = msg) => {
+        section.style.display = 'none';
+        social.style.display = 'block';
+        if (!showLoginNotice(title, msg)) loginError.innerText = line;
+    };
+    const expired = () => back('This link has expired',
+        'Sign-in links work once and last 15 minutes. Enter your email address below and choose "Email me a sign-in link" to get a new one.',
+        'This sign-in link has expired or was already used. Ask for a new one below.');
     social.style.display = 'none';
     let link;
     try {
         const res = await fetch(`${API_BASE}/api/email-link/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
-        if (!res.ok) return back();
+        if (!res.ok) return expired();
         link = await res.json();
-    } catch (_) { return back('Could not reach our servers. Check your connection and open the link again.'); }
+    } catch (_) { return back('Could not sign in', 'Could not reach our servers. Check your connection and open the link again.'); }
     // A sign-up link belongs on the onboarding page
     if (link.kind !== 'signin') { window.location.replace(`/onboarding/?email_token=${encodeURIComponent(token)}`); return; }
 
@@ -333,10 +346,18 @@ async function showEmailSignin(token) {
         try {
             const res = await fetch(`${API_BASE}/api/auth/email-signin`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, nonce: loginNonce(true) }) });
             const data = await res.json().catch(() => ({}));
-            if (!res.ok || !data.sessionGrant) return back(data.error);
+            // 401: the link was used up or its owner has no chatbot any more
+            if (res.status === 401 || (!data.sessionGrant && !data.error)) return expired();
+            if (!res.ok || !data.sessionGrant) return back('Could not sign in', data.error);
             // The same last step as any other sign-in: the grant becomes this browser's session
             window.location.replace(`${window.location.pathname}?session_grant=${encodeURIComponent(data.sessionGrant)}`);
-        } catch (_) { btn.disabled = false; btn.textContent = 'Sign in to my dashboard'; loginError.innerText = 'Could not reach our servers. Check your connection and try again.'; }
+        } catch (_) {
+            // The link was not used: the button stays, to try again
+            btn.disabled = false;
+            btn.textContent = 'Sign in to my dashboard';
+            const why = 'Could not reach our servers. Check your connection and try again.';
+            if (!showLoginNotice('Could not sign in', why)) loginError.innerText = why;
+        }
     });
     btn.focus();
 }
