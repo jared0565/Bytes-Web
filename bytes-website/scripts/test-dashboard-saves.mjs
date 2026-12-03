@@ -340,3 +340,14 @@ test('Opened link: a browser that cannot show the notice gets the small line, as
   await f.press();
   assert.equal(f.loginError.innerText, 'Could not reach our servers. Check your connection and try again.');
 });
+
+// The sign-in screen's error line has a red background and border. With no message in it, it must
+// not be drawn: an empty red bar sat under "New here? Start for free" from the first load.
+test('Sign-in screen: the error line is not drawn while it holds no message', () => {
+  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dashboard', 'style.css'), 'utf8');
+  assert.match(css, /^\.error\s*\{[^}]*background:/m, 'control: the error line has a background');
+  assert.match(css, /^\.error:empty\s*\{\s*display:\s*none;?\s*\}/m);
+  // :empty matches only an element with nothing in it, not even a space
+  const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dashboard', 'index.html'), 'utf8');
+  assert.match(html, /<p id="login-error" class="error"><\/p>/);
+});
