@@ -323,10 +323,18 @@ const ownerNotice = j;
 ok('the notice says the same for both', ownerNotice.hasSetup === false && j.hasSetup === false && j.email === 'nobody@example.com', `${JSON.stringify(ownerNotice)} ${JSON.stringify(j)}`);
 sent.length = 0;
 back = await callback('facebook', { id: 'f4', name: 'Boss', email: 'boss@bytesfx.com' }, nonce('q'), 'dashboard');
-ok('an admin address on a Facebook account gets the same reply, no email and no session', shape(back) === shape(ownerBack) && sent.length === 0 && !back.includes('session_grant'), `${back} ${sent.length}`);
+ok('an admin address on a Facebook account gets the same reply and no session', shape(back) === shape(ownerBack) && !back.includes('session_grant'), back);
+// The "Check your email" notice is always followed by an email. An admin's is the one a used address
+// gets (as on the sign-in screen's link request), so nothing in it marks the address as an admin's.
+const sameAsUsed = (to) => sent.length === 1 && sent[0].to === to && sent[0].subject === usedMail?.subject && sent[0].html === usedMail?.html && !/email_signin=|email_token=|href=/.test(sent[0].html);
+ok('  and is sent the email a used address gets, word for word, with no link', sameAsUsed('boss@bytesfx.com'), `${sent.length} ${sent[0]?.to} ${sent[0]?.subject}`);
+ok('  with nothing that says admin', !/admin|authenticator|two-factor|2FA/i.test((sent[0]?.subject || '') + (sent[0]?.html || '')));
 OT.mp.delete('email_client:hana@example.com');   // hana signed up above; her chatbot is gone, the address stays used
+sent.length = 0;
 back = await callback('facebook', { id: 'fb1', name: 'Hana', email: 'hana@example.com' }, nonce('s'), 'dashboard');
-ok('an address that was used before gets the same reply and no email', shape(back) === shape(ownerBack) && sent.length === 0, `${back} ${sent.length}`);
+ok('an address that was used before gets the same reply', shape(back) === shape(ownerBack), back);
+ok('  and is told no chatbot uses it, with no link and no free trial', sameAsUsed('hana@example.com'), `${sent.length} ${sent[0]?.to} ${sent[0]?.subject}`);
+sent.length = 0;
 back = await callback('google', { id: 'g32', email: 'gowner@example.com', verified_email: false, name: 'Go' }, nonce('t'), 'dashboard');
 ok('a Google owner whose email Google has not confirmed is sent a sign-in link too', shape(back) === shape(ownerBack) && sent.length === 1 && sent[0].to === 'gowner@example.com' && /email_signin=/.test(lastLink()), `${back} ${sent.length}`);
 back = await callback('facebook', { id: 'f7', name: 'No Email' }, nonce('u'), 'dashboard');
