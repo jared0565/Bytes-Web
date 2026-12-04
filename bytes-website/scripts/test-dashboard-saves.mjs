@@ -68,8 +68,8 @@ function standIn(extra = {}, locals = []) {
 
 // Runs lifted code in a stand-in page
 function page(code, locals, extra = {}) {
-  const p = standIn(extra, locals);
-  const out = new Function('scope', `with (scope) { ${code}\n return { ${locals.join(', ')} }; }`)(p.scope);
+  const p = standIn(extra, locals), scope = p.scope;
+  const out = new Function('scope', `with (scope) { ${code}\n return { ${locals.join(', ')} }; }`)(scope);
   return { out, ...p };
 }
 
