@@ -18,14 +18,14 @@ import { cbModeNote, CB_MODE_NOTES, CB_MODE_NOTES_MODEL_HIDDEN } from '../public
 import { makeSigninLink } from '../public/dashboard/signin-link.js';
 // So is the Bytes website settings form
 import { makeSiteForm } from '../public/dashboard/site-form.js';
+// And the client's own Chatbot page forms
+import { makeClientForms } from '../public/dashboard/client-forms.js';
 
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dashboard', 'main.js'), 'utf8');
 const lift = (re, what) => { const m = source.match(re); assert.ok(m, `${what} was not found in dashboard/main.js`); return m[0]; };
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const fn = (name) => lift(new RegExp(`^async function ${name}\\([^)]*\\) \\{\\r?\\n[\\s\\S]*?^\\}`, 'm'), name);
 const handler = (head) => lift(new RegExp(`^${esc(head)}\\.addEventListener\\('click', async \\(\\) => \\{\\r?\\n[\\s\\S]*?^\\}\\);`, 'm'), `the ${head} click handler`);
-// The line that declares a "has this form loaded" flag, if the file has one
-const flag = (name) => (source.match(new RegExp(`^(?:let|const) ${name} = .*$`, 'm')) || [''])[0];
 
 function element() {
   return {
@@ -99,9 +99,14 @@ test('Manage Clients: a failed load of the campaign settings also blocks the sav
   assert.deepEqual(p.posts, [], 'campaign mode and auto-approve were never loaded, so they are not overwritten');
 });
 
-const clientForms = () => page(
-  `${flag('cbFormLoaded')}\n${fn('loadChatbotView')}\n${handler("document.getElementById('settings-save-chatbot-btn')")}\n${handler("document.getElementById('settings-save-campaign-btn')")}`,
-  ['loadChatbotView']);
+// The module is given the page's pieces by name, as main.js gives them
+const clientForms = () => {
+  const p = standIn();
+  const out = makeClientForms(p.scope);
+  out.wireChatbotSave();
+  out.wireCampaignSave();
+  return { out, ...p };
+};
 
 test('Chatbot settings (client): saving works after a good load', async () => {
   const p = clientForms();
@@ -404,4 +409,26 @@ test('the page hands the website settings form to main.js, which builds it from 
   assert.match(source, /^    get modelCatalog\(\) \{ return modelCatalog; \},\r?$/m);
   for (const own of ['siteFormLoaded', "getElementById('site-save-btn')", 'Website settings saved.'])
     assert.ok(!source.includes(own), `main.js still has its own "${own}"`);
+});
+
+test('the page hands the client forms to main.js, which builds them from its own pieces', async () => {
+  globalThis.window = {};
+  // A fresh copy: Node runs a module once, and an earlier test has already run this one
+  await import('../public/dashboard/modules.js?client-forms');
+  assert.equal(globalThis.window.makeClientForms, makeClientForms);
+  delete globalThis.window;
+  assert.match(source, /^const clientForms = makeClientForms\(\{\r?$/m);
+  assert.match(source, /^function loadChatbotView\(\) \{ return clientForms\.loadChatbotView\(\); \}\r?$/m);
+  assert.match(source, /^clientForms\.wireChatbotSave\(\);\r?$/m);
+  assert.match(source, /^clientForms\.wireCampaignSave\(\);\r?$/m);
+  // The client the page is signed in as is read and replaced in main.js itself, where the rest of the page reads it
+  assert.match(source, /^    get installationData\(\) \{ return installationData; \}, set installationData\(d\) \{ installationData = d; \},\r?$/m);
+  for (const own of ['cbFormLoaded', 'FORM_NOT_LOADED', "getElementById('settings-save-chatbot-btn')", "getElementById('settings-save-campaign-btn')"])
+    assert.ok(!source.includes(own), `main.js still has its own "${own}"`);
+});
+
+test('a load of the Chatbot page replaces the client that main.js holds', async () => {
+  const p = clientForms();
+  await p.out.loadChatbotView();
+  assert.equal(p.known.installationData.clientId, 'acme');
 });
