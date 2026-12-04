@@ -78,6 +78,11 @@ const p = await proofFor('race@x.com');
 const both = await Promise.all([reg('race-aaaa', 'race-a.com', p), reg('race-bbbb', 'race-b.com', p)]);
 ok('one proof makes one account', both.filter(([st]) => st === 200).length === 1 && both.filter(([st]) => st === 409).length === 1, both.map(([st]) => st).join());
 ok('the loser left no client behind', has('race-aaaa') !== has('race-bbbb') && CS.mp.has('client:race-aaaa') !== CS.mp.has('client:race-bbbb'));
+// Two spellings of one Gmail inbox, each with its own confirmed link, signing up at the same moment
+const [pa, pb] = [await proofFor('al.ias+1@gmail.com'), await proofFor('alias@googlemail.com')];
+const twins = await Promise.all([reg('twin-aaaa', 'twin-a.com', pa), reg('twin-bbbb', 'twin-b.com', pb)]);
+ok('one mailbox makes one account, however it is spelled', twins.filter(([st]) => st === 200).length === 1 && twins.filter(([st, j]) => st === 409 && j.used === true).length === 1, twins.map(([st]) => st).join());
+ok('the refused spelling left no client behind', has('twin-aaaa') !== has('twin-bbbb') && CS.mp.has('client:twin-aaaa') !== CS.mp.has('client:twin-bbbb'));
 
 ok('a sign-up finishes its claims', (await signUp('first@x.com', 'gone-aaaa'))[0] === 200 && db.prepare("SELECT COUNT(*) n FROM signup_claims WHERE client_id = 'gone-aaaa' AND done = 1").get().n === 2);
 await call('DELETE', '/api/admin/clients/gone-aaaa', { confirm: 'gone-aaaa' }, admin);
