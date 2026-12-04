@@ -1,20 +1,16 @@
 // The lines the dashboard shows under a model picker about a price: where it came from, whether it
 // is due a check, an announced change, a long-prompt price, and a difference from OpenRouter.
 //
-// dashboard/main.js is a browser script, not a module, so this test lifts modelPriceNotes out of the
-// file and runs it on its own.
+// The two functions live in dashboard/model-prices.js, a module this test imports. The page loads it
+// through dashboard/modules.js, which hands its functions to main.js (a plain script, not a module).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { modelPriceNotes as notes, formatPrice } from '../public/dashboard/model-prices.js';
 
-const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dashboard', 'main.js'), 'utf8');
-const match = source.match(/^function modelPriceNotes\(m\) \{\r?\n[\s\S]*?^\}/m);
-assert.ok(match, 'modelPriceNotes was not found in dashboard/main.js');
-const priceLine = source.match(/^const formatPrice = .*$/m);
-assert.ok(priceLine, 'formatPrice was not found in dashboard/main.js');
-const { notes, formatPrice } = new Function(`${priceLine[0]}\n${match[0]}; return { notes: modelPriceNotes, formatPrice };`)();
+const dashboard = (file) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dashboard', file), 'utf8');
 const texts = (m) => notes(m).map(n => n.text);
 
 const base = { id: 'gemini-4-carbon', provider: 'google', providerName: 'Google', inputPrice: 2, outputPrice: 10, premium: false, priceRead: '2026-11-28', priceStale: false };
@@ -98,4 +94,26 @@ test('an unverified price says where it came from and that it is not checked, as
 
 test('a verified price is not called unverified', () => {
   assert.doesNotMatch(texts(base).join(' '), /Not yet checked/);
+});
+
+// How the page gets the functions. main.js calls them by name, so they must be there before it runs.
+test('the page hands the price functions to main.js before main.js runs', async () => {
+  const html = dashboard('index.html');
+  const shim = html.search(/<script type="module" src="modules\.js(\?v=\d+)?"><\/script>/);
+  const main = html.search(/<script defer src="main\.js\?v=\d+"><\/script>/);
+  assert.ok(shim !== -1, 'index.html does not load modules.js as a module');
+  assert.ok(main !== -1, 'main.js is not deferred: it would run before the module');
+  assert.ok(shim < main, 'modules.js must come before main.js: deferred scripts run in page order');
+  globalThis.window = {};
+  await import('../public/dashboard/modules.js');
+  assert.equal(globalThis.window.formatPrice, formatPrice);
+  assert.equal(globalThis.window.modelPriceNotes, notes);
+  assert.equal(typeof globalThis.window.modelMoveNote, 'function');
+  delete globalThis.window;
+});
+
+test('main.js keeps no copy of its own', () => {
+  const source = dashboard('main.js');
+  assert.doesNotMatch(source, /^(?:const|let|var|function) (?:formatPrice|modelPriceNotes|modelMoveNote)\b/m);
+  assert.match(source, /modelPriceNotes\(m\)/, 'control: main.js still calls it');
 });

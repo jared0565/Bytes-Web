@@ -1,25 +1,16 @@
 // The line the dashboard shows under a model picker when the chatbot server answers a saved model
 // with the newer version of its line (the catalog's `moves`).
 //
-// dashboard/main.js is a browser script, not a module, so this test copies modelMoveNote and
-// formatPrice into a module file of its own and imports that.
+// modelMoveNote lives in dashboard/model-prices.js, a module this test imports.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { modelMoveNote } from '../public/dashboard/model-prices.js';
 
+// main.js is only read as text here, for the check that its cost line calls modelMoveNote
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dashboard', 'main.js'), 'utf8');
-const fn = source.match(/^function modelMoveNote\(moves, id\) \{\r?\n[\s\S]*?^\}/m);
-assert.ok(fn, 'modelMoveNote was not found in dashboard/main.js');
-const priceLine = source.match(/^const formatPrice = .*$/m);
-assert.ok(priceLine, 'formatPrice was not found in dashboard/main.js');
-const dir = mkdtempSync(join(tmpdir(), 'dashboard-moves-'));
-const file = join(dir, 'lifted.mjs');
-writeFileSync(file, `${priceLine[0]}\nexport ${fn[0]}\n`);
-const { modelMoveNote } = await import(pathToFileURL(file).href);
-rmSync(dir, { recursive: true, force: true });
 
 const moves = [
   { from: 'gpt-6.1-sol', to: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', inputPrice: 2, outputPrice: 10 },
