@@ -4831,7 +4831,7 @@ async function loadUsedEmails() {
                 <td data-label="Email"><div class="mc-name">${escapeHtml(e.email)}</div>${e.key && e.key !== e.email ? `<div class="mc-sub">counted as ${escapeHtml(e.key)}</div>` : ''}</td>
                 <td data-label="Client it created"><span class="mc-sub">${e.clientId ? `<code>${escapeHtml(e.clientId)}</code>` : 'unknown'}${e.live ? '' : ' · deleted'}</span></td>
                 <td data-label="Used on"><span class="mc-sub">${e.at ? new Date(e.at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : 'unknown'}</span></td>
-                <td>${e.live ? '<span class="mc-sub">Has a chatbot</span>' : `<button type="button" class="cl-btn" data-release="${escapeHtml(e.email)}">Release</button>`}</td>
+                <td>${e.live ? '<span class="mc-sub">Has a chatbot</span>' : `<button type="button" class="cl-btn" data-release="${escapeHtml(e.email)}" data-key="${escapeHtml(e.key || '')}">Release</button>`}</td>
             </tr>`).join('');
     } catch (err) {
         body.innerHTML = `<tr><td colspan="4" class="mc-empty">Could not load used emails: ${escapeHtml(err.message)}</td></tr>`;
@@ -4840,12 +4840,13 @@ async function loadUsedEmails() {
 document.getElementById('ue-body')?.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-release]');
     if (!btn) return;
-    const email = btn.getAttribute('data-release'), msg = document.getElementById('ue-msg');
+    // The key names the mark (the address's form when it was made); the address is what the admin reads
+    const email = btn.getAttribute('data-release'), key = btn.getAttribute('data-key'), msg = document.getElementById('ue-msg');
     if (!confirm(`Release ${email}? It will be able to create a new chatbot, with a new free trial.`)) return;
     btn.disabled = true;
     msg.textContent = 'Releasing…';
     try {
-        const res = await apiFetch(`${API_BASE}/api/admin/used-emails/release`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+        const res = await apiFetch(`${API_BASE}/api/admin/used-emails/release`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(key ? { key } : { email }) });
         const d = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
         msg.textContent = `Released ${email}. It can sign up again.`;

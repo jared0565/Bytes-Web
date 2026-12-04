@@ -126,6 +126,10 @@ test('the admin can see the used emails and release one', () => {
   assert.match(dashHtml, /<tbody id="ue-body">/);
   assert.match(fn(dash, 'loadUsedEmails'), /\/api\/admin\/used-emails`/);
   assert.match(dash, /\/api\/admin\/used-emails\/release`/);
+  // Release goes by the key the list shows (the address's form when the mark was made), not the
+  // address: a mark left under an older rule is found by its key and could be missed by its address.
+  assert.match(fn(dash, 'loadUsedEmails'), /data-key="\$\{escapeHtml\(e\.key \|\| ''\)\}"/);
+  assert.match(dash, /body: JSON\.stringify\(key \? \{ key \} : \{ email \}\)/);
   assert.match(fn(dash, 'loadClients'), /loadUsedEmails\(\);/);
 });
 

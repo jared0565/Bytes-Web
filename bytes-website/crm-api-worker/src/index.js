@@ -783,16 +783,33 @@ const maskEmail = (email) => { const at = email.lastIndexOf('@'), name = email.s
 
 // An email registers once, ever. Each sign-up leaves a mark that outlives the client: deleting the
 // client keeps it, and only an admin can lift it (/api/admin/used-emails/release). The mark is kept
-// under one form of the address, so the other spellings of the same mailbox count as used too:
-// anything after a "+" is dropped, and for Gmail the dots are dropped as well.
+// under one form of the address, so the other spellings of the same mailbox count as used too.
+// A tag ("name+shop@") is dropped only at the providers whose own help pages say it reaches name@.
+// Anywhere else name+shop@ may be another person's mailbox, and dropping the tag would let one person
+// use up another's sign-up. A provider is listed only on its own word: a wrong entry blocks people,
+// a missing one only lets a tagged address have a trial of its own.
+//   Gmail     https://support.google.com/mail/answer/22370
+//   Proton    https://proton.me/support/addresses-and-aliases
+//   Fastmail  https://www.fastmail.help/hc/en-us/articles/360060591053
+//   Yandex    https://yandex.com/support/yandex-360/customers/mail/en/reg
+// For Gmail the dots are dropped as well. The form is its own form (canonicalEmail of its result
+// gives the same result): a release works from the key, so it relies on that.
 const USED_EMAIL_ERROR = 'This email address, or another form of it, has already been used to create a BytesFX chatbot. It cannot be used to create another.';
+const TAG_DROPPING_DOMAINS = new Set(['gmail.com', 'proton.me', 'protonmail.com', 'protonmail.ch', 'pm.me', 'fastmail.com', 'fastmail.fm', 'yandex.com', 'yandex.ru']);
 function canonicalEmail(email) {
     const e = String(email || '').trim().toLowerCase(), at = e.lastIndexOf('@');
     if (at < 1) return e;
-    let name = e.slice(0, at).split('+')[0], domain = e.slice(at + 1);
+    let name = e.slice(0, at), domain = e.slice(at + 1);
     if (domain === 'googlemail.com') domain = 'gmail.com';
+    if (TAG_DROPPING_DOMAINS.has(domain)) name = name.split('+')[0];
     if (domain === 'gmail.com') name = name.replace(/\./g, '');
     return name ? `${name}@${domain}` : e;
+}
+// For the hourly link limit only: the tag is dropped everywhere. A limit that two mailboxes share costs
+// little; one that +1, +2, +3 could get round would let anyone flood an inbox.
+function limitEmail(email) {
+    const e = canonicalEmail(email), at = e.lastIndexOf('@'), name = e.slice(0, at).split('+')[0];
+    return at > 0 && name ? `${name}${e.slice(at)}` : e;
 }
 const usedEmailKey = (email) => `email_used:${canonicalEmail(email)}`;
 const emailUsed = async (env, email) => !!(await env.OAUTH_TOKENS.get(usedEmailKey(email)));
@@ -905,10 +922,11 @@ async function clientForEmail(env, email) {
 }
 
 // At most three links an hour to one mailbox, whoever asks: nobody's inbox can be flooded through us.
-// The count is kept under one form of the address (see canonicalEmail), so "name+1@" and "n.ame@"
-// spellings of one Gmail inbox share it. The key holds a hash of that form, not the address.
+// The count is kept under one form of the address (see limitEmail): "name+1@" and "name+2@" share it
+// on any domain, and so do "n.ame@" spellings of one Gmail inbox. The key holds a hash of that form,
+// not the address.
 async function overAddressLimit(env, email) {
-    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalEmail(email))))].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
+    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(limitEmail(email))))].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('');
     const key = `rl:email-link-to:${hash}`;
     const n = parseInt(await env.OAUTH_TOKENS.get(key) || '0', 10);
     if (n >= EMAIL_LINKS_PER_ADDRESS) return true;
@@ -1272,9 +1290,12 @@ app.get('/api/admin/used-emails', requireAuth, async (c) => {
 app.post('/api/admin/used-emails/release', requireAuth, async (c) => {
     if ((c.get('user') || {}).role !== 'admin') return c.json({ error: 'Admins only' }, 403);
     let body = {}; try { body = await c.req.json(); } catch (_) {}
-    const email = typedEmail(body.email);
-    if (!email) return c.json({ error: 'Enter a valid email address.' }, 400);
-    const key = usedEmailKey(email);
+    // The list names each mark by its key, the address's form when the mark was made. Release goes by
+    // it: a mark left under an older rule is found, where working the form out again from the address
+    // could miss it. An address typed by hand still works.
+    const form = typedEmail(body.key) || canonicalEmail(typedEmail(body.email));
+    if (!form || !EMAIL_ADDRESS_RE.test(form)) return c.json({ error: 'Enter a valid email address.' }, 400);
+    const email = typedEmail(body.email) || form, key = `email_used:${form}`;
     let mark = null;
     try { mark = JSON.parse(await c.env.OAUTH_TOKENS.get(key) || 'null'); } catch (_) {}
     if (!mark) return c.json({ error: 'This email is not marked as used.' }, 404);
@@ -1283,7 +1304,7 @@ app.post('/api/admin/used-emails/release', requireAuth, async (c) => {
     await c.env.OAUTH_TOKENS.delete(key);
     // The mailbox's claim goes with the mark (see "Sign-up claims"). The client ID's claim is never removed.
     await ensureClaims(c.env);
-    await c.env.DB.prepare("DELETE FROM signup_claims WHERE kind = 'email' AND value = ?").bind(await emailClaimValue(c.env, mark.email || email)).run();
+    await c.env.DB.prepare("DELETE FROM signup_claims WHERE kind = 'email' AND value = ?").bind(await emailClaimValue(c.env, form)).run();
     console.log(`[Admin] Released used email ${key.slice('email_used:'.length)}`, { by: (await changedBy(c)) });
     return c.json({ success: true });
 });
