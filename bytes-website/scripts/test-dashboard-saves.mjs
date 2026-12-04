@@ -13,6 +13,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// The Bot Mode notes and the sign-in link screen are modules: imported, not lifted
+import { cbModeNote, CB_MODE_NOTES, CB_MODE_NOTES_MODEL_HIDDEN } from '../public/dashboard/mode-notes.js';
+import { makeSigninLink } from '../public/dashboard/signin-link.js';
+
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dashboard', 'main.js'), 'utf8');
 const lift = (re, what) => { const m = source.match(re); assert.ok(m, `${what} was not found in dashboard/main.js`); return m[0]; };
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -148,8 +152,6 @@ test('Manage Clients: the "show the AI model" switch is saved as hideModel', asy
 
 // With the model hidden, the client's page has no "AI Model" group, so the Bot Mode note must not point at one.
 test('Bot Mode note: a client whose model is hidden is not told about "the AI model below"', () => {
-  const code = `${lift(/^const CB_MODE_NOTES = \{\r?\n[\s\S]*?^\};/m, 'CB_MODE_NOTES')}\n${lift(/^const CB_MODE_NOTES_MODEL_HIDDEN = \{\r?\n[\s\S]*?^\};/m, 'CB_MODE_NOTES_MODEL_HIDDEN')}\n${lift(/^function cbModeNote\([^)]*\) \{\r?\n[\s\S]*?^\}/m, 'cbModeNote')}`;
-  const { cbModeNote } = page(code, ['cbModeNote']).out;
   // Control: a client who sees the model keeps the wording that points at it
   assert.match(cbModeNote('ai', false), /written by the AI model below/);
   assert.match(cbModeNote('scripted', false), /The AI model below is not used\./);
@@ -168,7 +170,6 @@ test('Bot Mode note: a client whose model is hidden is not told about "the AI mo
 function signinForm({ reply, dialogs = true }) {
   const calls = [];
   const fetch = async (url, opts) => { calls.push({ url, body: JSON.parse(opts.body) }); return reply(); };
-  const code = `${lift(/^function showLoginNotice\([^)]*\) \{\r?\n[\s\S]*?^\}/m, 'showLoginNotice')}\n${lift(/^document\.getElementById\('link-sent-close'\).*$/m, 'the OK button of the notice')}\n${lift(/^\/\/ --- Sign in with a link sent by email ---\r?\n[\s\S]*?^\}\)\(\);/m, 'the sign-in link form')}`;
   const loginError = element();
   const els = new Map();
   const byId = (id) => {
@@ -179,7 +180,9 @@ function signinForm({ reply, dialogs = true }) {
     }
     return els.get(id);
   };
-  page(code, ['showLoginNotice'], { fetch, loginError, setTimeout: () => {}, document: { getElementById: byId } });
+  const screen = makeSigninLink({ document: { getElementById: byId }, window: {}, fetch, setTimeout: () => {}, API_BASE: 'API', loginError, loginNonce: () => 'n' });
+  screen.wireLoginNotice();
+  screen.wireSigninLinkForm();
   const submit = async (email) => { byId('email-signin-input').value = email; await byId('email-signin-form').listeners.submit({ preventDefault() {} }); };
   return { byId, loginError, calls, submit };
 }
@@ -245,7 +248,6 @@ const TOKEN = '00000000-0000-4000-8000-000000000000';
 function openedLink({ check, signin = answer(200, { success: true, sessionGrant: 'g' }), dialogs = true }) {
   const calls = [];
   const fetch = async (url) => { calls.push(url); return (url.endsWith('/api/email-link/check') ? check : signin)(); };
-  const code = `${lift(/^function showLoginNotice\([^)]*\) \{\r?\n[\s\S]*?^\}/m, 'showLoginNotice')}\n${lift(/^document\.getElementById\('link-sent-close'\).*$/m, 'the OK button of the notice')}\n${fn('showEmailSignin')}`;
   const loginError = element();
   const els = new Map();
   const byId = (id) => {
@@ -257,11 +259,12 @@ function openedLink({ check, signin = answer(200, { success: true, sessionGrant:
     return els.get(id);
   };
   const replaced = [];
-  const { out } = page(code, ['showLoginNotice', 'showEmailSignin'], {
-    fetch, loginError, loginNonce: () => 'n', document: { getElementById: byId },
+  const screen = makeSigninLink({
+    document: { getElementById: byId }, fetch, setTimeout: () => {}, API_BASE: 'API', loginError, loginNonce: () => 'n',
     window: { location: { pathname: '/dashboard/', replace: (u) => replaced.push(u) } },
   });
-  const open = () => out.showEmailSignin(TOKEN);
+  screen.wireLoginNotice();
+  const open = () => screen.showEmailSignin(TOKEN);
   const press = () => byId('email-signin-confirm').listeners.click();
   return { byId, loginError, calls, replaced, open, press };
 }
@@ -350,4 +353,25 @@ test('Sign-in screen: the error line is not drawn while it holds no message', ()
   // :empty matches only an element with nothing in it, not even a space
   const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dashboard', 'index.html'), 'utf8');
   assert.match(html, /<p id="login-error" class="error"><\/p>/);
+});
+
+// main.js is a plain script: it gets the modules through modules.js, and keeps no copy of its own
+test('the page hands the Bot Mode notes and the sign-in link screen to main.js', async () => {
+  globalThis.window = {};
+  await import('../public/dashboard/modules.js');
+  assert.equal(globalThis.window.cbModeNote, cbModeNote);
+  assert.equal(globalThis.window.CB_MODE_NOTES, CB_MODE_NOTES);
+  assert.equal(globalThis.window.CB_MODE_NOTES_MODEL_HIDDEN, CB_MODE_NOTES_MODEL_HIDDEN);
+  assert.equal(globalThis.window.makeSigninLink, makeSigninLink);
+  delete globalThis.window;
+});
+
+test('main.js builds the sign-in link screen from the module, before the code that opens a link runs', () => {
+  const made = source.search(/^const \{ showLoginNotice, wireLoginNotice, wireSigninLinkForm, showEmailSignin \} = makeSigninLink\(\{ document, window, fetch, setTimeout, API_BASE, loginError, loginNonce \}\);\r?$/m);
+  assert.ok(made !== -1, 'main.js does not build the screen from makeSigninLink');
+  assert.ok(made < source.indexOf('showEmailSignin(emailSignin)'), 'the screen must exist before a link is opened');
+  assert.match(source, /^wireLoginNotice\(\);\r?$/m);
+  assert.match(source, /^wireSigninLinkForm\(\);\r?$/m);
+  for (const own of ['function showLoginNotice', 'function showEmailSignin', 'This link has expired', "getElementById('email-signin-form')", 'function cbModeNote', 'const CB_MODE_NOTES'])
+    assert.ok(!source.includes(own), `main.js still has its own "${own}"`);
 });
