@@ -34,7 +34,8 @@ test('the page keeps the proof the confirmed link hands back, and takes none fro
 });
 
 // ── Signing up with a link sent by email ─────────────────────────────────────
-const dash = readFileSync(new URL('../public/dashboard/main.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+// The dashboard's script: main.js and the sign-in link screen it builds from signin-link.js
+const dash = ['main.js', 'signin-link.js'].map(f => readFileSync(new URL(`../public/dashboard/${f}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')).join('\n');
 const dashHtml = readFileSync(new URL('../public/dashboard/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 // A function's text, from its first line to the first line that closes it at the left margin
 const fn = (src, name) => { const at = src.indexOf(`function ${name}(`); assert.notEqual(at, -1, `${name} is gone`); return src.slice(at, src.indexOf('\n}', at)); };
