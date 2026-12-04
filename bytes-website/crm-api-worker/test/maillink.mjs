@@ -280,6 +280,7 @@ const noticeToken = to.searchParams.get('notice');
 [st, j] = await get(`/api/auth/exchange?token=${noticeToken}&nonce=${nonce('x')}`);
 ok('another browser cannot read where the link went', st === 401 && !j.email, `${st} ${JSON.stringify(j)}`);
 OT.mp.set('email_client:fbowner2@example.com', 'fbo-5678');
+db.exec("INSERT INTO crm_settings (client_id) VALUES ('fbo-5678')");
 back = await callback('facebook', { id: 'f6', name: 'Fox', email: 'fbowner2@example.com' }, nonce('m'), 'dashboard');
 [st, j] = await get(`/api/auth/exchange?token=${new URL(back).searchParams.get('notice')}&nonce=${nonce('m')}`);
 ok('the notice can show where the link went', st === 200 && j.email === 'fbowner2@example.com' && j.provider === 'facebook', `${st} ${JSON.stringify(j)}`);

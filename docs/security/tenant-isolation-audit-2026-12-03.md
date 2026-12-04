@@ -2,7 +2,7 @@
 
 The question: can one client of the platform see or change another client's data?
 
-**Answer: no route was found that lets a client read or change another client's data.** That is shown two ways: every route was read by hand (below), and a new test suite (`bytes-website/crm-api-worker/test/isolation.mjs`, 62 checks) tries every route as client B against client A's data. With three scoping checks deliberately removed from a copy of the code, the suite failed 23 checks, so it does catch a leak. It now runs with the other suites on every pull request.
+**Answer: no route was found that lets a client read or change another client's data.** That is shown two ways: every route was read by hand (below), and a new test suite (`bytes-website/crm-api-worker/test/isolation.mjs`, 62 checks) tries every route as client B against client A's data. With three scoping checks deliberately removed from a copy of the code, the suite failed 23 checks, so it does catch a leak. (22 since 4 Dec: a client session with no client id is now refused before it reaches any route, so removing a route's check no longer changes what it gets.) It now runs with the other suites on every pull request.
 
 ## What prompted it
 
@@ -43,7 +43,7 @@ chatbot-api: `GET /public/models` (the model catalogue, no client data); `GET /p
 1. **No cross-client read or write found.** Verified by reading every route and by `isolation.mjs`.
 2. **Already known, open in aramid (not new):**
    - `9729628c8148`: the onboarding page's "email me a link" tells anyone whether an address was used before (409 `used`). The code records this as the owner's choice, limited to five requests an hour per network. It says only that an address registered once, not which client or any of its data.
-   - `18910934123c`: a setup token outliving a client deletion. `/api/register-session` now checks the client still exists before it signs anyone in (`index.js` around line 740), which closes the hour-long window the finding describes. What is left: a two-minute session grant already issued when the client is deleted can still be redeemed (`/api/auth/redeem-grant` does not look again). The client's data is already gone by then; a save in that session could recreate an empty settings record for the deleted id. Low.
+   - `18910934123c`: a setup token outliving a client deletion. `/api/register-session` now checks the client still exists before it signs anyone in, which closes the hour-long window the finding describes. What was left on 3 Dec: a two-minute session grant already issued when the client is deleted could still be redeemed, and the delete could miss a session started a minute earlier (it finds owners through a KV list, which lags). The client's data is already gone by then; a save in that session could recreate an empty settings record for the deleted id. Low. **Closed on 4 Dec** (`fix/deleted-client-session`): `/api/auth/redeem-grant` refuses a grant whose client is gone, and `requireAuth` refuses any non-admin session whose client is gone, on every request (`clientLive`, a database read). Tests in `claims.mjs`.
    - `d6404f3905e6`, `3a18844dd1ce`, `d62a07fadd99`: sign-up races and email aliasing, about trials and sign-up rules, not about seeing another client's data.
 3. **By design, worth knowing:**
    - Every admin sees every client (the agency view). There are three admin addresses.

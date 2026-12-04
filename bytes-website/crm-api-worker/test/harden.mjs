@@ -32,14 +32,14 @@ const acme = await mod.signJWT({ role: 'client', clientId: 'acme', userId: 7, se
 const other = await mod.signJWT({ role: 'client', clientId: 'other', userId: 8, sessionId: 'sid-other' }, 'x');
 
 // ── 1. Templates ────────────────────────────────────────────────────────────
-const names = async (token) => { const r = await call('GET', '/api/templates', token); return [r.status, ((await r.json().catch(() => [])) || []).map(t => t.name).sort()]; };
+const names = async (token) => { const r = await call('GET', '/api/templates', token); const b = await r.json().catch(() => []); return [r.status, (Array.isArray(b) ? b : []).map(t => t.name).sort()]; };
 let [st, list] = await names(acme);
 ok('a client gets its own templates and the standard ones', st === 200 && list.join() === 'Acme own,House,Standard', `${st} ${list}`);
 ok('a client never gets another client\'s templates', !list.includes('Other own'), String(list));
 [st, list] = await names(admin);
 ok('an admin gets every template', st === 200 && list.length === 4, `${st} ${list}`);
 [st, list] = await names(await mod.signJWT({ role: 'client' }, 'x'));
-ok('a session with no client gets only the standard ones', st === 200 && list.join() === 'House,Standard', `${st} ${list}`);
+ok('a session with no client is refused', st === 401, `${st}`);
 
 // ── 3. Website rules (before the delete below removes acme) ──────────────────
 const tried = ['*.co.uk', '*.example.co.uk', 'shop.com', '*.github.io', '*.com', '*.mysite.github.io', 'co.uk'];
