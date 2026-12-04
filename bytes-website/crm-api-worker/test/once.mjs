@@ -59,7 +59,8 @@ const signUp = async (email, clientId) => {
   const [st, j] = await post('/api/register', { clientId, signupProof: c.signupProof, settings: { companyName: clientId, website: `${clientId}.com` } });
   return { st, j };
 };
-const admin = await mod.signJWT({ role: 'admin' }, 'x'), client = await mod.signJWT({ role: 'client', clientId: 'amy-1234' }, 'x');
+const admin = await mod.signJWT({ role: 'admin' }, 'x'), client = await mod.signJWT({ role: 'client', clientId: 'kim-0001' }, 'x');
+db.exec("INSERT INTO crm_settings (client_id) VALUES ('kim-0001')"); // a live client: a deleted one's session is refused outright
 await get('/api/leads', admin); // creates the sales tables a client deletion clears
 
 // ── A provider sign-in is not proof of the email ─────────────────────────────

@@ -73,6 +73,7 @@ r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.
 const nonce = 'abcdefabcdefabcdef123456';
 const login = async (user, n = nonce) => { gUser = user; const st = await m.generateOAuthState('s', 'dashboard', '', n); const r = await req('GET', `/api/auth/google/callback?code=c&state=${encodeURIComponent(st)}`); return r.headers.get('location'); };
 r = await req('GET', '/api/auth/google?redirect=dashboard'); ok('OAuth start without nonce refused', /social_error=invalid_state/.test(r.headers.get('location')));
+db.exec("INSERT INTO crm_settings (client_id) VALUES ('acme-1'), ('c1')");
 let loc = await login({ id: 'g1', email: 'owner@acme.com', verified_email: true });
 const grant = new URL(loc).searchParams.get('session_grant');
 r = await req('GET', `/api/auth/redeem-grant?token=${grant}&nonce=zzzzzzzzzzzzzzzzzzzzzzzz`); ok('grant with wrong nonce refused', r.status === 401);

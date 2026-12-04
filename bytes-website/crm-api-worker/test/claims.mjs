@@ -117,6 +117,39 @@ await post('/api/admin/used-emails/release', { email: 'tok2@x.com' }, admin);
 ok('a released mailbox can register again', (await reg('tok-cccc', 'tok2.com', await proofFor('tok2@x.com')))[0] === 200);
 ok('releasing never frees the client ID', (await reg('tok-bbbb', 'tok3.com', await proofFor('tok3@x.com')))[0] === 409);
 
+// ── A deleted client gets no session, and keeps none ─────────────────────────
+// Every client sign-in ends in a two-minute grant (sign-up, the emailed link, an owner's provider sign-in).
+// A client deleted inside those two minutes must not get a session from it. And the delete ends an owner's
+// session by listing KV, which can lag: a session it misses must stop working all the same.
+const redeem = (g) => get(`/api/auth/redeem-grant?token=${g}&nonce=${nonce('n')}`);
+const userIdOf = (email) => db.prepare('SELECT id FROM users WHERE email = ?').get(email)?.id;
+const grantFor = async (id, email) => { const [, j] = await reg(id, `${id}.com`, await proofFor(email)); return (await post('/api/register-session', { setupToken: j.setupToken }))[1].sessionGrant; };
+const gone = await grantFor('ses-aaaa', 'ses1@x.com');
+await call('DELETE', '/api/admin/clients/ses-aaaa', { confirm: 'ses-aaaa' }, admin);
+const [stGone, jGone] = await redeem(gone);
+ok('a grant for a client deleted since gives no session', stGone === 401 && !jGone.sessionToken, `${stGone} ${JSON.stringify(jGone)}`);
+ok('and starts none', !OT.mp.has(`active_session:${userIdOf('ses1@x.com')}`));
+const [stLive, jLive] = await redeem(await grantFor('ses-bbbb', 'ses2@x.com'));
+ok('a live client\'s grant still gives a session', stLive === 200 && !!jLive.sessionToken, String(stLive));
+OT.mp.set('session_grant:00000000-0000-4000-8000-000000000001', JSON.stringify({ role: 'admin', clientId: 'agency_demo', provider: 'google', userId: 9001, nonce: nonce('n'), maxAge: 3600 }));
+const [stAdm, jAdm] = await redeem('00000000-0000-4000-8000-000000000001');
+ok('an admin grant is not affected', stAdm === 200 && !!jAdm.sessionToken, String(stAdm));
+ok('a live client\'s session works', (await get('/api/leads', jLive.sessionToken))[0] === 200);
+// The delete's KV list misses the owner (a list that lags), so its session is not ended there
+const realList = OT.list; OT.list = async (o = {}) => (o.prefix === 'email_client:' ? { keys: [], list_complete: true } : realList(o));
+await call('DELETE', '/api/admin/clients/ses-bbbb', { confirm: 'ses-bbbb' }, admin); OT.list = realList;
+ok('(the delete missed this session)', OT.mp.has(`active_session:${userIdOf('ses2@x.com')}`));
+const [stMissed] = await get('/api/leads', jLive.sessionToken);
+ok('a session the delete missed stops working', stMissed === 401, String(stMissed));
+ok('it cannot save settings for the deleted client', (await post('/api/installations', { allowedDomains: ['ses-bbbb.com'] }, jLive.sessionToken))[0] === 401 && !CS.mp.has('client:ses-bbbb'));
+ok('an admin session still works', (await get('/api/leads', jAdm.sessionToken))[0] === 200);
+// A database fault while asking is not "session expired": that reply would sign a live owner out
+const [, jUp] = await redeem(await grantFor('ses-cccc', 'ses3@x.com'));
+const realPrepare = env.DB.prepare; env.DB.prepare = (sql) => { if (/FROM crm_settings WHERE client_id/.test(sql)) throw new Error('D1 down'); return realPrepare(sql); };
+const [stDown] = await get('/api/leads', jUp.sessionToken); env.DB.prepare = realPrepare;
+ok('a database fault in the check is a 500, not a sign-out', stDown === 500, String(stDown));
+ok('and the session works again once the database is back', (await get('/api/leads', jUp.sessionToken))[0] === 200);
+
 // ── A website that has had a trial before is flagged for the admin, not refused ──
 const clientsNow = async () => (await get('/api/admin/clients', admin))[1].clients;
 const earlier = (list, id) => list.find(c => c.clientId === id)?.earlierWebsites;

@@ -509,6 +509,13 @@ async function leadLimitError(env, clientId, included = 0) {
 
 // ─── Session helpers ─────────────────────────────────────────────────────────
 
+// Whether a client still exists: a deletion removes its crm_settings row, and a client ID is never
+// registered again. The database is asked, not KV: a KV read this soon after a write or a delete may
+// not see it.
+async function clientLive(env, clientId) {
+    return !!clientId && !!(await env.DB.prepare('SELECT 1 AS live FROM crm_settings WHERE client_id = ?').bind(clientId).first());
+}
+
 // Create a short-lived grant token in KV — redeemed by client-side JS via fetch.
 // This avoids the iOS Safari ITP bug where cookies set in cross-site redirect
 // responses (OAuth callback → dashboard navigation) are silently discarded.
@@ -566,8 +573,9 @@ const requireAuth = async (c, next) => {
         if (authHeader && authHeader.startsWith('Bearer ')) token = authHeader.slice(7);
     }
     if (!token) return c.json({ error: 'Unauthorized' }, 401);
+    let payload;
     try {
-        const payload = await verifyJWT(token, c.env.JWT_SECRET);
+        payload = await verifyJWT(token, c.env.JWT_SECRET);
         // Single-session enforcement: reject if another login has superseded this one
         if (payload.sessionId) {
             const sessionKey = payload.userId ? `active_session:${payload.userId}` : 'active_session:admin';
@@ -579,11 +587,18 @@ const requireAuth = async (c, next) => {
                 return c.json({ error: 'Your session was ended because you logged in from another device.', kicked: true }, 401);
             }
         }
-        c.set('user', payload);
-        return next();
     } catch {
         return c.json({ error: 'Session expired or invalid. Please log in again.' }, 401);
     }
+    // A session that is not an admin's works only while its client exists. A client's deletion ends its
+    // owners' sessions, but finds them through a KV list that can lag: one it misses ends here. Outside
+    // the catch above on purpose: a database fault is a 500, not a "session expired" that signs the owner out.
+    if (payload.role !== 'admin' && !(await clientLive(c.env, payload.clientId))) {
+        deleteCookie(c, 'session', { httpOnly: true, secure: true, sameSite: 'None', path: '/' });
+        return c.json({ error: 'Session expired or invalid. Please log in again.' }, 401);
+    }
+    c.set('user', payload);
+    return next();
 };
 
 // ─── Global error handler: details go to the logs, never to the caller ───────
@@ -736,8 +751,8 @@ app.post('/api/register-session', async (c) => {
     let setup = null;
     try { setup = JSON.parse(raw); } catch (_) { setup = null; }
     // The token lasts an hour, and the client may have been deleted in that time: no session for a client
-    // that is gone. The database is asked, not KV: a KV read this soon after a sign-up's write may not see it.
-    if (!setup?.clientId || !(await c.env.DB.prepare('SELECT 1 AS live FROM crm_settings WHERE client_id = ?').bind(setup.clientId).first())) {
+    // that is gone (see clientLive).
+    if (!setup?.clientId || !(await clientLive(c.env, setup.clientId))) {
         return c.json({ error: 'Setup session expired.' }, 401);
     }
     const sessionGrant = await signupSessionGrant(c, setup);
@@ -1219,7 +1234,8 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
                 await markEmailUsed(c.env, k.name.slice('email_client:'.length), clientId);
                 await c.env.OAUTH_TOKENS.delete(k.name); owners++;
                 const owner = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(k.name.slice('email_client:'.length)).first().catch(() => null);
-                if (owner && await c.env.OAUTH_TOKENS.get(`active_session:${owner.id}`)) { await c.env.OAUTH_TOKENS.delete(`active_session:${owner.id}`); sessions++; }
+                // Deleted without being read first: a KV read can miss a session that was just started
+                if (owner) { await c.env.OAUTH_TOKENS.delete(`active_session:${owner.id}`); sessions++; }
             }
             cursor = page.list_complete ? null : page.cursor;
         } while (cursor);
@@ -1675,6 +1691,8 @@ app.get('/api/auth/redeem-grant', async (c) => {
     if (!nonce || !(await safeEqual(cleanNonce(c.req.query('nonce')), nonce))) {
         return c.json({ error: 'This sign-in link was started in another browser. Please sign in again.' }, 401);
     }
+    // The grant lasts two minutes, and the client may have been deleted in that time: no session then
+    if (payload.role !== 'admin' && !(await clientLive(c.env, payload.clientId))) return c.json({ error: 'Grant expired or already used' }, 401);
     const sessionToken = await issueSession(c, payload, maxAge);
     return c.json({ success: true, sessionToken });
 });

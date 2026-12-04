@@ -143,6 +143,6 @@ const forged = await mod.signJWT({ role: 'admin', clientId: 'agency_demo', userI
 ok('a session signed with another key is refused', st === 401, st);
 const noClient = await mod.signJWT({ role: 'client', userId: 3 }, 'x');
 [st, t] = await call(noClient, 'GET', '/api/leads');
-ok('a client session with no client sees no one\'s leads', st === 200 && JSON.parse(t).length === 0, `${st} ${t.slice(0, 80)}`);
+ok('a client session with no client is refused', st === 401 && !leak(t), `${st} ${t.slice(0, 80)}`);
 [st, t] = await call(noClient, 'GET', '/api/conversations');
-ok('  nor anyone\'s conversations', st === 403 && !leak(t), `${st} ${t.slice(0, 80)}`);
+ok('  and cannot read conversations', st === 401 && !leak(t), `${st} ${t.slice(0, 80)}`);

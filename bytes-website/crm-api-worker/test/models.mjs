@@ -9,7 +9,9 @@ console.error = () => {};
 
 const db = new DatabaseSync(':memory:');
 db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, social_id TEXT, provider TEXT, email TEXT UNIQUE, name TEXT, picture TEXT, created_at INTEGER);
-INSERT INTO users (id, email) VALUES (7, 'o@acme.com'), (9, 'boss@bytesfx.com');`);
+INSERT INTO users (id, email) VALUES (7, 'o@acme.com'), (9, 'boss@bytesfx.com');
+CREATE TABLE crm_settings (client_id TEXT PRIMARY KEY);
+INSERT INTO crm_settings VALUES ('acme');`);
 const prep = (sql) => { let a = []; const o = { bind: (...x) => { a = x; return o; }, all: async () => ({ results: db.prepare(sql).all(...a) }), first: async () => db.prepare(sql).get(...a) ?? null, run: async () => { const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } }; return o; };
 const kv = new Map([['client:acme', JSON.stringify({ companyName: 'Acme', mode: 'ai' })]]);
 const KV = { get: async k => kv.get(k) ?? null, put: async (k, v) => kv.set(k, v), delete: async k => kv.delete(k), list: async ({ prefix }) => ({ keys: [...kv.keys()].filter(k => k.startsWith(prefix)).map(name => ({ name })), list_complete: true }) };
