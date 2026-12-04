@@ -95,13 +95,13 @@ for (const [email, why] of [['amy@gmail.com', 'without the dots and the tag'], [
 r = await ask('a.my+shop@gmail.com');
 ok('the owner typing their own address is still sent a sign-in link', r.st === 200 && r.j.success === true && r.mails === 1 && /sign-in link/i.test(sent.at(-1).subject), `${r.st} ${JSON.stringify(r.j)} ${sent.at(-1)?.subject}`);
 ok('no em dash in the notice', !/—/.test(mark ? (await ask('amy@gmail.com')).j.error : '—'));
-// Outside Gmail a dot is part of the address; a tag is not
+// Outside Gmail a dot is part of the address, and so is a tag (see the section on providers below)
 r = await signUp('bob.ray@site.com', 'bob-1234');
 ok('(a second sign-up worked)', r.st === 200 && marks().includes('bob.ray@site.com'), `${r.st} ${marks()}`);
 r = await ask('bobray@site.com');
 ok('outside Gmail, an address without the dot is another mailbox and may sign up', r.st === 200 && r.mails === 1 && /create your BytesFX chatbot/i.test(sent.at(-1).subject), `${r.st} ${JSON.stringify(r.j)}`);
 r = await ask('bob.ray+promo@site.com');
-ok('but a tag is dropped everywhere', r.st === 409 && r.j.used === true && r.mails === 0, `${r.st} ${JSON.stringify(r.j)}`);
+ok('and with a tag it is another mailbox too', r.st === 200 && r.mails === 1 && /create your BytesFX chatbot/i.test(sent.at(-1).subject), `${r.st} ${JSON.stringify(r.j)}`);
 
 // ── Deleting the client does not free the email ──────────────────────────────
 [st, j] = await call('DELETE', '/api/admin/clients/amy-1234', { confirm: 'amy-1234' }, admin);
@@ -120,15 +120,15 @@ OT.mp.set('signup_proof:88888888-2222-4333-8444-555555555555', JSON.stringify({ 
 ok('and a proof that was already out creates nothing', st === 409 && j.used === true && !CS.mp.has('client:amy-again') && !OT.mp.has('email_client:a.m.y@gmail.com'), `${st} ${JSON.stringify(j)}`);
 
 // ── Owners from before the marks existed ─────────────────────────────────────
-OT.mp.set('email_client:old.owner@site.com', 'old-1'); CS.mp.set('client:old-1', '{}');
+OT.mp.set('email_client:oldowner@fastmail.com', 'old-1'); CS.mp.set('client:old-1', '{}');
 OT.mp.set('email_client:older@site.com', 'old-2'); CS.mp.set('client:old-2', '{}');
 db.exec("INSERT INTO crm_settings (client_id, plan) VALUES ('old-1','free'),('old-2','free')");
 [st, j] = await call('DELETE', '/api/admin/clients/old-2', { confirm: 'old-2' }, admin);
 ok('deleting a client from before leaves its owner\'s mark', st === 200 && !!OT.mp.get('email_used:older@site.com'), `${st} ${marks()}`);
-ok('(the other one has no mark yet)', !OT.mp.get('email_used:old.owner@site.com'), marks());
+ok('(the other one has no mark yet)', !OT.mp.get('email_used:oldowner@fastmail.com'), marks());
 [st, j] = await get('/api/admin/clients', admin);
-ok('opening the client list marks every owner there is', st === 200 && JSON.parse(OT.mp.get('email_used:old.owner@site.com') || '{}').clientId === 'old-1', `${st} ${marks()}`);
-r = await ask('old.owner+x@site.com');
+ok('opening the client list marks every owner there is', st === 200 && JSON.parse(OT.mp.get('email_used:oldowner@fastmail.com') || '{}').clientId === 'old-1', `${st} ${marks()}`);
+r = await ask('oldowner+x@fastmail.com');
 ok('so a look-alike of an older owner is refused too', r.st === 409 && r.j.used === true, `${r.st} ${JSON.stringify(r.j)}`);
 
 // ── The admin's list, and lifting a mark ─────────────────────────────────────
@@ -155,3 +155,42 @@ ok('and it can sign up again', r.st === 200 && OT.mp.get('email_client:amy@gmail
 // ── Admins ───────────────────────────────────────────────────────────────────
 r = await ask('boss+x@bytesfx.com');
 ok('nothing above made a client it should not have', [...CS.mp.keys()].sort().join() === 'client:amy-5678,client:bob-1234,client:gus-1234,client:old-1', [...CS.mp.keys()].sort().join());
+
+// ── Which spellings are one mailbox: only where the provider says so ────────
+// A tag (name+tag@) reaches name@ at Gmail, Proton, Fastmail and Yandex: their own help pages say so.
+// Anywhere else name+tag@ may be another person's mailbox, so the address is kept whole: dropping the
+// tag would let one person use up another's one sign-up.
+r = await signUp('pat@corp.test', 'pat-1234');
+ok('(a sign-up on a business domain worked)', r.st === 200, `${r.st} ${JSON.stringify(r.j)}`);
+r = await ask('pat+shop@corp.test');
+ok('on any other domain, a tag makes another mailbox, which may sign up', r.st === 200 && r.mails === 1 && /create your BytesFX chatbot/i.test(sent.at(-1).subject), `${r.st} ${JSON.stringify(r.j)}`);
+r = await signUp('quin+team@corp.test', 'quin-1234');
+ok('and a tagged sign-up does not use up the address without the tag', r.st === 200 && (await ask('quin@corp.test')).st === 200 && marks().includes('quin+team@corp.test'), `${r.st} ${marks()}`);
+r = await signUp('ray@outlook.com', 'ray-1234');
+ok('a provider that does not document it is treated like any other domain', r.st === 200 && (await ask('ray+shop@outlook.com')).st === 200, `${r.st}`);
+let n = 0;
+for (const domain of ['gmail.com', 'googlemail.com', 'proton.me', 'protonmail.com', 'protonmail.ch', 'pm.me', 'fastmail.com', 'fastmail.fm', 'yandex.com', 'yandex.ru']) {
+  const name = `tess${++n}`;
+  r = await signUp(`${name}@${domain}`, `tess-${1000 + n}`);
+  const tagged = await ask(`${name}+shop@${domain}`);
+  ok(`at ${domain}, a tag is the same mailbox and is refused`, r.st === 200 && tagged.st === 409 && tagged.j.used === true && tagged.mails === 0, `${r.st} ${tagged.st} ${JSON.stringify(tagged.j)}`);
+}
+r = await signUp('uma+a@proton.me', 'uma-1234');
+ok('the same name at another domain of one provider is another address', r.st === 200 && (await ask('uma@pm.me')).st === 200, `${r.st}`);
+
+// ── Releasing a mark by the key the list shows ───────────────────────────────
+// The admin's list names each mark by its key. A mark left by an older rule (tags dropped everywhere)
+// sits under a key that today's rule would not work out from its address, so release goes by the key,
+// and frees the mailbox's claim under that key too.
+r = await signUp('lee@corp.test', 'lee-1234');
+[st] = await call('DELETE', '/api/admin/clients/lee-1234', { confirm: 'lee-1234' }, admin);
+OT.mp.set('email_used:lee@corp.test', JSON.stringify({ email: 'lee+old@corp.test', clientId: 'lee-1234', at: 1 }));
+[, j] = await get('/api/admin/used-emails', admin);
+const old = (j.emails || []).find(x => x.email === 'lee+old@corp.test');
+ok('(an old mark, listed with its key)', r.st === 200 && st === 200 && old?.key === 'lee@corp.test', `${r.st} ${st} ${JSON.stringify(old)}`);
+[st, j] = await post('/api/admin/used-emails/release', { key: old?.key }, admin);
+ok('an admin releases it by its key', st === 200 && j.success === true && !OT.mp.has('email_used:lee@corp.test'), `${st} ${JSON.stringify(j)}`);
+r = await signUp('lee@corp.test', 'lee-5678');
+ok('and the mailbox can sign up again: its claim went with the mark', r.st === 200, `${r.st} ${JSON.stringify(r.j)}`);
+[st, j] = await post('/api/admin/used-emails/release', { key: 'not-a-key' }, admin);
+ok('a key that is not an address is refused', st === 400, `${st}`);

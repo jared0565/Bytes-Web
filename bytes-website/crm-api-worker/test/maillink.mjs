@@ -136,11 +136,12 @@ ok('  from the Bytes website\'s own sender', sent[0]?.from === 'BytesFX <contact
 ok('  with a way to start for free, on the onboarding page', lastLink() === 'https://web.test/onboarding/' && /Start for free/.test((sent[0]?.html || '')) && /create one for free/i.test((sent[0]?.html || '')), lastLink());
 ok('  no link that signs in or signs up, and none is kept', !/email_signin=|email_token=/.test((sent[0]?.html || '')) && links() === linksBefore, `${links()} vs ${linksBefore}`);
 ok('  and it says what to do if it was not asked for, with no em dash', /did not ask/i.test((sent[0]?.html || '')) && !/—/.test((sent[0]?.subject || '') + (sent[0]?.html || '')));
-// Another spelling of a mailbox that has signed up (erin above): it cannot start a second trial,
-// so its email does not offer one. (A new hour: erin's mailbox had its three links above.)
+// Another spelling of a mailbox that has signed up (a deleted client's, on Gmail, where tags and dots
+// reach one inbox): it cannot start a second trial, so its email does not offer one.
+OT.mp.set('email_used:fay@gmail.com', JSON.stringify({ email: 'fay@gmail.com', clientId: 'fay-0000', at: 1 }));
 anHourLater(); sent.length = 0;
-[st, j] = await post('/api/auth/email-link', { email: 'erin+shop@example.com' });
-ok('another spelling of a used mailbox gets the same reply and the email', st === 200 && j.success === true && sent.length === 1 && sent[0].to === 'erin+shop@example.com' && /no chatbot uses this address/i.test((sent[0]?.html || '')), `${st} ${sent.length}`);
+[st, j] = await post('/api/auth/email-link', { email: 'f.ay+shop@gmail.com' });
+ok('another spelling of a used mailbox gets the same reply and the email', st === 200 && j.success === true && sent.length === 1 && sent[0].to === 'f.ay+shop@gmail.com' && /no chatbot uses this address/i.test((sent[0]?.html || '')), `${st} ${sent.length}`);
 ok('  without the free-trial offer', !/for free/i.test((sent[0]?.html || '')) && !/href=/.test((sent[0]?.html || '')), sent[0]?.html);
 // The mail service is down: the page still gets the same reply
 mailWorks = false; sent.length = 0;
@@ -164,7 +165,7 @@ sent.length = 0; linksBefore = links();
 [st, j] = await post('/api/auth/email-link', { email: 'Boss@bytesfx.com' });
 ok('an admin address gets the same reply', st === 200 && j.success === true, `${st} ${JSON.stringify(j)}`);
 ok('  and is never sent a sign-in link: no link is made', links() === linksBefore && !/email_signin=|email_token=|href=/.test(sent[0]?.html || ''), `${links()} vs ${linksBefore}`);
-const usedMail = await (async () => { const at = sent.length; await post('/api/auth/email-link', { email: 'erin+admincheck@example.com' }); return sent.splice(at)[0]; })();
+const usedMail = await (async () => { const at = sent.length; await post('/api/auth/email-link', { email: 'fay+admincheck@gmail.com' }); return sent.splice(at)[0]; })();
 ok('  its email is the one a used address gets, word for word', sent.length === 1 && sent[0].to === 'boss@bytesfx.com' && sent[0].subject === usedMail?.subject && sent[0].html === usedMail?.html, `${sent.length} ${sent[0]?.subject}`);
 ok('  with nothing that says admin', !/admin|authenticator|two-factor|2FA/i.test((sent[0]?.subject || '') + (sent[0]?.html || '')));
 mailWorks = false;
@@ -240,6 +241,12 @@ anHourLater();
 const spellings = [];
 for (const e of ['lim@gmail.com', 'lim+1@gmail.com', 'l.im+2@gmail.com', 'lim+3@googlemail.com']) spellings.push((await post('/api/auth/email-link', { email: e }))[0]);
 ok('four spellings of one mailbox get three emails', spellings.join() === '200,200,200,429', spellings.join());
+// Elsewhere a tag may be another mailbox, but this count still treats tags as one: at worst a few people
+// share a limit, and nobody's inbox can be flooded through +1, +2, +3.
+anHourLater();
+const tags = [];
+for (const e of ['cap@corp.test', 'cap+1@corp.test', 'cap+2@corp.test', 'cap+3@corp.test']) tags.push((await post('/api/auth/email-link', { email: e }))[0]);
+ok('on any domain, four tags of one address still get three emails', tags.join() === '200,200,200,429', tags.join());
 
 // ── A Facebook sign-in is not proof of an email, and makes no user record ────
 // Facebook does not say whether an account's email is confirmed, so the address could be anyone's.
