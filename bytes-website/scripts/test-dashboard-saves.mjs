@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
 // The Bot Mode notes and the sign-in link screen are modules: imported, not lifted
 import { cbModeNote, CB_MODE_NOTES, CB_MODE_NOTES_MODEL_HIDDEN } from '../public/dashboard/mode-notes.js';
 import { makeSigninLink } from '../public/dashboard/signin-link.js';
+// So is the Bytes website settings form
+import { makeSiteForm } from '../public/dashboard/site-form.js';
 
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dashboard', 'main.js'), 'utf8');
 const lift = (re, what) => { const m = source.match(re); assert.ok(m, `${what} was not found in dashboard/main.js`); return m[0]; };
@@ -36,8 +38,9 @@ function element() {
   };
 }
 
-// Runs lifted code in a stand-in page. `fail` lists the address fragments whose GET answers 500.
-function page(code, locals, extra = {}) {
+// A stand-in page and API. `fail` lists the address fragments whose GET answers 500. `scope` answers
+// for every name the dashboard code uses: the ones in `known`, and an empty stand-in for any other.
+function standIn(extra = {}, locals = []) {
   const els = new Map();
   const byId = (id) => { if (!els.has(id)) els.set(id, element()); return els.get(id); };
   const posts = [];
@@ -60,8 +63,14 @@ function page(code, locals, extra = {}) {
     get: (t, k) => (k in t ? t[k] : k in globalThis ? globalThis[k] : (t[k] = typeof k === 'string' && /^(config|whiteLabel|saveConfig)/.test(k) ? element() : () => {})),
     set: (t, k, v) => { t[k] = v; return true; },
   });
+  return { scope, known, byId, posts, state };
+}
+
+// Runs lifted code in a stand-in page
+function page(code, locals, extra = {}) {
+  const p = standIn(extra, locals), scope = p.scope;
   const out = new Function('scope', `with (scope) { ${code}\n return { ${locals.join(', ')} }; }`)(scope);
-  return { out, known, byId, posts, state };
+  return { out, ...p };
 }
 
 test('Manage Clients: a client whose settings failed to load is not saved with the previous client\'s values', async () => {
@@ -120,7 +129,13 @@ test('Campaign settings (client): nothing is saved when the campaign settings di
   assert.deepEqual(p.posts, []);
 });
 
-const siteForm = () => page(`${flag('siteFormLoaded')}\n${fn('loadSiteSettings')}\n${handler("document.getElementById('site-save-btn')?")}`, ['loadSiteSettings']);
+// The module is given the page's pieces by name, as main.js gives them
+const siteForm = () => {
+  const p = standIn();
+  const out = makeSiteForm(p.scope);
+  out.wireSiteSave();
+  return { out, ...p };
+};
 
 test('Bytes website settings: saving works after a good load, and not after a failed one', async () => {
   let p = siteForm();
@@ -373,5 +388,20 @@ test('main.js builds the sign-in link screen from the module, before the code th
   assert.match(source, /^wireLoginNotice\(\);\r?$/m);
   assert.match(source, /^wireSigninLinkForm\(\);\r?$/m);
   for (const own of ['function showLoginNotice', 'function showEmailSignin', 'This link has expired', "getElementById('email-signin-form')", 'function cbModeNote', 'const CB_MODE_NOTES'])
+    assert.ok(!source.includes(own), `main.js still has its own "${own}"`);
+});
+
+test('the page hands the website settings form to main.js, which builds it from its own pieces', async () => {
+  globalThis.window = {};
+  // A fresh copy: Node runs a module once, and an earlier test has already run this one
+  await import('../public/dashboard/modules.js?site-form');
+  assert.equal(globalThis.window.makeSiteForm, makeSiteForm);
+  delete globalThis.window;
+  assert.match(source, /^const siteForm = makeSiteForm\(\{\r?$/m);
+  assert.match(source, /^function loadSiteSettings\(\) \{ return siteForm\.loadSiteSettings\(\); \}\r?$/m);
+  assert.match(source, /^siteForm\.wireSiteSave\(\);\r?$/m);
+  // The live model list is read when the form loads, not when it is built
+  assert.match(source, /^    get modelCatalog\(\) \{ return modelCatalog; \},\r?$/m);
+  for (const own of ['siteFormLoaded', "getElementById('site-save-btn')", 'Website settings saved.'])
     assert.ok(!source.includes(own), `main.js still has its own "${own}"`);
 });
