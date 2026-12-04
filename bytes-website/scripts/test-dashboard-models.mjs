@@ -5,8 +5,8 @@
 // for a model that is no longer listed, the next save of that form, for any reason, would silently
 // replace the saved model with the default.
 //
-// dashboard/main.js is a browser script, not a module, so this test lifts populateModelSelect out of
-// the file and runs it against a small stand-in for a <select>.
+// The pickers are built in dashboard/model-pickers.js, a module: this test imports it and runs it
+// against a small stand-in for a <select>. main.js, a plain script, reaches it through modules.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -14,10 +14,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dashboard', 'main.js'), 'utf8');
-const match = source.match(/^function populateModelSelect\(select, savedValue[^)]*\) \{\r?\n[\s\S]*?^\}/m);
-assert.ok(match, 'populateModelSelect was not found in dashboard/main.js');
-const fallbackMatch = source.match(/^function pmFillFallback\(select, saved, builtIn\) \{\r?\n[\s\S]*?^\}/m);
-assert.ok(fallbackMatch, 'pmFillFallback was not found in dashboard/main.js');
 
 class FakeOption { constructor(text, value) { this.text = text; this.value = value; this.disabled = false; } get textContent() { return this.text; } set textContent(t) { this.text = t; } }
 class FakeGroup { constructor() { this.label = ''; this.children = []; } appendChild(o) { this.children.push(o); } }
@@ -40,18 +36,19 @@ const catalog = {
   ],
 };
 
-function lift() {
-  return new Function('modelCatalog', 'document', 'Option', 'formatPrice', `${match[0]}\n${fallbackMatch[0]}; return { populate: populateModelSelect, fillFallback: pmFillFallback };`)(
-    catalog, { createElement: () => new FakeGroup() }, FakeOption, (n) => `$${n}`);
-}
+// The module builds its entries with the page's own `document` and `Option`
+globalThis.document = { createElement: () => new FakeGroup() };
+globalThis.Option = FakeOption;
+const { fillModelSelect, fillFallbackSelect } = await import('../public/dashboard/model-pickers.js');
+
 function fill(savedValue, ...rest) {
   const select = new FakeSelect();
-  lift().populate(select, savedValue, ...rest);
+  fillModelSelect(catalog, select, savedValue, ...rest);
   return select;
 }
 function fillFallback(saved) {
   const select = new FakeSelect();
-  lift().fillFallback(select, saved, 'Built-in: House Backup');
+  fillFallbackSelect(catalog, select, saved, 'Built-in: House Backup');
   return select;
 }
 
@@ -97,7 +94,7 @@ test('a listed model is never added twice', () => {
 test('a picker given its own list shows only those models, in the same format', () => {
   const select = fill('', [catalog.models[0]]);
   assert.deepEqual(select.options.map(o => o.value), ['', 'house-default']);
-  assert.equal(select.options[1].text, 'House Default: $1 in / $2 out per 1M tokens');
+  assert.equal(select.options[1].text, 'House Default: $1.00 in / $2.00 out per 1M tokens');
 });
 
 test('a fallback picker lists only the fallback models, grouped and priced like every other picker', () => {
@@ -105,7 +102,7 @@ test('a fallback picker lists only the fallback models, grouped and priced like 
   const select = fillFallback('');
   assert.deepEqual(select.options.map(o => o.value), ['', 'house-default']);
   assert.equal(select.options[0].text, 'Built-in: House Backup');
-  assert.equal(select.options[1].text, 'House Default: $1 in / $2 out per 1M tokens');
+  assert.equal(select.options[1].text, 'House Default: $1.00 in / $2.00 out per 1M tokens');
   assert.deepEqual(select.children.filter(n => n instanceof FakeGroup).map(g => g.label), ['House']);
   assert.equal(select.value, '');
 });
@@ -142,4 +139,20 @@ test('a price nobody has verified is marked in the list', () => {
   catalog.models.pop();
   assert.match(options.find(o => o.value === 'house-new').text, /price not verified/);
   assert.doesNotMatch(options.find(o => o.value === 'house-default').text, /not verified/);
+});
+
+test('the page hands the picker functions to main.js', async () => {
+  globalThis.window = {};
+  await import('../public/dashboard/modules.js');
+  assert.equal(globalThis.window.fillModelSelect, fillModelSelect);
+  assert.equal(globalThis.window.fillFallbackSelect, fillFallbackSelect);
+  delete globalThis.window;
+});
+
+// main.js keeps the two names its forms call, and each only passes the live model list on
+test('main.js passes its model list to the module and builds no picker of its own', () => {
+  assert.match(source, /^function populateModelSelect\(select, savedValue, models\) \{ fillModelSelect\(modelCatalog, select, savedValue, models\); \}\r?$/m);
+  assert.match(source, /^function pmFillFallback\(select, saved, builtIn\) \{ fillFallbackSelect\(modelCatalog, select, saved, builtIn\); \}\r?$/m);
+  assert.ok(!source.includes('(no longer listed)'), 'main.js still builds picker entries itself');
+  assert.ok(!source.includes("createElement('optgroup')"), 'main.js still builds picker groups itself');
 });
