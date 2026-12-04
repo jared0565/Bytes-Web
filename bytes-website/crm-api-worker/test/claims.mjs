@@ -48,6 +48,8 @@ const tokenIn = (m) => { try { return new URL(m.html.match(/href="([^"]+)"/)[1])
 const anHourLater = () => [...OT.mp.keys()].filter(k => k.startsWith('rl:')).forEach(k => OT.mp.delete(k));
 // Asks for a sign-up link. Returns the status, the reply and how many emails went out.
 const ask = async (email) => { anHourLater(); const n = sent.length; const [st, j] = await post('/api/signup/email-link', { email }); return { st, j, mails: sent.length - n }; };
+// A used mailbox gets the reply any address gets, and the notice by email in place of a link
+const toldUsed = async (email) => { const r = await ask(email); return r.st === 200 && r.mails === 1 && /already been used/i.test(sent.at(-1).html) && !tokenIn(sent.at(-1)); };
 const admin = await mod.signJWT({ role: 'admin' }, 'x');
 await get('/api/leads', admin); // creates the sales tables a client deletion clears
 
@@ -90,7 +92,7 @@ ok('a deleted client ID cannot be registered again', (await reg('gone-aaaa', 'br
 
 OT.mp.set('email_used:old@x.com', JSON.stringify({ email: 'old@x.com', clientId: 'gone', at: 1 }));
 db.exec("INSERT INTO crm_settings (client_id) VALUES ('legacy-1111')");
-ok('account from before the table is still refused', (await ask('old@x.com')).st === 409 && (await reg('legacy-1111', 'legacy.com', await proofFor('fourth@x.com')))[0] === 409);
+ok('account from before the table is still refused', await toldUsed('old@x.com') && (await reg('legacy-1111', 'legacy.com', await proofFor('fourth@x.com')))[0] === 409);
 ok('a sign-up that fails on a taken ID leaves the existing client whole', has('legacy-1111') && rows('legacy-1111') === 0);
 
 const realPut = CS.put; CS.put = async () => { throw new Error('KV down'); };
@@ -117,7 +119,7 @@ await call('DELETE', '/api/admin/clients/tok-bbbb', { confirm: 'tok-bbbb' }, adm
 const late = await post('/api/register-session', { setupToken: doomed[1].setupToken });
 ok('a setup token for a deleted client gives no session', late[0] === 401 && !late[1].sessionGrant, `${late[0]} ${JSON.stringify(late[1])}`);
 ok('and it is used up all the same', !OT.mp.has(`setup:${doomed[1].setupToken}`));
-ok('the mailbox stays used after the delete', (await ask('tok2@x.com')).st === 409);
+ok('the mailbox stays used after the delete', await toldUsed('tok2@x.com'));
 await post('/api/admin/used-emails/release', { email: 'tok2@x.com' }, admin);
 ok('a released mailbox can register again', (await reg('tok-cccc', 'tok2.com', await proofFor('tok2@x.com')))[0] === 200);
 ok('releasing never frees the client ID', (await reg('tok-bbbb', 'tok3.com', await proofFor('tok3@x.com')))[0] === 409);

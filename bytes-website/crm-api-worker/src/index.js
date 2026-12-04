@@ -979,6 +979,13 @@ async function sendNoAccountEmail(env, email, { noTrial = false } = {}) {
         <p>If you have a chatbot, sign in with the email address you signed up with.</p>${start}`);
 }
 
+// To an address that asked for a sign-up link and has been used before: the notice the page used to
+// show. It goes to the mailbox, so only its owner learns that the address was used.
+async function sendUsedAddressEmail(env, email) {
+    return sendSigninRequestEmail(env, email, 'used-address', `
+        <p>Someone asked to create a BytesFX chatbot with this email address. ${USED_EMAIL_ERROR}</p>`);
+}
+
 // "Your BytesFX sign-in request", from the Bytes website's own sender. A failed send is only logged:
 // the page's reply never changes.
 async function sendSigninRequestEmail(env, email, what, body) {
@@ -1019,20 +1026,20 @@ async function emailLinkRequest(c) {
 
 // The onboarding page: "email me a link". An owner who types their own address is sent a sign-in
 // link in place of a sign-up link, with the same reply as a new address gets. An admin address is
-// sent nothing. Any other address that has been used before is told so at once (the owner's choice:
-// a notice on the page, not an email), which does tell the asker that the address is known to us.
-// The limit of five requests an hour from one network bounds how far that can be probed.
+// sent nothing. Any other address that has been used before is told so by email, again with the same
+// reply: the page never says whether an address is known to us, only its mailbox does.
 app.post('/api/signup/email-link', async (c) => {
     const { email, body, refuse } = await emailLinkRequest(c);
     if (refuse) return refuse;
     if (isAdminEmail(c.env, email)) return c.json({ success: true });
     const existing = await clientForEmail(c.env, email);
-    if (!existing && await emailUsed(c.env, email)) return c.json({ error: USED_EMAIL_ERROR, used: true }, 409);
+    const used = !existing && await emailUsed(c.env, email);
     // The ad tag the visitor arrived with rides in the link's entry: the link may be opened on another device
     const quiet = asksNotToTrack(c);
     const source = quiet ? '' : tagText(body.source, 60), campaign = quiet ? '' : tagText(body.campaign, 80);
     const sent = existing
         ? await sendEmailLink(c.env, 'signin', email)
+        : used ? await sendUsedAddressEmail(c.env, email)
         : await sendEmailLink(c.env, 'signup', email, { ...(source && { source }), ...(campaign && { campaign }) });
     if (!sent.ok) return c.json({ error: 'We could not send the email just now. Please try again later.' }, 502);
     return c.json({ success: true });
