@@ -5,8 +5,9 @@ import { formatPrice, modelPriceNotes, modelMoveNote } from './model-prices.js';
 import { fillModelSelect, fillFallbackSelect } from './model-pickers.js';
 import { CB_MODE_NOTES, CB_MODE_NOTES_MODEL_HIDDEN, cbModeNote } from './mode-notes.js';
 import { makeSigninLink } from './signin-link.js';
+import { makeSiteForm } from './site-form.js';
 
 Object.assign(window, {
     formatPrice, modelPriceNotes, modelMoveNote, fillModelSelect, fillFallbackSelect,
-    CB_MODE_NOTES, CB_MODE_NOTES_MODEL_HIDDEN, cbModeNote, makeSigninLink,
+    CB_MODE_NOTES, CB_MODE_NOTES_MODEL_HIDDEN, cbModeNote, makeSigninLink, makeSiteForm,
 });
