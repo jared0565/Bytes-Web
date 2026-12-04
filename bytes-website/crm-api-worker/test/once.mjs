@@ -7,7 +7,8 @@
 //   - no provider sign-in gives a proof; only the confirmed link does;
 //   - a sign-up leaves a mark that outlives the client, kept under one form of the address, so the
 //     other spellings of the same mailbox count as used too;
-//   - a used address is told so at once, with no email;
+//   - a used address gets the reply any address gets, and is told by email: only the mailbox's owner
+//     learns that it was used;
 //   - an admin can see the marks and lift one.
 import { DatabaseSync } from 'node:sqlite';
 const mod = await import('./src/index.js');
@@ -51,6 +52,13 @@ const marks = () => [...OT.mp.keys()].filter(k => k.startsWith('email_used:')).m
 const proofs = () => [...OT.mp.keys()].filter(k => k.startsWith('signup_proof:')).length;
 // Asks for a link. Returns the status, the reply and how many emails went out.
 const ask = async (email) => { anHourLater(); const n = sent.length; const [st, j] = await post('/api/signup/email-link', { email }); return { st, j, mails: sent.length - n }; };
+// What the page is told is the same for every address. Which email went out tells them apart:
+const reply = (r) => `${r.st} ${JSON.stringify(r.j)}`;
+// a sign-up link for an address that may sign up,
+const fresh = (r) => r.st === 200 && r.j.success === true && r.mails === 1 && /create your BytesFX chatbot/i.test(sent.at(-1).subject) && !!tokenIn(sent.at(-1));
+// and for a used one the notice, to that address, with no link in it
+const toldByEmail = (r, to) => r.st === 200 && r.j.success === true && r.j.used === undefined && r.mails === 1 && sent.at(-1).to === to.toLowerCase()
+  && /already been used to create a BytesFX chatbot/i.test(sent.at(-1).html) && !/href=|email_token=|email_signin=/.test(sent.at(-1).html);
 // The whole sign-up for one address: link, confirm, register
 const signUp = async (email, clientId) => {
   const a = await ask(email);
@@ -90,11 +98,17 @@ ok('the mark is kept under one form of the address, with the address as typed an
 // ── Other spellings of the same mailbox ──────────────────────────────────────
 for (const [email, why] of [['amy@gmail.com', 'without the dots and the tag'], ['a.m.y@gmail.com', 'other dots'], ['amy+two@gmail.com', 'another tag'], ['AMY@googlemail.com', 'Gmail\'s other domain']]) {
   r = await ask(email);
-  ok(`a look-alike is told at once that the address is used, and sent nothing (${why})`, r.st === 409 && r.j.used === true && /already been used/i.test(r.j.error) && r.mails === 0, `${email}: ${r.st} ${JSON.stringify(r.j)} mails ${r.mails}`);
+  ok(`a look-alike is told by email that the address is used, and sent no link (${why})`, toldByEmail(r, email), `${email}: ${reply(r)} mails ${r.mails} ${sent.at(-1)?.subject}`);
 }
 r = await ask('a.my+shop@gmail.com');
 ok('the owner typing their own address is still sent a sign-in link', r.st === 200 && r.j.success === true && r.mails === 1 && /sign-in link/i.test(sent.at(-1).subject), `${r.st} ${JSON.stringify(r.j)} ${sent.at(-1)?.subject}`);
-ok('no em dash in the notice', !/—/.test(mark ? (await ask('amy@gmail.com')).j.error : '—'));
+const usedReply = await ask('amy@gmail.com'), usedMail = sent.at(-1), freshReply = await ask('never-seen@site.com');
+ok('the page is told the same for a used address as for one never seen', reply(usedReply) === reply(freshReply) && fresh(freshReply), `${reply(usedReply)} | ${reply(freshReply)}`);
+ok('the notice says someone asked, and that the address cannot be used again', /Someone asked to create a BytesFX chatbot with this email address\./.test(usedMail?.html || '') && /It cannot be used to create another\./.test(usedMail?.html || ''), usedMail?.html?.slice(0, 80));
+ok('no em dash in the notice', !!usedMail && !/—/.test(usedMail.subject + usedMail.html));
+// The limit of three emails an hour to one mailbox counts the notice too
+{ anHourLater(); const codes = []; for (const e of ['amy@gmail.com', 'amy+1@gmail.com', 'amy+2@gmail.com', 'amy+3@gmail.com']) codes.push((await post('/api/signup/email-link', { email: e }))[0]);
+  ok('a used mailbox is sent at most three notices an hour, whatever the spelling', codes.join() === '200,200,200,429', codes.join()); }
 // Outside Gmail a dot is part of the address, and so is a tag (see the section on providers below)
 r = await signUp('bob.ray@site.com', 'bob-1234');
 ok('(a second sign-up worked)', r.st === 200 && marks().includes('bob.ray@site.com'), `${r.st} ${marks()}`);
@@ -108,9 +122,9 @@ ok('and with a tag it is another mailbox too', r.st === 200 && r.mails === 1 && 
 ok('(the client is deleted, and its sign-in link with it)', st === 200 && !OT.mp.has('email_client:a.my+shop@gmail.com') && !CS.mp.has('client:amy-1234'), `${st} ${JSON.stringify(j)}`);
 ok('the mark outlives the client', !!OT.mp.get('email_used:amy@gmail.com'), marks());
 r = await ask('a.my+shop@gmail.com');
-ok('the same address cannot ask for a sign-up link again', r.st === 409 && r.j.used === true && r.mails === 0, `${r.st} ${JSON.stringify(r.j)}`);
+ok('the same address cannot ask for a sign-up link again', toldByEmail(r, 'a.my+shop@gmail.com'), `${reply(r)} ${sent.at(-1)?.subject}`);
 r = await ask('amy@gmail.com');
-ok('nor can a look-alike of it', r.st === 409 && r.j.used === true && r.mails === 0, `${r.st} ${JSON.stringify(r.j)}`);
+ok('nor can a look-alike of it', toldByEmail(r, 'amy@gmail.com'), `${reply(r)} ${sent.at(-1)?.subject}`);
 // A link sent before the address was used, and a proof left over from before
 OT.mp.set('email_link:77777777-2222-4333-8444-555555555555', JSON.stringify({ kind: 'signup', email: 'amy+late@gmail.com' }));
 [st, j] = await post('/api/signup/email-confirm', { token: '77777777-2222-4333-8444-555555555555', nonce: nonce('a') });
@@ -129,7 +143,7 @@ ok('(the other one has no mark yet)', !OT.mp.get('email_used:oldowner@fastmail.c
 [st, j] = await get('/api/admin/clients', admin);
 ok('opening the client list marks every owner there is', st === 200 && JSON.parse(OT.mp.get('email_used:oldowner@fastmail.com') || '{}').clientId === 'old-1', `${st} ${marks()}`);
 r = await ask('oldowner+x@fastmail.com');
-ok('so a look-alike of an older owner is refused too', r.st === 409 && r.j.used === true, `${r.st} ${JSON.stringify(r.j)}`);
+ok('so a look-alike of an older owner is refused too', toldByEmail(r, 'oldowner+x@fastmail.com'), `${reply(r)} ${sent.at(-1)?.subject}`);
 
 // ── The admin's list, and lifting a mark ─────────────────────────────────────
 [st, j] = await get('/api/admin/used-emails', client);
@@ -165,18 +179,18 @@ ok('(a sign-up on a business domain worked)', r.st === 200, `${r.st} ${JSON.stri
 r = await ask('pat+shop@corp.test');
 ok('on any other domain, a tag makes another mailbox, which may sign up', r.st === 200 && r.mails === 1 && /create your BytesFX chatbot/i.test(sent.at(-1).subject), `${r.st} ${JSON.stringify(r.j)}`);
 r = await signUp('quin+team@corp.test', 'quin-1234');
-ok('and a tagged sign-up does not use up the address without the tag', r.st === 200 && (await ask('quin@corp.test')).st === 200 && marks().includes('quin+team@corp.test'), `${r.st} ${marks()}`);
+ok('and a tagged sign-up does not use up the address without the tag', r.st === 200 && fresh(await ask('quin@corp.test')) && marks().includes('quin+team@corp.test'), `${r.st} ${marks()}`);
 r = await signUp('ray@outlook.com', 'ray-1234');
-ok('a provider that does not document it is treated like any other domain', r.st === 200 && (await ask('ray+shop@outlook.com')).st === 200, `${r.st}`);
+ok('a provider that does not document it is treated like any other domain', r.st === 200 && fresh(await ask('ray+shop@outlook.com')), `${r.st}`);
 let n = 0;
 for (const domain of ['gmail.com', 'googlemail.com', 'proton.me', 'protonmail.com', 'protonmail.ch', 'pm.me', 'fastmail.com', 'fastmail.fm', 'yandex.com', 'yandex.ru']) {
   const name = `tess${++n}`;
   r = await signUp(`${name}@${domain}`, `tess-${1000 + n}`);
   const tagged = await ask(`${name}+shop@${domain}`);
-  ok(`at ${domain}, a tag is the same mailbox and is refused`, r.st === 200 && tagged.st === 409 && tagged.j.used === true && tagged.mails === 0, `${r.st} ${tagged.st} ${JSON.stringify(tagged.j)}`);
+  ok(`at ${domain}, a tag is the same mailbox and is refused`, r.st === 200 && toldByEmail(tagged, `${name}+shop@${domain}`), `${r.st} ${reply(tagged)} ${sent.at(-1)?.subject}`);
 }
 r = await signUp('uma+a@proton.me', 'uma-1234');
-ok('the same name at another domain of one provider is another address', r.st === 200 && (await ask('uma@pm.me')).st === 200, `${r.st}`);
+ok('the same name at another domain of one provider is another address', r.st === 200 && fresh(await ask('uma@pm.me')), `${r.st}`);
 
 // ── Releasing a mark by the key the list shows ───────────────────────────────
 // The admin's list names each mark by its key. A mark left by an older rule (tags dropped everywhere)
