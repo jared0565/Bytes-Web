@@ -5,27 +5,25 @@
 // at that point would replace the stored company name, bot instructions, websites and follow-up
 // settings with those wrong values, and the API keeps whatever it is sent.
 //
-// dashboard/main.js is a browser script, not a module, so this test lifts the load functions and the
-// save handlers out of the file and runs them against stand-ins for the page and the API.
+// dashboard/main.js is a browser script, not a module. The forms are modules that main.js builds from
+// its own pieces, so this test imports them and builds each one from stand-ins for the page and the API.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// The Bot Mode notes and the sign-in link screen are modules: imported, not lifted
+// The Bot Mode notes and the sign-in link screen
 import { cbModeNote, CB_MODE_NOTES, CB_MODE_NOTES_MODEL_HIDDEN } from '../public/dashboard/mode-notes.js';
 import { makeSigninLink } from '../public/dashboard/signin-link.js';
-// So is the Bytes website settings form
+// The Bytes website settings form
 import { makeSiteForm } from '../public/dashboard/site-form.js';
-// And the client's own Chatbot page forms
+// The client's own Chatbot page forms
 import { makeClientForms } from '../public/dashboard/client-forms.js';
+// The chatbot settings in the Manage Clients drawer
+import { makeClientEditor } from '../public/dashboard/client-editor.js';
 
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dashboard', 'main.js'), 'utf8');
-const lift = (re, what) => { const m = source.match(re); assert.ok(m, `${what} was not found in dashboard/main.js`); return m[0]; };
-const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const fn = (name) => lift(new RegExp(`^async function ${name}\\([^)]*\\) \\{\\r?\\n[\\s\\S]*?^\\}`, 'm'), name);
-const handler = (head) => lift(new RegExp(`^${esc(head)}\\.addEventListener\\('click', async \\(\\) => \\{\\r?\\n[\\s\\S]*?^\\}\\);`, 'm'), `the ${head} click handler`);
 
 function element() {
   return {
@@ -39,8 +37,8 @@ function element() {
 }
 
 // A stand-in page and API. `fail` lists the address fragments whose GET answers 500. `scope` answers
-// for every name the dashboard code uses: the ones in `known`, and an empty stand-in for any other.
-function standIn(extra = {}, locals = []) {
+// for every name a module asks the page for: the ones in `known`, and an empty stand-in for any other.
+function standIn(extra = {}) {
   const els = new Map();
   const byId = (id) => { if (!els.has(id)) els.set(id, element()); return els.get(id); };
   const posts = [];
@@ -59,22 +57,23 @@ function standIn(extra = {}, locals = []) {
     mcbEl: byId, ...extra,
   };
   const scope = new Proxy(known, {
-    has: (t, k) => typeof k === 'string' && !locals.includes(k),
     get: (t, k) => (k in t ? t[k] : k in globalThis ? globalThis[k] : (t[k] = typeof k === 'string' && /^(config|whiteLabel|saveConfig)/.test(k) ? element() : () => {})),
     set: (t, k, v) => { t[k] = v; return true; },
   });
   return { scope, known, byId, posts, state };
 }
 
-// Runs lifted code in a stand-in page
-function page(code, locals, extra = {}) {
-  const p = standIn(extra, locals), scope = p.scope;
-  const out = new Function('scope', `with (scope) { ${code}\n return { ${locals.join(', ')} }; }`)(scope);
+// The module is given the page's pieces by name, as main.js gives them. MCB is the page's record of the
+// client that is open: main.js holds it, and the editor fills it in.
+const clientEditor = () => {
+  const p = standIn({ MCB: { cid: '', plan: 'free', inTrial: false, loaded: false } });
+  const out = makeClientEditor(p.scope);
+  out.wireConfigSave();
   return { out, ...p };
-}
+};
 
 test('Manage Clients: a client whose settings failed to load is not saved with the previous client\'s values', async () => {
-  const p = page(`const MCB = { cid: '', plan: 'free', inTrial: false, loaded: false };\n${fn('mcbLoad')}\n${handler('saveConfigBtn')}`, ['MCB', 'mcbLoad']);
+  const p = clientEditor();
   const save = () => p.known.saveConfigBtn.listeners.click();
   // Control: a client that loaded can be saved
   await p.out.mcbLoad('acme');
@@ -92,7 +91,7 @@ test('Manage Clients: a client whose settings failed to load is not saved with t
 });
 
 test('Manage Clients: a failed load of the campaign settings also blocks the save', async () => {
-  const p = page(`const MCB = { cid: '', plan: 'free', inTrial: false, loaded: false };\n${fn('mcbLoad')}\n${handler('saveConfigBtn')}`, ['MCB', 'mcbLoad']);
+  const p = clientEditor();
   p.state.fail = ['/api/crm-settings'];
   await p.out.mcbLoad('acme');
   await p.known.saveConfigBtn.listeners.click();
@@ -158,7 +157,7 @@ test('Bytes website settings: saving works after a good load, and not after a fa
 // An admin can hide a client's AI model from that client. The switch reads "Show the AI model to
 // this client", so the setting saved is its opposite.
 test('Manage Clients: the "show the AI model" switch is saved as hideModel', async () => {
-  const p = page(`const MCB = { cid: '', plan: 'free', inTrial: false, loaded: false };\n${fn('mcbLoad')}\n${handler('saveConfigBtn')}`, ['MCB', 'mcbLoad']);
+  const p = clientEditor();
   const save = () => p.known.saveConfigBtn.listeners.click();
   await p.out.mcbLoad('acme');
   assert.equal(p.byId('config-show-model').checked, true, 'a client with no setting is shown the model');
@@ -431,4 +430,28 @@ test('a load of the Chatbot page replaces the client that main.js holds', async 
   const p = clientForms();
   await p.out.loadChatbotView();
   assert.equal(p.known.installationData.clientId, 'acme');
+});
+
+test('the page hands the Manage Clients editor to main.js, which builds it from its own pieces', async () => {
+  globalThis.window = {};
+  // A fresh copy: Node runs a module once, and an earlier test has already run this one
+  await import('../public/dashboard/modules.js?client-editor');
+  assert.equal(globalThis.window.makeClientEditor, makeClientEditor);
+  delete globalThis.window;
+  assert.match(source, /^const clientEditor = makeClientEditor\(\{\r?$/m);
+  assert.match(source, /^function mcbLoad\(cid\) \{ return clientEditor\.mcbLoad\(cid\); \}\r?$/m);
+  assert.match(source, /^clientEditor\.wireConfigSave\(\);\r?$/m);
+  // The live model list and the "testing the model" line are read when they are used, not when the editor is built
+  assert.match(source, /^    get modelCatalog\(\) \{ return modelCatalog; \}, get MODEL_TEST_STATUS\(\) \{ return MODEL_TEST_STATUS; \},\r?$/m);
+  for (const own of ['saveConfigBtn.addEventListener', 'Chatbot settings saved.', 'another client was opened meanwhile'])
+    assert.ok(!source.includes(own), `main.js still has its own "${own}"`);
+});
+
+test('a load in Manage Clients fills in the open client that main.js holds', async () => {
+  const p = clientEditor();
+  await p.out.mcbLoad('acme');
+  assert.deepEqual({ cid: p.known.MCB.cid, loaded: p.known.MCB.loaded }, { cid: 'acme', loaded: true });
+  p.state.fail = ['/api/config'];
+  await p.out.mcbLoad('other');
+  assert.deepEqual({ cid: p.known.MCB.cid, loaded: p.known.MCB.loaded }, { cid: 'other', loaded: false });
 });
