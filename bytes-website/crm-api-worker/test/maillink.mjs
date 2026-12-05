@@ -172,9 +172,20 @@ mailWorks = false;
 [st, j] = await post('/api/auth/email-link', { email: 'boss@bytesfx.com' });
 ok('  when it cannot be sent the reply is the same', st === 200 && j.success === true, `${st} ${JSON.stringify(j)}`);
 mailWorks = true;
-sent.length = 0;
+// Nor is it sent a sign-up link. Its inbox gets the notice a used address gets on the sign-up page,
+// word for word, so its reply waits for a send as every other reply does: neither how fast the reply
+// comes nor a mail fault tells an admin address from any other.
+anHourLater(); sent.length = 0; linksBefore = links();
+await post('/api/signup/email-link', { email: 'fay+signupcheck@gmail.com' });
+const usedSignupMail = sent.shift();
 [st, j] = await post('/api/signup/email-link', { email: 'boss@bytesfx.com' });
-ok('nor a sign-up link', st === 200 && sent.length === 0 && links() === 0, `${st} ${sent.length}`);
+ok('nor a sign-up link: the reply is the same and no link is made', st === 200 && j.success === true && links() === linksBefore, `${st} ${JSON.stringify(j)} ${links()} vs ${linksBefore}`);
+ok('  its email is the notice a used address gets there, word for word', sent.length === 1 && sent[0].to === 'boss@bytesfx.com' && /already been used/i.test(usedSignupMail?.html || '') && sent[0].subject === usedSignupMail.subject && sent[0].html === usedSignupMail.html, `${sent.length} ${sent[0]?.subject}`);
+ok('  with no link and nothing that says admin', sent.length === 1 && !/email_signin=|email_token=|href=/.test(sent[0].html) && !/admin|authenticator|two-factor|2FA/i.test(sent[0].subject + sent[0].html), `${sent.length}`);
+mailWorks = false;
+[st, j] = await post('/api/signup/email-link', { email: 'boss@bytesfx.com' });
+ok('  when it cannot be sent the page is told, as for any other address', st === 502 && /could not send/i.test(j.error || ''), `${st} ${JSON.stringify(j)}`);
+mailWorks = true;
 // a link made for an owner who is then made an admin must not sign them in
 OT.mp.set('email_link:99999999-2222-3333-4444-555555555555', JSON.stringify({ kind: 'signin', email: 'boss@bytesfx.com' }));
 [st, j] = await post('/api/auth/email-signin', { token: '99999999-2222-3333-4444-555555555555', nonce: nonce('b') });
