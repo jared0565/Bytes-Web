@@ -371,7 +371,11 @@ account's email is confirmed (`emailVerified` in `src/auth.js`).
   (`8e8ab13`, 2 Dec) until the next merge, admins were sent a note saying "This is an admin address"; the owner
   ruled that out, as it singles the address out. Every address that is not over the limit is now sent an email, and every reply
   waits for that send (before, only an address with a chatbot waited for one; reply times were not measured). The
-  onboarding page's "email me a link" still sends an admin address nothing.
+  onboarding page's "email me a link" (`/api/signup/email-link`) sent an admin address nothing until 5 Dec 2026:
+  its reply did not wait for a send, and stayed a 200 when the mail service was down, where every other address
+  gets a 502. It is now sent the notice a used address gets there (`sendUsedAddressEmail`), word for word, and a
+  mail fault gives it the same 502 (the owner's choice, 5 Dec 2026; reply times were not measured).
+  Tests: `crm-api-worker/test/maillink.mjs` ("nor a sign-up link").
 - **Such a sign-in is never told whether its address has a chatbot** (it could be someone else's address). The
   redirect above is the same either way, and `/api/auth/exchange` returns `hasSetup: true` only for an entry whose
   email the provider confirmed (`emailVerified` in the entry). On the sign-up page a Facebook owner is therefore

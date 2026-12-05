@@ -980,7 +980,8 @@ async function sendNoAccountEmail(env, email, { noTrial = false } = {}) {
 }
 
 // To an address that asked for a sign-up link and has been used before: the notice the page used to
-// show. It goes to the mailbox, so only its owner learns that the address was used.
+// show. It goes to the mailbox, so only its owner learns that the address was used. An admin address
+// gets it too (see /api/signup/email-link).
 async function sendUsedAddressEmail(env, email) {
     return sendSigninRequestEmail(env, email, 'used-address', `
         <p>Someone asked to create a BytesFX chatbot with this email address. ${USED_EMAIL_ERROR}</p>`);
@@ -1025,15 +1026,16 @@ async function emailLinkRequest(c) {
 }
 
 // The onboarding page: "email me a link". An owner who types their own address is sent a sign-in
-// link in place of a sign-up link, with the same reply as a new address gets. An admin address is
-// sent nothing. Any other address that has been used before is told so by email, again with the same
-// reply: the page never says whether an address is known to us, only its mailbox does.
+// link in place of a sign-up link, with the same reply as a new address gets. Any other address that
+// has been used before is told so by email, again with the same reply: the page never says whether an
+// address is known to us, only its mailbox does. An admin address (which cannot sign up) gets exactly
+// the notice a used address gets, so every reply waits for a send and a mail fault is told to all
+// alike: neither how fast the reply comes nor a fault marks an address as an admin's.
 app.post('/api/signup/email-link', async (c) => {
     const { email, body, refuse } = await emailLinkRequest(c);
     if (refuse) return refuse;
-    if (isAdminEmail(c.env, email)) return c.json({ success: true });
-    const existing = await clientForEmail(c.env, email);
-    const used = !existing && await emailUsed(c.env, email);
+    const existing = await clientForEmail(c.env, email);   // never an admin address
+    const used = !existing && (await emailUsed(c.env, email) || isAdminEmail(c.env, email));
     // The ad tag the visitor arrived with rides in the link's entry: the link may be opened on another device
     const quiet = asksNotToTrack(c);
     const source = quiet ? '' : tagText(body.source, 60), campaign = quiet ? '' : tagText(body.campaign, 80);
