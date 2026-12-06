@@ -14,3 +14,7 @@ graph-out/
 .aramid/
 .graphite*
 .cache/
+
+# Browser-test output (Playwright MCP and CLI): its logs can hold sign-in links
+.playwright-mcp/
+.playwright-cli/
