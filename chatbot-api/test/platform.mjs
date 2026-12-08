@@ -40,7 +40,7 @@ const mod = await import('./bundle.mjs');
 const waits = []; const ctx = { waitUntil: p => waits.push(p) };
 
 const choose = (value) => { if (value === null) kv.delete('platform:models'); else kv.set('platform:models', typeof value === 'string' ? value : JSON.stringify(value)); skew += 61e3; };
-const catalog = async (env = ENV) => (await mod.default.fetch(new Request('https://ai.bytesfx.com/public/models'), env, ctx)).json();
+const catalog = async (env = ENV) => JSON.parse(JSON.stringify(await Object.assign(new (mod.LlmService)(), { env: env }).catalog()));
 let ip = 0;
 const chat = async (a, env = ENV, message = 'Hello there') => {
   answers = a; asked = [];

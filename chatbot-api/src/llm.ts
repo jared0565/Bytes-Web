@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 
-// Models called on their supplier's own API. The dashboard reads the list from GET /public/models.
+// Models called on their supplier's own API. The dashboard reads the list through crm-api (GET /api/models), which calls LlmService.catalog.
 export type Provider = 'anthropic' | 'openai' | 'google' | 'openrouter';
 export type Effort = 'low' | 'medium' | 'high';
 

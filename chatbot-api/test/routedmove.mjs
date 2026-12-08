@@ -74,7 +74,7 @@ const load = async (tag) => {
   const mod = await import(`./bundle.mjs?${tag}`);
   const svc = new mod.LlmService(); svc.env = ALL;
   return {
-    catalog: async () => (await mod.default.fetch(new Request('https://ai.bytesfx.com/public/models'), ALL, { waitUntil() {} })).json(),
+    catalog: async () => JSON.parse(JSON.stringify(await Object.assign(new (mod.LlmService)(), { env: ALL }).catalog())),
     // The hourly job; returns the OpenRouter models it called
     hourly: () => capture(async () => { asked = []; const pending = []; await mod.default.scheduled({}, ALL, { waitUntil: (p) => pending.push(p) }); await Promise.all(pending); return asked.filter(x => x.startsWith('openrouter:')).join(); }),
     chat: (client) => capture(async () => {

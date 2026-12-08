@@ -59,7 +59,7 @@ const load = async (tag) => {
   const svc = new mod.LlmService(); svc.env = ALL;
   return {
     svc,
-    catalog: async () => (await mod.default.fetch(new Request('https://ai.bytesfx.com/public/models'), ALL, { waitUntil() {} })).json(),
+    catalog: async () => JSON.parse(JSON.stringify(await Object.assign(new (mod.LlmService)(), { env: ALL }).catalog())),
     // The hourly job, waited for
     hourly: async () => { const pending = []; await mod.default.scheduled({}, ALL, { waitUntil: (p) => pending.push(p) }); await Promise.all(pending); },
   };

@@ -401,14 +401,19 @@ model runs their chatbot, or what it costs, unless an admin switches that on for
   the block only on that, and would otherwise show the platform's default model. Hiding the block on the page alone would leave the model readable in the browser's
   network panel. An admin is sent everything, with `modelShown: true` (`modelShownTo` in `crm-api-worker`).
 - **What the client's page does while it is off:** the "AI Model" group stays hidden and empty, the model list
-  (`/public/models`) is not loaded, and the status strip says "AI" without a model name. The email model pickers
+  (`GET /api/models`) is not loaded, and the status strip says "AI" without a model name. The email model pickers
   are taken out of the page for anyone but an admin, whether the switch is on or off. The chatbot keeps using the
   same model. The Bot Mode note does not point at "the AI model below": in AI mode it reads "Replies are written
   by an AI model", and the Scripted note drops its last sentence (`cbModeNote` in `dashboard/mode-notes.js`).
-- **Not covered:** `/public/models` needs no sign-in, and it names the platform's default chat model, which is the
-  model of every client with no model of their own. `dashboard/main.js` also names the built-in default models in
-  its source. The client's page no longer loads either list while the switch is off.
-- Tests: `test/modes.mjs`, `scripts/test-dashboard-saves.mjs`.
+- **The model list needs a sign-in (since 8 Dec 2026).** It names the platform's default chat model, which is the
+  model of every client with no model of their own, so it is no longer public. The chatbot worker hands it to
+  crm-api through the `LLM` binding (`LlmService.catalog`), and the dashboard reads it from `GET /api/models`
+  with the sign-in. An admin gets all of it. A client gets only the model that answers its bot (its own, or the
+  default chat model when it has none), and only while the switch is on; otherwise 403. The old address,
+  `ai.bytesfx.com/public/models`, answers 404 and names no model.
+- **Not covered:** `dashboard/main.js` names the built-in default models in its source (`PM_BUILT_IN`,
+  `SALES_DEFAULT_LABEL`). The client's page does not show them.
+- Tests: `test/modes.mjs`, `scripts/test-dashboard-saves.mjs`, chatbot-api `test/modellist.mjs`.
 
 **Settings change history (since 2 Nov 2026).** crm-api records every change to a client's settings in
 `settings_history`, one row per changed setting:

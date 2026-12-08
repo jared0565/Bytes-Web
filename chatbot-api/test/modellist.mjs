@@ -42,7 +42,7 @@ const kv = new Map();
 const KV = { get: async k => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); } };
 const ENV = { GEMINI_API_KEY: 'test', OPENROUTER_API_KEY: 'test', CLIENT_SETTINGS: KV };
 const load = async (tag) => import(`./bundle.mjs?${tag}`); // each tag is a fresh worker, as after a restart
-const catalogOf = async (mod, env = ENV) => (await mod.default.fetch(new Request('https://ai.bytesfx.com/public/models'), env, { waitUntil() {} })).json();
+const catalogOf = async (mod, env = ENV) => JSON.parse(JSON.stringify(await Object.assign(new (mod.LlmService)(), { env: env }).catalog()));
 const routed = (cat) => cat.models.filter(x => x.provider === 'openrouter').map(x => x.id.replace('openrouter:', ''));
 
 // ─── What the picker shows ────────────────────────────────────────────────────
@@ -143,3 +143,12 @@ r = await chatAs('cheap', fourth, bareEnv);
 ok('with no model list a bot not on AI Plus is answered by the default, not by its unpriced model', r.status === 200 && r.model === 'anthropic/claude-haiku-5.5', JSON.stringify(r));
 r = await chatAs('plus', fourth, bareEnv);
 ok('with no model list an AI Plus bot keeps its model', r.status === 200 && r.model === 'acme/made-up-9', JSON.stringify(r));
+
+// ─── The model list is not public ──────────────────────────────────────────────
+// It names every model, its price and the platform's default chat model, which is the model of every
+// client with no model of its own. crm-api serves it to signed-in admins (and to a client its own model,
+// when an admin has switched that on) through the LlmService binding; this worker has no public URL for it.
+const listed = await first.default.fetch(new Request('https://ai.bytesfx.com/public/models'), ENV, { waitUntil() {} });
+const listedBody = await listed.text();
+ok('GET /public/models does not answer with the model list', listed.status !== 200 && !/claude-haiku|defaultModel|inputPrice/.test(listedBody), `${listed.status} ${listedBody.slice(0, 200)}`);
+ok('(control) the binding still gives it', (await catalogOf(first)).models.some(x => /claude-haiku/.test(x.id)));

@@ -514,12 +514,10 @@ export default {
 			return new Response(null, { headers: cors });
 		}
 
-		// --- Public model catalog for the dashboard's model picker (prices + which providers have keys) ---
-		if (url.pathname === '/public/models' && request.method === 'GET') {
-			return new Response(JSON.stringify(await publicCatalog(env)), {
-				headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300' }
-			});
-		}
+		// The model list (prices, which providers have keys, the platform's defaults) has no public URL: it
+		// names the model of every client with no model of its own. crm-api serves it to signed-in users
+		// through LlmService.catalog. A page loaded before that change still asks here, so it is told why.
+		if (url.pathname === '/public/models') return json({ error: 'The model list needs a sign-in. Reload the dashboard.' }, 404, cors);
 
 		// --- Public widget config (no auth) — only fields the widget needs, never prompts or domains ---
 		if (url.pathname === '/public/config' && request.method === 'GET') {
@@ -831,6 +829,11 @@ export class LlmService extends WorkerEntrypoint<Env> {
 			} catch (err: any) { lastErr = err; console.error(`[LlmService] ${model} failed:`, err?.message || err); }
 		}
 		throw new Error(`No model could answer: ${(lastErr as any)?.message || 'unknown error'}`);
+	}
+
+	/** The model list for the dashboard's pickers (prices, efforts, which providers have keys, the platform's defaults and moves). crm-api decides who may see it. */
+	async catalog() {
+		return publicCatalog(this.env);
 	}
 
 	/** Checks the platform's four model choices before crm-api stores them. Returns { ok, value } or { ok: false, error }. */

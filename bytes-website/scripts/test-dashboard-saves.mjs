@@ -482,3 +482,10 @@ test('a load in Manage Clients fills in the open client that main.js holds', asy
   await p.out.mcbLoad('other');
   assert.deepEqual({ cid: p.known.MCB.cid, loaded: p.known.MCB.loaded }, { cid: 'other', loaded: false });
 });
+
+// The model list names the platform's default chat model, the model of every client with no model of its
+// own, so it is not public: the dashboard asks crm-api for it with the user's sign-in
+test('the dashboard reads the model list from crm-api with the sign-in, not from a public address', () => {
+  assert.ok(!source.includes('/public/models'), 'main.js still asks the public address');
+  assert.match(source, /await apiFetch\(`\$\{API_BASE\}\/api\/models`\)/);
+});

@@ -55,7 +55,7 @@ ok('no retired model is ever asked', !/gemini-2\.5-flash(?!-lite)|gemini-3\.1-fl
 // ─── The default chat model ───────────────────────────────────────────────────
 // Claude Haiku 5.5: on Anthropic's own API when that key is set, otherwise through OpenRouter.
 const worker = (await import('./bundle.mjs')).default;
-const catalog = async (env) => (await worker.fetch(new Request('https://ai.bytesfx.com/public/models'), env, { waitUntil() {} })).json();
+const catalog = async (env) => JSON.parse(JSON.stringify(await Object.assign(new ((await import('./bundle.mjs')).LlmService)(), { env: env }).catalog()));
 const HAIKU_ROUTED = 'openrouter:anthropic/claude-haiku-5.5';
 
 let cat = await catalog(BOTH);
