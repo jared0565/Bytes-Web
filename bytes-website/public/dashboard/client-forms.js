@@ -16,7 +16,6 @@ export function makeClientForms(page) {
     const FORM_NOT_LOADED = 'Your settings have not loaded, so nothing was saved. Reload the page and try again.';
 
     async function loadChatbotView() {
-        loadModelCatalog();
         // Load installations first so we have clientId
         try {
             const res = await apiFetch(`${API_BASE}/api/installations`);
@@ -39,6 +38,9 @@ export function makeClientForms(page) {
         if (configResult.status === 'fulfilled' && configResult.value.ok) {
             const cfg = await configResult.value.json();
             populateChatbotSettings(cfg);
+            // The model list holds every model's name and price, so it is loaded only for a client an
+            // admin has switched "Show the AI model" on for (the server says so in modelShown)
+            if (cfg.modelShown === true) loadModelCatalog();
             salesFill('cb-sales', cfg).then(() => document.getElementById('cb-campaigns')?.classList.remove('cb-dirty'));
             cbFormLoaded.config = true;
         }

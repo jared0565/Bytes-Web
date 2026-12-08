@@ -42,11 +42,12 @@ function standIn(extra = {}) {
   const els = new Map();
   const byId = (id) => { if (!els.has(id)) els.set(id, element()); return els.get(id); };
   const posts = [];
-  const state = { fail: [] };
+  // `config` is what GET /api/config answers
+  const state = { fail: [], config: {} };
   const apiFetch = async (url, opts = {}) => {
     if (opts.method === 'POST') { posts.push({ url: url.replace('API', ''), body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ success: true }) }; }
     if (state.fail.some(f => url.includes(f))) return { ok: false, status: 500, json: async () => ({ error: 'Server error' }) };
-    return { ok: true, status: 200, json: async () => (url.includes('/api/installations') ? { clientId: 'acme', allowedDomains: [] } : {}) };
+    return { ok: true, status: 200, json: async () => (url.includes('/api/installations') ? { clientId: 'acme', allowedDomains: [] } : url.includes('/api/config') ? state.config : {}) };
   };
   const known = {
     API_BASE: 'API', apiFetch, document: { getElementById: byId, querySelectorAll: () => [], querySelector: () => null },
@@ -99,8 +100,8 @@ test('Manage Clients: a failed load of the campaign settings also blocks the sav
 });
 
 // The module is given the page's pieces by name, as main.js gives them
-const clientForms = () => {
-  const p = standIn();
+const clientForms = (extra = {}) => {
+  const p = standIn(extra);
   const out = makeClientForms(p.scope);
   out.wireChatbotSave();
   out.wireCampaignSave();
@@ -154,19 +155,45 @@ test('Bytes website settings: saving works after a good load, and not after a fa
   assert.deepEqual(p.posts, [], 'an empty website form is not posted');
 });
 
-// An admin can hide a client's AI model from that client. The switch reads "Show the AI model to
-// this client", so the setting saved is its opposite.
-test('Manage Clients: the "show the AI model" switch is saved as hideModel', async () => {
+// "Show the AI model to this client" is per client and off unless an admin turns it on for that client
+test('Manage Clients: the "show the AI model" switch is off by default and saved as showModel', async () => {
   const p = clientEditor();
   const save = () => p.known.saveConfigBtn.listeners.click();
   await p.out.mcbLoad('acme');
-  assert.equal(p.byId('config-show-model').checked, true, 'a client with no setting is shown the model');
+  assert.equal(p.byId('config-show-model').checked, false, 'a client with no setting is not shown the model');
   await save();
-  assert.equal(p.posts[0].body.settings.hideModel, false, 'switched on: the model is not hidden');
+  assert.equal(p.posts[0].body.settings.showModel, false, 'saved off');
+  assert.ok(!('hideModel' in p.posts[0].body.settings), 'the old setting is not sent');
   p.posts.length = 0;
-  p.byId('config-show-model').checked = false;
+  p.byId('config-show-model').checked = true;
   await save();
-  assert.equal(p.posts[0].body.settings.hideModel, true, 'switched off: the model is hidden');
+  assert.equal(p.posts[0].body.settings.showModel, true, 'switched on for this client');
+});
+
+test('Manage Clients: the old "not hidden" setting does not switch the model on', async () => {
+  const p = clientEditor();
+  // Every Manage Clients save before this change stored hideModel: false, whether or not anyone chose it
+  p.state.config = { hideModel: false };
+  await p.out.mcbLoad('acme');
+  assert.equal(p.byId('config-show-model').checked, false);
+  // Control: a client an admin has switched on shows as on
+  p.state.config = { showModel: true };
+  await p.out.mcbLoad('acme');
+  assert.equal(p.byId('config-show-model').checked, true);
+});
+
+// With the model off, the client's Chatbot page does not load the model list: it would put every
+// model's name, the platform's default model and the prices in the page and the network panel
+test('Chatbot page (client): the model list is loaded only when the model is shown to the client', async () => {
+  let loads = 0;
+  const p = clientForms({ loadModelCatalog: () => { loads++; } });
+  p.state.config = { companyName: 'Acme' };
+  await p.out.loadChatbotView();
+  assert.equal(loads, 0, 'the model is off: no model list');
+  // Control: switched on for this client, the list loads
+  p.state.config = { companyName: 'Acme', modelShown: true, llmModel: 'gpt-6-luna' };
+  await p.out.loadChatbotView();
+  assert.equal(loads, 1, 'the model is on: the list loads');
 });
 
 // With the model hidden, the client's page has no "AI Model" group, so the Bot Mode note must not point at one.

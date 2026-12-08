@@ -385,19 +385,29 @@ account's email is confirmed (`emailVerified` in `src/auth.js`).
 - **Admins** need a provider-confirmed email and 2FA, so an admin cannot sign in with Facebook or by link.
 - Tests: `test/maillink.mjs` (the three blocks at the end), `test/proof.mjs`, `test/offer.mjs`.
 
-**Hiding the AI model from a client (since December 2026).** An admin can stop a client seeing which model runs
-their chatbot and what it costs.
+**Showing the AI model to a client (per client, off by default since 8 Dec 2026).** A client does not see which
+model runs their chatbot, or what it costs, unless an admin switches that on for that client.
 
 - **The switch:** Manage Clients, in the client's panel under the AI model and effort pickers: "Show the AI model to
-  this client". On by default. It is saved as `hideModel` in the client's settings (`client:<id>` in
-  `CLIENT_SETTINGS`), the opposite of the switch. Only an admin's save can set it.
-- **What the server sends a client when hidden:** `GET /api/config` leaves out `llmModel`, `llmEffort`, `draftModel`
-  and `readModel` and sends `hideModel: true`. `GET /api/chatbot/status` leaves out `llmModel` too. Hiding the block
-  on the page alone would leave the model readable in the browser's network panel. An admin is sent everything.
-- **What the client sees:** the "AI Model" group is gone from the Chatbot page, and the status strip says "AI"
-  without the model's name. The chatbot keeps using the same model. The Bot Mode note no longer points at "the AI
-  model below": in AI mode it reads "Replies are written by an AI model", and the Scripted note drops its last
-  sentence (`cbModeNote` in `dashboard/main.js`).
+  this client". Per client, off unless an admin switches it on. It is saved as `showModel: true` in the client's
+  settings (`client:<id>` in `CLIENT_SETTINGS`). Only an admin's save can set it.
+- **The old switch, `hideModel`, is not read.** From 30 Nov to 8 Dec 2026 the switch was on by default and saved as
+  its opposite, `hideModel`; every Manage Clients save stored `hideModel: false` whether or not anyone chose it. So
+  every client starts hidden under `showModel`. The next save of the client's chatbot settings, by an admin or the
+  client, drops the stored `hideModel` (and records that in the settings history).
+- **What the server sends a client while it is off:** `GET /api/config` leaves out `llmModel`, `llmEffort`,
+  `draftModel` and `readModel`, and both it and `GET /api/chatbot/status` send `modelShown: false`; the status route
+  leaves out `llmModel` too. Both also send `hideModel: true`, for a dashboard loaded before 8 Dec 2026: it hides
+  the block only on that, and would otherwise show the platform's default model. Hiding the block on the page alone would leave the model readable in the browser's
+  network panel. An admin is sent everything, with `modelShown: true` (`modelShownTo` in `crm-api-worker`).
+- **What the client's page does while it is off:** the "AI Model" group stays hidden and empty, the model list
+  (`/public/models`) is not loaded, and the status strip says "AI" without a model name. The email model pickers
+  are taken out of the page for anyone but an admin, whether the switch is on or off. The chatbot keeps using the
+  same model. The Bot Mode note does not point at "the AI model below": in AI mode it reads "Replies are written
+  by an AI model", and the Scripted note drops its last sentence (`cbModeNote` in `dashboard/mode-notes.js`).
+- **Not covered:** `/public/models` needs no sign-in, and it names the platform's default chat model, which is the
+  model of every client with no model of their own. `dashboard/main.js` also names the built-in default models in
+  its source. The client's page no longer loads either list while the switch is off.
 - Tests: `test/modes.mjs`, `scripts/test-dashboard-saves.mjs`.
 
 **Settings change history (since 2 Nov 2026).** crm-api records every change to a client's settings in
