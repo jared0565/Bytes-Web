@@ -13,7 +13,12 @@ const kv = new Map([['client:acme', JSON.stringify({ mode: 'elite', companyName:
 const KV = { get: async k => kv.get(k) ?? null, put: async (k, v) => kv.set(k, v), delete: async k => kv.delete(k), list: async ({ prefix }) => ({ keys: [...kv.keys()].filter(k => k.startsWith(prefix)).map(name => ({ name })), list_complete: true }) };
 db.exec(`INSERT INTO crm_settings VALUES ('beta','ai',0,'business',0,0); INSERT INTO crm_settings VALUES ('gamma','ai',0,'free',0,0);`);
 // acme is 'pro' plan from flow header
-const env = { DB: { prepare: prep, batch: async s => { for (const x of s) await x.run(); } }, JWT_SECRET: 'x', OAUTH_TOKENS: KV, CLIENT_SETTINGS: KV, LLM: { testModels: async (items) => items.map(i => ({ model: i.model, effort: i.effort, ok: true, ms: 1 })) } };
+// The chatbot worker's model list, as LlmService.catalog gives it
+const mdl = (id, extra = {}) => ({ id, name: id.toUpperCase(), provider: 'openai', providerName: 'OpenAI', available: true, efforts: ['low', 'medium', 'high'], inputPrice: 1, outputPrice: 5, ...extra });
+const CATALOG = { models: [mdl('claude-haiku-5-5'), mdl('gpt-6-luna'), mdl('gemini-3.5-flash-lite'), mdl('claude-opus-5-5', { premium: true })], fallbackModels: [mdl('gemini-3.5-flash-lite')],
+  defaultModel: 'claude-haiku-5-5', emailDefaultModel: 'gpt-6-luna', emailFallbackModel: 'gemini-3.5-flash-lite',
+  moves: [{ from: 'gpt-6-luna', id: 'gpt-6.1-luna', name: 'GPT-6.1 LUNA', inputPrice: 1, outputPrice: 5 }, { from: 'claude-opus-5-5', id: 'claude-opus-5-6', name: 'CLAUDE-OPUS-5-6', inputPrice: 4, outputPrice: 20 }] };
+const env = { DB: { prepare: prep, batch: async s => { for (const x of s) await x.run(); } }, JWT_SECRET: 'x', OAUTH_TOKENS: KV, CLIENT_SETTINGS: KV, LLM: { testModels: async (items) => items.map(i => ({ model: i.model, effort: i.effort, ok: true, ms: 1 })), catalog: async () => JSON.parse(JSON.stringify(CATALOG)) } };
 const ctx = { waitUntil: p => p };
 const ok = (l, c, x = '') => console.log(c ? 'PASS' : 'FAIL', l, x);
 const admin = await mod.signJWT({ role: 'admin' }, 'x'), client = await mod.signJWT({ role: 'client', clientId: 'acme' }, 'x');
@@ -79,3 +84,23 @@ ok('and names it while it is on', st === 200 && j.llmModel === modelBefore && j.
 await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { showModel: false } });
 [st, j] = await call(admin, 'GET', '/api/chatbot/status?clientId=acme');
 ok('the admin always gets it there', st === 200 && j.llmModel === modelBefore, JSON.stringify(j));
+
+// ── The model list is for signed-in users: everything for an admin, a client's own model only when shown ──
+// It used to be public (chatbot-api's /public/models) and named the platform's default chat model, the
+// model of every client with no model of its own.
+const ALL_IDS = CATALOG.models.map(x => x.id);
+const named = (body) => ALL_IDS.filter(id => JSON.stringify(body).includes(id));
+[st, j] = await call('', 'GET', '/api/models');
+ok('no sign-in: no model list', st === 401 && !named(j).length, `${st} ${JSON.stringify(j)}`);
+[st, j] = await call(client, 'GET', '/api/models');
+ok('a client whose model is off gets no model list', st === 403 && !named(j).length, `${st} ${JSON.stringify(j)}`);
+await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { showModel: true } });
+[st, j] = await call(client, 'GET', '/api/models');
+ok('switched on, a client gets only its own model', st === 200 && JSON.stringify(j.models.map(x => x.id)) === JSON.stringify([modelBefore]) && j.defaultModel === modelBefore, `${st} ${JSON.stringify(j)}`);
+ok('and nothing about the platform defaults, the backups or the moves of other models', !('emailDefaultModel' in j) && !('emailFallbackModel' in j) && !(j.fallbackModels || []).length && JSON.stringify((j.moves || []).map(x => x.from)) === JSON.stringify([modelBefore]), JSON.stringify(j));
+await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { llmModel: '' } });
+[st, j] = await call(client, 'GET', '/api/models');
+ok('a client with no model of its own gets the default chat model, which is the one that answers it', st === 200 && JSON.stringify(j.models.map(x => x.id)) === JSON.stringify(['claude-haiku-5-5']) && j.defaultModel === 'claude-haiku-5-5', `${st} ${JSON.stringify(j)}`);
+[st, j] = await call(admin, 'GET', '/api/models');
+ok('an admin gets the whole list', st === 200 && JSON.stringify(j) === JSON.stringify(CATALOG), `${st} ${JSON.stringify(j).slice(0, 200)}`);
+await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { llmModel: modelBefore, showModel: false } });

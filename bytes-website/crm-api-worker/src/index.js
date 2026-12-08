@@ -1493,6 +1493,34 @@ function changedClientModels(prev, next) {
     return out;
 }
 
+// GET /api/models — the model list for the dashboard's pickers, from the chatbot worker (LlmService.catalog).
+// It is not public: it names the platform's default chat model, the model of every client with no model
+// of its own. An admin gets all of it. A client gets only the model that answers its bot, and only when an
+// admin has switched "Show the AI model to this client" on for it (see modelShownTo).
+app.get('/api/models', requireAuth, async (c) => {
+    if (!c.env.LLM || typeof c.env.LLM.catalog !== 'function') return c.json({ error: 'The chatbot server cannot be reached for the model list.' }, 503);
+    const user = c.get('user') || {};
+    let cfg = {};
+    if (user.role !== 'admin') {
+        if (!user.clientId) return c.json({ error: 'No client is linked to this account' }, 403);
+        try { cfg = JSON.parse(await c.env.CLIENT_SETTINGS.get(`client:${user.clientId}`) || '{}'); } catch (_) { cfg = {}; }
+        if (!modelShownTo(c, cfg)) return c.json({ error: 'The AI model is not shown for this account.' }, 403);
+    }
+    let catalog;
+    try { catalog = await c.env.LLM.catalog(); } catch (err) {
+        console.error('[Model list] Error:', err);
+        return c.json({ error: 'Failed to load the model list' }, 502);
+    }
+    c.header('Cache-Control', 'private, no-store');
+    if (user.role === 'admin') return c.json(catalog);
+    const id = cfg.llmModel || catalog.defaultModel;
+    return c.json({
+        models: (catalog.models || []).filter(m => m.id === id),
+        defaultModel: id,
+        moves: (catalog.moves || []).filter(m => m.from === id),
+    });
+});
+
 // GET /api/admin/models — the four choices, and who last saved them
 app.get('/api/admin/models', requireAuth, async (c) => {
     if ((c.get('user') || {}).role !== 'admin') return c.json({ error: 'Admins only' }, 403);

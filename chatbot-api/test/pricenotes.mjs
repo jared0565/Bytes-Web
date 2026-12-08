@@ -21,7 +21,7 @@ const KV = { get: async k => kv.get(k) ?? null, put: async (k, v) => { kv.set(k,
 const ALL = { GEMINI_API_KEY: 'test', OPENROUTER_API_KEY: 'test', ANTHROPIC_API_KEY: 'test', OPENAI_API_KEY: 'test', CLIENT_SETTINGS: KV };
 const ctx = { waitUntil() {} };
 const mod = await import('./bundle.mjs?pricenotes');
-const catalog = async () => (await mod.default.fetch(new Request('https://ai.bytesfx.com/public/models'), ALL, ctx)).json();
+const catalog = async () => JSON.parse(JSON.stringify(await Object.assign(new (mod.LlmService)(), { env: ALL }).catalog()));
 let cat = await catalog();
 const model = (id) => cat.models.find(x => x.id === id);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);

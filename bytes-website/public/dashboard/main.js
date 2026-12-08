@@ -1,5 +1,4 @@
 const API_BASE = "https://crm-api.bmorris0565.workers.dev";
-const CHATBOT_API = "https://ai.bytesfx.com";
 
 // apiFetch: always sends credentials (cookies) AND the stored JWT as Authorization header.
 // The Authorization header is the primary auth mechanism on mobile (iOS Safari ITP blocks
@@ -1846,10 +1845,11 @@ let cbModelShown = false; // an admin has switched "Show the AI model" on for th
 
 // formatPrice, modelPriceNotes and modelMoveNote live in model-prices.js (see modules.js): the page loads them before this file
 
-// `fresh` skips the browser's copy: the list is cached for five minutes, too long right after a save
+// The model list comes from crm-api with the sign-in: it is not public. An admin gets all of it, a client
+// only its own model, and only when an admin has switched that on. `fresh` reads it again after a save.
 async function ensureModelCatalog(fresh = false) {
     if (modelCatalog && !fresh) return modelCatalog;
-    const res = await fetch(`${CHATBOT_API}/public/models`, fresh ? { cache: 'reload' } : undefined);
+    const res = await apiFetch(`${API_BASE}/api/models`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     modelCatalog = await res.json();
     return modelCatalog;
@@ -2945,6 +2945,13 @@ for (const [key, id] of Object.entries(PM_SELECTS)) PM(id)?.addEventListener('ch
 
 PM('pm-save-btn')?.addEventListener('click', async () => {
     const st = PM('pm-status'), btn = PM('pm-save-btn');
+    // Before the model list loads, the pickers hold only "Loading…": saving them would put every bot and
+    // email back on the built-in models
+    if (Object.values(PM_SELECTS).some(id => !PM(id).dataset.filled)) {
+        st.textContent = 'The model list has not loaded, so nothing was saved. Reload the page and try again.';
+        st.style.color = 'var(--error)';
+        return;
+    }
     const body = Object.fromEntries(Object.entries(PM_SELECTS).map(([key, id]) => [key, PM(id).value]));
     const pmChoices = Object.values(PM_SELECTS).map(id => PM(id));
     btn.disabled = true;

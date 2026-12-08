@@ -46,7 +46,7 @@ const KV = { get: async k => kv.get(k) ?? null, put: async (k, v) => { kv.set(k,
 const ALL = { GEMINI_API_KEY: 'test', OPENROUTER_API_KEY: 'test', ANTHROPIC_API_KEY: 'test', OPENAI_API_KEY: 'test', ADMIN_API_KEY: 'test-key', DB: { prepare: prep }, CLIENT_SETTINGS: KV };
 const ctx = { waitUntil() {} };
 const load = async (tag) => import(`./bundle.mjs?${tag}`);
-const catalogOf = async (mod, env = ALL) => (await mod.default.fetch(new Request('https://ai.bytesfx.com/public/models'), env, ctx)).json();
+const catalogOf = async (mod, env = ALL) => JSON.parse(JSON.stringify(await Object.assign(new (mod.LlmService)(), { env: env }).catalog()));
 const directIds = (cat) => cat.models.filter(x => x.provider !== 'openrouter').map(x => x.id);
 let ip = 0;
 const chatAs = async (mod, client) => {
