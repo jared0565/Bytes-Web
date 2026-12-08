@@ -489,3 +489,13 @@ test('the dashboard reads the model list from crm-api with the sign-in, not from
   assert.ok(!source.includes('/public/models'), 'main.js still asks the public address');
   assert.match(source, /await apiFetch\(`\$\{API_BASE\}\/api\/models`\)/);
 });
+
+// The Default models card posts all four choices. If the model list did not load, its pickers hold only
+// "Loading…" (an empty value), and saving them would put every bot and email back on the built-in models.
+test('Default models: nothing is saved while the model list has not loaded', () => {
+  const start = source.indexOf("PM('pm-save-btn')?.addEventListener('click'");
+  assert.ok(start > 0, 'the Default models save button is wired in main.js');
+  const handler = source.slice(start, source.indexOf("apiFetch(`${API_BASE}/api/admin/models`, { method: 'POST'", start));
+  assert.match(handler, /Object\.values\(PM_SELECTS\)\.some\(id => !PM\(id\)\.dataset\.filled\)/, 'the save checks that every picker was filled from the list');
+  assert.match(handler, /return;/, 'and stops before posting');
+});

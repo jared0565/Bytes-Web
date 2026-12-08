@@ -2945,6 +2945,13 @@ for (const [key, id] of Object.entries(PM_SELECTS)) PM(id)?.addEventListener('ch
 
 PM('pm-save-btn')?.addEventListener('click', async () => {
     const st = PM('pm-status'), btn = PM('pm-save-btn');
+    // Before the model list loads, the pickers hold only "Loading…": saving them would put every bot and
+    // email back on the built-in models
+    if (Object.values(PM_SELECTS).some(id => !PM(id).dataset.filled)) {
+        st.textContent = 'The model list has not loaded, so nothing was saved. Reload the page and try again.';
+        st.style.color = 'var(--error)';
+        return;
+    }
     const body = Object.fromEntries(Object.entries(PM_SELECTS).map(([key, id]) => [key, PM(id).value]));
     const pmChoices = Object.values(PM_SELECTS).map(id => PM(id));
     btn.disabled = true;
