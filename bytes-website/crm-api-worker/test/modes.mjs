@@ -38,32 +38,42 @@ ok('migration: standard on Business → scripted (admin choice kept), pro on Fre
 ok('site settings accept ai_plus + services', st === 200 && JSON.parse(kv.get('client:default')).mode === 'ai_plus' && JSON.parse(kv.get('client:default')).services[0] === 'Websites');
 [st, j] = await call(admin, 'POST', '/api/site-settings', { mode: 'banana' }); ok('site rejects unknown mode', st === 400, st);
 
-// ── An admin can hide a client's AI model from that client ───────────────────
-// Hiding the block on the page alone would leave the model readable in the browser's network
-// panel, so the server leaves it out of what it sends the client.
+// ── A client sees its AI model only when an admin switches it on ─────────────
+// The switch is per client and off unless an admin turns it on. Hiding the block on the page alone
+// would leave the model readable in the browser's network panel, so the server leaves it out of
+// what it sends the client.
+const MODEL_KEYS = ['llmModel', 'llmEffort', 'draftModel', 'readModel'];
+await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { llmEffort: 'high', draftModel: 'gpt-6-luna', readModel: 'gemini-3.5-flash-lite' } });
 const modelBefore = JSON.parse(kv.get('client:acme')).llmModel;
+ok('(setup) the client has a chat model and both email models', !!modelBefore && JSON.parse(kv.get('client:acme')).draftModel === 'gpt-6-luna', kv.get('client:acme'));
 [st, j] = await call(client, 'GET', '/api/config');
-ok('by default a client is sent its model', st === 200 && j.llmModel === modelBefore && !j.hideModel, JSON.stringify([j.llmModel, j.hideModel]));
-[st, j] = await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { hideModel: true } });
-ok('an admin can hide the model', st === 200 && JSON.parse(kv.get('client:acme')).hideModel === true, `${st} ${kv.get('client:acme')}`);
+ok('by default a client is not sent its model', st === 200 && j.modelShown === false && !MODEL_KEYS.some(k => k in j), JSON.stringify(j));
+// Records saved before this change carry the old switch, hideModel: false, from every Manage Clients
+// save. That was the old default, not a choice to show the model, so it does not show it.
+kv.set('client:acme', JSON.stringify({ ...JSON.parse(kv.get('client:acme')), hideModel: false }));
 [st, j] = await call(client, 'GET', '/api/config');
-ok('a hidden model is not sent to the client', st === 200 && j.hideModel === true && !['llmModel', 'llmEffort', 'draftModel', 'readModel'].some(k => k in j), JSON.stringify(j));
+ok('the old "not hidden" setting does not show it', st === 200 && j.modelShown === false && !MODEL_KEYS.some(k => k in j) && !('hideModel' in j), JSON.stringify(j));
 [st, j] = await call(admin, 'GET', '/api/config?clientId=acme');
-ok('the admin still sees it', j.llmModel === modelBefore && j.hideModel === true, JSON.stringify([j.llmModel, j.hideModel]));
-[st, j] = await call(client, 'POST', '/api/config', { settings: { hideModel: false, companyName: 'Acme Two' } });
+ok('the admin sees the model and the switch, off', j.llmModel === modelBefore && j.showModel !== true && j.modelShown === true, JSON.stringify([j.llmModel, j.showModel, j.modelShown]));
+[st, j] = await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { showModel: true } });
+ok('an admin can switch it on for this client', st === 200 && JSON.parse(kv.get('client:acme')).showModel === true, `${st} ${kv.get('client:acme')}`);
 [st, j] = await call(client, 'GET', '/api/config');
-ok('a client cannot switch it back', j.hideModel === true && j.companyName === 'Acme Two' && !('llmModel' in j), JSON.stringify([j.hideModel, j.companyName]));
-ok('a client save while hidden does not wipe the model', JSON.parse(kv.get('client:acme')).llmModel === modelBefore, kv.get('client:acme'));
-[st, j] = await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { hideModel: 'yes' } });
+ok('switched on, the client is sent its model', st === 200 && j.modelShown === true && j.llmModel === modelBefore && j.llmEffort === 'high', JSON.stringify(j));
+[st, j] = await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { showModel: false } });
+[st, j] = await call(client, 'GET', '/api/config');
+ok('switched off again, it is not', st === 200 && j.modelShown === false && !MODEL_KEYS.some(k => k in j), JSON.stringify(j));
+[st, j] = await call(client, 'POST', '/api/config', { settings: { showModel: true, companyName: 'Acme Two' } });
+[st, j] = await call(client, 'GET', '/api/config');
+ok('a client cannot switch it on', j.modelShown === false && j.companyName === 'Acme Two' && !('llmModel' in j), JSON.stringify([j.modelShown, j.companyName]));
+ok('a client save while hidden does not wipe the models', JSON.parse(kv.get('client:acme')).llmModel === modelBefore && JSON.parse(kv.get('client:acme')).draftModel === 'gpt-6-luna', kv.get('client:acme'));
+[st, j] = await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { showModel: 'yes' } });
 ok('the switch is yes or no, nothing else', st === 400, `${st} ${JSON.stringify(j)}`);
-[st, j] = await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { hideModel: false } });
-[st, j] = await call(client, 'GET', '/api/config');
-ok('an admin can show it again', j.llmModel === modelBefore && !j.hideModel, JSON.stringify([j.llmModel, j.hideModel]));
 // The status strip on the client's Chatbot page names the model too
 [st, j] = await call(client, 'GET', '/api/chatbot/status');
-ok('the status strip names the model while it is shown', st === 200 && j.llmModel === modelBefore && !j.hideModel, JSON.stringify(j));
-await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { hideModel: true } });
+ok('the status strip does not name the model while it is off', st === 200 && !('llmModel' in j) && j.modelShown === false, JSON.stringify(j));
+await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { showModel: true } });
 [st, j] = await call(client, 'GET', '/api/chatbot/status');
-ok('and not while it is hidden', st === 200 && !('llmModel' in j) && j.hideModel === true, JSON.stringify(j));
+ok('and names it while it is on', st === 200 && j.llmModel === modelBefore && j.modelShown === true, JSON.stringify(j));
+await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { showModel: false } });
 [st, j] = await call(admin, 'GET', '/api/chatbot/status?clientId=acme');
-ok('the admin still gets it there', st === 200 && j.llmModel === modelBefore, JSON.stringify(j));
+ok('the admin always gets it there', st === 200 && j.llmModel === modelBefore, JSON.stringify(j));

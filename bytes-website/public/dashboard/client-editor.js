@@ -51,8 +51,8 @@ export function makeClientEditor(page) {
             else { modelSel.innerHTML = '<option value="">Default model (could not load the model list)</option>'; delete modelSel.dataset.filled; }
             mcbEl('config-llm-effort').value = ['low', 'medium', 'high'].includes(data.llmEffort) ? data.llmEffort : 'medium';
             mcbEl('config-llm-effort').dataset.saved = mcbEl('config-llm-effort').value;
-            // "Show the AI model to this client": on unless an admin has hidden it
-            mcbEl('config-show-model').checked = data.hideModel !== true;
+            // "Show the AI model to this client": per client, off unless an admin has switched it on
+            mcbEl('config-show-model').checked = data.showModel === true;
             configPrompt.value = data.systemPrompt || '';
             mcbEl('config-domains').value = (data.allowedDomains || []).join('\n');
             configReferral.value = data.referralId || '';
@@ -107,7 +107,7 @@ export function makeClientEditor(page) {
                 mode: configMode.value,
                 services: servicesOf('config-services'),
                 llmEffort: mcbEl('config-llm-effort').value,
-                hideModel: !mcbEl('config-show-model').checked,
+                showModel: mcbEl('config-show-model').checked,
                 systemPrompt: configPrompt.value.trim(),
                 allowedDomains: domainListOf(mcbEl('config-domains').value),
                 referralId: configReferral.value.trim(),

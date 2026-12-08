@@ -1842,7 +1842,7 @@ function loadChatbotView() { return clientForms.loadChatbotView(); }
 // ─── AI model picker (catalog + prices come from the chatbot service) ─────────
 let modelCatalog = null;
 let savedLlmModel = '';
-let cbModelHidden = false; // an admin has hidden the AI model from this client (see cbModeNote)
+let cbModelShown = false; // an admin has switched "Show the AI model" on for this client (see cbModeNote)
 
 // formatPrice, modelPriceNotes and modelMoveNote live in model-prices.js (see modules.js): the page loads them before this file
 
@@ -1930,8 +1930,14 @@ function showModelCost(select, emptyId) {
 function renderModelCost() {
     const select = document.getElementById('settings-llm-model');
     const costEl = document.getElementById('settings-llm-cost');
-    // The model is assigned by Bytes in Manage Clients; the client sees which one runs their bot
+    // The model is assigned by Bytes in Manage Clients; the client sees which one runs their bot only
+    // when an admin has switched that on. Otherwise no model name goes into the page, not even hidden.
     const info = document.getElementById('settings-llm-info');
+    if (!cbModelShown) {
+        if (info) info.textContent = '';
+        if (costEl) costEl.textContent = '';
+        return;
+    }
     if (info && modelCatalog) {
         const m = modelCatalog.models.find(x => x.id === (select?.value || modelCatalog.defaultModel));
         const level = document.getElementById('settings-llm-effort')?.value || 'medium';
@@ -1962,12 +1968,14 @@ function populateChatbotSettings(data) {
     if (promptEl) promptEl.value = data.systemPrompt || '';
 
     savedLlmModel = data.llmModel || '';
-    // Bytes can hide the model from a client (Manage Clients). The server then sends no model, and
-    // the whole "AI Model" group leaves the page.
-    cbModelHidden = data.hideModel === true;
-    document.getElementById('settings-llm-group')?.toggleAttribute('hidden', cbModelHidden);
-    cbApplyModeLocks();
+    // The "AI Model" group shows only when Bytes has switched the model on for this client (Manage
+    // Clients). Otherwise the server sends no model, the group stays hidden, and its picker is emptied
+    // of any list an earlier load put there.
+    cbModelShown = data.modelShown === true;
+    document.getElementById('settings-llm-group')?.toggleAttribute('hidden', !cbModelShown);
     const llmSelect = document.getElementById('settings-llm-model');
+    if (!cbModelShown && llmSelect) { llmSelect.innerHTML = '<option value=""></option>'; delete llmSelect.dataset.filled; }
+    cbApplyModeLocks();
     if (llmSelect && llmSelect.dataset.filled) { llmSelect.value = savedLlmModel; if (llmSelect.value !== savedLlmModel) llmSelect.value = ''; cbMarkPremium(llmSelect, cbMode(data.mode)); renderModelCost(); }
     const effortEl = document.getElementById('settings-llm-effort');
     if (effortEl) effortEl.value = ['low', 'medium', 'high'].includes(data.llmEffort) ? data.llmEffort : 'medium';
@@ -3440,7 +3448,7 @@ async function loadChatbotStatus() {
         d.lastChatAt
             ? item(fresh ? 'ok' : 'warn', fresh ? 'Widget live' : 'Widget quiet', `Last conversation ${cbAgo(d.lastChatAt)} · ${d.messages7d} message${d.messages7d === 1 ? '' : 's'} this week`, '#cb-install')
             : item('warn', 'Not detected yet', 'No conversations yet. Install the snippet and send a test message.', '#cb-install'),
-        item(ai ? 'ok' : 'info', ai ? 'AI replies on' : 'Scripted replies', ai ? `${CB_MODE_NAMES[cbMode(d.mode)]}${d.hideModel ? '' : ` · ${d.llmModel ? escapeHtml(d.llmModel.replace(/^openrouter:/, '')) : 'default model'}`}` : 'Guided questions. AI replies come with the Starter plan and above.', '#chatbot-settings-card'),
+        item(ai ? 'ok' : 'info', ai ? 'AI replies on' : 'Scripted replies', ai ? `${CB_MODE_NAMES[cbMode(d.mode)]}${d.modelShown !== true ? '' : ` ·${d.llmModel ? escapeHtml(d.llmModel.replace(/^openrouter:/, '')) : 'default model'}`}` : 'Guided questions. AI replies come with the Starter plan and above.', '#chatbot-settings-card'),
         item(d.mailReady ? 'ok' : 'bad', d.mailReady ? 'Email sending ready' : 'Emails not sending', d.mailReady ? `${d.leads7d} lead${d.leads7d === 1 ? '' : 's'} this week` : `${escapeHtml(d.mailIssue)}. Verification and campaign emails are waiting.`, '#cb-email'),
     ].join('');
 }
@@ -3452,7 +3460,7 @@ function cbModeChanged() {
     const sel = document.getElementById('settings-mode');
     if (!sel) return;
     const note = document.getElementById('settings-mode-note');
-    if (note) note.textContent = cbModeNote(sel.value, cbModelHidden);
+    if (note) note.textContent = cbModeNote(sel.value, !cbModelShown);
     const scripted = cbMode(sel.value) === 'scripted';
     cbMarkPremium(document.getElementById('settings-llm-model'), cbMode(sel.value));
     document.querySelectorAll('#chatbot-settings-card .cb-ai-only').forEach(g => {
@@ -3977,8 +3985,9 @@ document.querySelectorAll('[data-sales] .sales-models select').forEach(sel => se
 async function salesFill(p, d = {}) {
     const q = (s) => document.getElementById(`${p}-${s}`);
     if (!q('ask')) return;
-    // The email models are chosen by Bytes admins; clients don't see the pickers (the API ignores them too)
-    q('ask').closest('[data-sales]')?.querySelector('.sales-models')?.toggleAttribute('hidden', userRole !== 'admin');
+    // The email models are chosen by Bytes admins. For anyone else the pickers leave the page, with
+    // the model names in them, and the model list is not loaded (the API ignores these fields too).
+    if (userRole !== 'admin') q('ask').closest('[data-sales]')?.querySelector('.sales-models')?.remove();
     q('ask').checked = d.askQuestions !== false;
     q('booking').value = d.bookingUrl || '';
     q('alert').value = d.alertEmail || '';
@@ -3988,9 +3997,10 @@ async function salesFill(p, d = {}) {
     q('free').value = d.freeStep || '';
     q('act').value = d.actNow?.text || '';
     q('act-until').value = d.actNow?.until || '';
-    try { await ensureModelCatalog(); } catch (_) {}
+    if (userRole === 'admin') try { await ensureModelCatalog(); } catch (_) {}
     for (const [key, id] of [['draftModel', 'draft-model'], ['readModel', 'read-model']]) {
         const sel = q(id);
+        if (!sel) continue;
         if (modelCatalog) { populateModelSelect(sel, d[key] || ''); sel.options[0].textContent = salesDefaultLabel(); }
         else { sel.innerHTML = `<option value="">${SALES_DEFAULT_LABEL}</option>`; delete sel.dataset.filled; }
         showModelCost(sel, modelCatalog?.emailDefaultModel);
