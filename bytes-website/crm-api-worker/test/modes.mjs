@@ -48,17 +48,19 @@ const modelBefore = JSON.parse(kv.get('client:acme')).llmModel;
 ok('(setup) the client has a chat model and both email models', !!modelBefore && JSON.parse(kv.get('client:acme')).draftModel === 'gpt-6-luna', kv.get('client:acme'));
 [st, j] = await call(client, 'GET', '/api/config');
 ok('by default a client is not sent its model', st === 200 && j.modelShown === false && !MODEL_KEYS.some(k => k in j), JSON.stringify(j));
+// A dashboard loaded before this change hides the block only on hideModel: true, so that is sent as well
+ok('and is sent hideModel: true for a dashboard loaded before this change', j.hideModel === true, JSON.stringify(j));
 // Records saved before this change carry the old switch, hideModel: false, from every Manage Clients
 // save. That was the old default, not a choice to show the model, so it does not show it.
 kv.set('client:acme', JSON.stringify({ ...JSON.parse(kv.get('client:acme')), hideModel: false }));
 [st, j] = await call(client, 'GET', '/api/config');
-ok('the old "not hidden" setting does not show it', st === 200 && j.modelShown === false && !MODEL_KEYS.some(k => k in j) && !('hideModel' in j), JSON.stringify(j));
+ok('the old "not hidden" setting does not show it', st === 200 && j.modelShown === false && !MODEL_KEYS.some(k => k in j) && j.hideModel === true, JSON.stringify(j));
 [st, j] = await call(admin, 'GET', '/api/config?clientId=acme');
 ok('the admin sees the model and the switch, off', j.llmModel === modelBefore && j.showModel !== true && j.modelShown === true, JSON.stringify([j.llmModel, j.showModel, j.modelShown]));
 [st, j] = await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { showModel: true } });
 ok('an admin can switch it on for this client', st === 200 && JSON.parse(kv.get('client:acme')).showModel === true, `${st} ${kv.get('client:acme')}`);
 [st, j] = await call(client, 'GET', '/api/config');
-ok('switched on, the client is sent its model', st === 200 && j.modelShown === true && j.llmModel === modelBefore && j.llmEffort === 'high', JSON.stringify(j));
+ok('switched on, the client is sent its model', st === 200 && j.modelShown === true && j.llmModel === modelBefore && j.llmEffort === 'high' && !('hideModel' in j), JSON.stringify(j));
 [st, j] = await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { showModel: false } });
 [st, j] = await call(client, 'GET', '/api/config');
 ok('switched off again, it is not', st === 200 && j.modelShown === false && !MODEL_KEYS.some(k => k in j), JSON.stringify(j));
@@ -70,7 +72,7 @@ ok('a client save while hidden does not wipe the models', JSON.parse(kv.get('cli
 ok('the switch is yes or no, nothing else', st === 400, `${st} ${JSON.stringify(j)}`);
 // The status strip on the client's Chatbot page names the model too
 [st, j] = await call(client, 'GET', '/api/chatbot/status');
-ok('the status strip does not name the model while it is off', st === 200 && !('llmModel' in j) && j.modelShown === false, JSON.stringify(j));
+ok('the status strip does not name the model while it is off', st === 200 && !('llmModel' in j) && j.modelShown === false && j.hideModel === true, JSON.stringify(j));
 await call(admin, 'POST', '/api/config', { clientId: 'acme', settings: { showModel: true } });
 [st, j] = await call(client, 'GET', '/api/chatbot/status');
 ok('and names it while it is on', st === 200 && j.llmModel === modelBefore && j.modelShown === true, JSON.stringify(j));

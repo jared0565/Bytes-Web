@@ -1223,7 +1223,8 @@ app.get('/api/chatbot/status', requireAuth, async (c) => {
             mailIssue,
             mode: clientId === HOUSE_CLIENT_ID ? normalizeMode(cfg.mode) : effectiveMode(cfg.mode, await getPlanStatus(c.env, clientId)),
             // Left out unless an admin has switched the model on for this client (see GET /api/config)
-            ...(modelShownTo(c, cfg) ? { llmModel: cfg.llmModel || '' } : {}),
+            // (hideModel: true is for a dashboard loaded before modelShown existed)
+            ...(modelShownTo(c, cfg) ? { llmModel: cfg.llmModel || '' } : { hideModel: true }),
             modelShown: modelShownTo(c, cfg),
             domains: (cfg.allowedDomains || []).length,
         });
@@ -2763,7 +2764,10 @@ app.get('/api/config', requireAuth, async (c) => {
     const isAdmin = (c.get('user') || {}).role === 'admin';
     const modelShown = modelShownTo(c, config);
     if (!modelShown) for (const k of MODEL_FIELDS) delete config[k];
-    delete config.hideModel; // the old switch: no longer read
+    // The old switch is not read. hideModel: true is still sent while the model is off, for a dashboard
+    // loaded before this change: it hides the block only on that, and would otherwise show the default model.
+    delete config.hideModel;
+    if (!modelShown) config.hideModel = true;
     if (!isAdmin) delete config.showModel;
     return c.json({ ...config, plan: planStatus.plan, inTrial: planStatus.inTrial, brandingMandatory, whiteLabelEnabled, modesAllowed: modesForPlan(planStatus), canSetMode: isAdmin, modelShown });
 });
