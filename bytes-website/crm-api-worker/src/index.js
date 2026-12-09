@@ -1012,11 +1012,15 @@ async function readEmailLink(env, token) {
 }
 
 // The user record an emailed link stands for: the one that already has this address, or a new one.
-// Sessions are kept per user record, so each address needs one.
+// Sessions are kept per user record, so each address needs one. One record per address whatever its
+// case: Google and LinkedIn give an address as typed, the emailed link gives it in lowercase, and SQLite
+// compares case-sensitively, so an exact match made two records for one person (a 2FA on one could be
+// skipped through the other).
 async function userForEmail(env, email) {
-    const found = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+    const addr = String(email || '').trim().toLowerCase();
+    const found = await env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first();
     if (found) return found.id;
-    const made = await env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(email, 'email', email, '', '', Date.now()).run();
+    const made = await env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(addr, 'email', addr, '', '', Date.now()).run();
     return made.meta.last_row_id;
 }
 
@@ -1268,7 +1272,7 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
                 // The address stays used: it cannot register again unless an admin releases it
                 await markEmailUsed(c.env, k.name.slice('email_client:'.length), clientId);
                 await c.env.OAUTH_TOKENS.delete(k.name); owners++;
-                const owner = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(k.name.slice('email_client:'.length)).first().catch(() => null);
+                const owner = await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ?').bind(k.name.slice('email_client:'.length).toLowerCase()).first().catch(() => null);
                 // Deleted without being read first: a KV read can miss a session that was just started
                 if (owner) { await c.env.OAUTH_TOKENS.delete(`active_session:${owner.id}`); sessions++; }
             }
@@ -1833,18 +1837,27 @@ app.get('/api/auth/:provider/callback', async (c) => {
         let userRecord = null;
         if (userData.emailVerified === true) {
             userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE social_id = ? AND provider = ?').bind(userData.id, provider).first();
-            // users.email is UNIQUE — same email via another provider links to the existing user
-            if (!userRecord && userData.email) {
-                userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(userData.email).first();
+            // users.email is UNIQUE — same email via another provider links to the existing user,
+            // whatever case the provider gives it in (one record per address: see userForEmail)
+            const addr = (userData.email || '').trim().toLowerCase();
+            if (!userRecord && addr) {
+                userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first();
             }
             if (!userRecord) {
                 const result = await c.env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-                    .bind(userData.id, provider, userData.email || null, userData.name || '', userData.picture || '', Date.now()).run();
+                    .bind(userData.id, provider, addr || null, userData.name || '', userData.picture || '', Date.now()).run();
                 userRecord = { id: result.meta.last_row_id };
             } else if (userData.picture || userData.name) {
-                // Keep profile fresh — provider picture URLs (e.g. LinkedIn) are signed and expire
-                await c.env.DB.prepare("UPDATE users SET picture = COALESCE(NULLIF(?, ''), picture), name = COALESCE(NULLIF(?, ''), name) WHERE id = ?")
-                    .bind(userData.picture || '', userData.name || '', userRecord.id).run();
+                // Keep the profile fresh (provider picture URLs, e.g. LinkedIn's, are signed and expire),
+                // except what the owner edited in Account settings (name_locked / picture_locked). Never
+                // fatal: a schema problem here must not end a sign-in.
+                try {
+                    await ensureAccountSchema(c.env);
+                    await c.env.DB.prepare(`UPDATE users SET
+                        picture = CASE WHEN picture_locked = 0 THEN COALESCE(NULLIF(?, ''), picture) ELSE picture END,
+                        name = CASE WHEN name_locked = 0 THEN COALESCE(NULLIF(?, ''), name) ELSE name END WHERE id = ?`)
+                        .bind(userData.picture || '', userData.name || '', userRecord.id).run();
+                } catch (err) { accountSchemaReady = false; console.error('[OAuth] Profile refresh skipped:', err?.message || err); }
             }
         }
 
@@ -1893,7 +1906,9 @@ app.get('/api/auth/:provider/callback', async (c) => {
                     }
                     return c.redirect(`${dashUrl}?social_error=not_authorized`);
                 }
-                const grant = await issueSessionGrant(c, { role: 'client', clientId, provider, userId, nonce }, thirtyDays);
+                // The session is for the user the client's own address has (one per address: see userForEmail)
+                const clientUserId = await userForEmail(c.env, email);
+                const grant = await issueSessionGrant(c, { role: 'client', clientId, provider, userId: clientUserId, nonce }, thirtyDays);
                 return c.redirect(`${dashUrl}?session_grant=${grant}`);
             }
 
@@ -2551,6 +2566,25 @@ function utmSourceName(src) {
 // '' = no tag, or a browser that sends Do Not Track / Global Privacy Control; NULL = signed up before
 // this was recorded. The columns are added here on first use, like ensureSales() does for leads.
 let signupColumnsReady = false;
+
+// Account settings (see docs/superpowers/specs/2026-12-09-account-settings-design.md): the owner's edits to
+// their name and photo are kept from the next provider sign-in (name_locked / picture_locked), and 2FA is
+// kept in D1, where "on", "off", "used" and "forgotten" take effect everywhere at once (KV can serve a
+// stale read for about a minute at another edge). Made on first use, as migration 0004 also does: the
+// deploy applies no migrations.
+let accountSchemaReady = false;
+async function ensureAccountSchema(env) {
+    if (accountSchemaReady) return;
+    for (const col of ['name_locked INTEGER NOT NULL DEFAULT 0', 'picture_locked INTEGER NOT NULL DEFAULT 0']) {
+        try { await env.DB.prepare(`ALTER TABLE users ADD COLUMN ${col}`).run(); } catch (_) { /* already there */ }
+    }
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS user_2fa (
+        user_id INTEGER PRIMARY KEY, secret TEXT, enabled INTEGER NOT NULL DEFAULT 0,
+        recovery_json TEXT NOT NULL DEFAULT '[]', epoch INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0,
+        signin_fails INTEGER NOT NULL DEFAULT 0, signin_paused_until INTEGER NOT NULL DEFAULT 0, pause_level INTEGER NOT NULL DEFAULT 0,
+        inapp_fails INTEGER NOT NULL DEFAULT 0, inapp_paused_until INTEGER NOT NULL DEFAULT 0)`).run();
+    accountSchemaReady = true;
+}
 async function ensureSignupColumns(env) {
     if (signupColumnsReady) return;
     for (const col of ['signup_source TEXT', 'signup_campaign TEXT']) {
