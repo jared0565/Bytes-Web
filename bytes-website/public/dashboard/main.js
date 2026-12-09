@@ -54,7 +54,42 @@ const deviceForget = makeDeviceForget({
     getRole: () => userRole,
 });
 deviceForget.wireMenuItem();
+deviceForget.wireMenuItem('acc-device-forget'); // the Account page's "Forget this device and log out"
 deviceForget.wireLoginButton();
+
+// The QR code for an otpauth link, drawn here: the secret never goes to a third-party QR service
+async function qrDataUrl(uri) {
+    try {
+        const mod = await import('/vendor/qrcode.mjs');
+        const qrcode = mod.default || mod.qrcode;
+        const qr = qrcode(0, 'M'); qr.addData(uri); qr.make();
+        const n = qr.getModuleCount(), q = 2; let d = '';
+        for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + q} ${r + q}h1v1h-1z`;
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n + q * 2} ${n + q * 2}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    } catch (e) { console.error('[2FA] QR render failed', e); return ''; }
+}
+function downloadText(name, text) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const codesPage = { document, clipboard: navigator.clipboard, download: downloadText };
+
+// Account settings (account.js): your own profile, security and preferences
+const accountPage = makeAccountPage({
+    document, localStorage, sessionStorage, apiFetch, API_BASE,
+    getRole: () => userRole,
+    onProfileSaved: (changed) => { Object.assign(userProfile, changed); renderUserProfile(); },
+    setTheme: (dark) => setDarkMode(dark),
+    getTheme: () => (document.body.classList.contains('light-mode') ? 'light' : 'dark'),
+    logOut: () => logoutBtn.click(),
+    renderQr: qrDataUrl,
+    onDeviceChanged: () => deviceForget.syncMenuItem(),
+    clipboard: navigator.clipboard,
+    download: downloadText,
+});
 
 const navItems = document.querySelectorAll('.nav-item');
 const views = document.querySelectorAll('.view');
@@ -283,6 +318,18 @@ function show2faVerify(pid) {
     document.getElementById('verify-2fa-section').style.display = 'block';
 
     const counterEl = document.getElementById('attempt-counter');
+    // "Use a recovery code": the box takes xxxx-xxxx instead of 6 digits
+    const verifyInput = document.getElementById('totp-verify-input');
+    let usingRecovery = false;
+    document.getElementById('totp-use-recovery').addEventListener('click', () => {
+        usingRecovery = !usingRecovery;
+        setRecoveryInput(verifyInput, usingRecovery);
+        document.getElementById('verify-2fa-prompt').textContent = usingRecovery
+            ? 'Enter one of the recovery codes you saved when you set up 2FA. Each works once.'
+            : 'Enter the 6-digit code from your authenticator app.';
+        document.getElementById('totp-use-recovery').textContent = usingRecovery ? 'Use a 6-digit code' : 'Use a recovery code';
+        verifyInput.focus();
+    });
 
     async function submitVerify() {
         const code = document.getElementById('totp-verify-input').value.trim();
@@ -308,9 +355,12 @@ function show2faVerify(pid) {
             }
 
             if (data.locked) {
-                document.getElementById('verify-2fa-section').innerHTML = `
-                    <h2 style="color:#f87171">Account Locked</h2>
-                    <p style="opacity:0.7;font-size:0.9rem;">Too many failed attempts. Your account is locked for 24 hours.<br>Please try again later.</p>`;
+                // The server's own words: how long, and what to do
+                const section = document.getElementById('verify-2fa-section');
+                const h = document.createElement('h2'); h.style.color = '#f87171'; h.textContent = 'Sign-in paused';
+                const msg = document.createElement('p'); msg.style.cssText = 'opacity:0.7;font-size:0.9rem;';
+                msg.textContent = data.error || 'Too many wrong codes. Try again later.';
+                section.replaceChildren(h, msg);
                 return;
             }
 
@@ -381,6 +431,8 @@ async function show2faSetup(pid) {
                 localStorage.setItem('agency_user_role', data.role);
                 if (data.deviceTrustToken) localStorage.setItem('bytes_device_trust', data.deviceTrustToken);
                 if (data.sessionToken) localStorage.setItem('bytes_session_jwt', data.sessionToken);
+                // The recovery codes, shown once, before the dashboard
+                if (data.recoveryCodes?.length) { showSetupCodes(data.recoveryCodes, () => showDashboard()); return; }
                 showDashboard();
                 return;
             }
@@ -394,6 +446,14 @@ async function show2faSetup(pid) {
 
     document.getElementById('totp-setup-btn').addEventListener('click', submitSetup);
     document.getElementById('totp-setup-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitSetup(); });
+}
+
+// After 2FA is set up: its recovery codes, shown once (account.js makeCodesPanel)
+function showSetupCodes(codes, onDone) {
+    document.getElementById('setup-2fa-section').style.display = 'none';
+    const panel = makeCodesPanel(codesPage, { panel: 'setup-2fa-codes', list: 'setup-codes-list', copy: 'setup-codes-copy', download: 'setup-codes-download', done: 'setup-codes-done', onDone });
+    panel.show(codes);
+    document.getElementById('setup-codes-done').focus();
 }
 
 // --- Legacy admin TOTP fallback (?key=1) ---
@@ -474,7 +534,7 @@ function showDashboard() {
     loginOverlay.classList.add('hidden');
     dashboardContainer.classList.remove('hidden');
     document.body.classList.remove('login-page'); // remove login background styles
-    deviceForget.syncMenuItem(); // "Forget this device and log out": an admin on a remembered browser only
+    deviceForget.syncMenuItem(); // "Forget this device and log out": when the server confirms this browser is remembered
 
     // RBAC: Hide admin tabs if not admin
     if (userRole !== 'admin') {
@@ -482,9 +542,10 @@ function showDashboard() {
         if (clientsNav) clientsNav.style.display = 'none';
         document.getElementById('clients-view')?.remove();
         document.getElementById('site-settings-view')?.remove();
-        // Settings is reserved for the Bytes website; clients use Profile Settings / the Chatbot page
+        // A client's cog opens their own business settings (the Chatbot page's settings card); an admin's
+        // opens the Bytes website settings. Account settings (the avatar menu) hold only the person's own.
         const cog = document.getElementById('settings-cog-btn');
-        if (cog) cog.style.display = 'none';
+        if (cog) cog.title = 'Business settings';
     }
 
     startLogsBadge();
@@ -497,7 +558,8 @@ function showDashboard() {
 
     // Navigate to a requested view (?view= param or saved from pre-OAuth redirect)
     const requestedView = new URLSearchParams(window.location.search).get('view')
-        || sessionStorage.getItem('pendingView');
+        || sessionStorage.getItem('pendingView')
+        || takeAfterSigninView(localStorage); // "sign in again" on the Account page comes back to it
     sessionStorage.removeItem('pendingView');
     switchView(requestedView === 'site-settings' && userRole !== 'admin' ? 'leads' : (requestedView || 'leads'));
 
@@ -701,14 +763,8 @@ function renderUserProfile() {
     if (ddEmail) ddEmail.textContent = userProfile.email || '';
 }
 
-// Avatar dropdown toggle
-document.getElementById('user-avatar-btn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    document.getElementById('user-dropdown-menu').classList.toggle('open');
-});
-document.addEventListener('click', () => {
-    document.getElementById('user-dropdown-menu')?.classList.remove('open');
-});
+// Avatar menu: a disclosure the keyboard can open and close (account.js)
+const avatarMenu = wireAvatarMenu({ document });
 
 // Dropdown actions
 document.getElementById('dd-upgrade').addEventListener('click', () => {
@@ -737,21 +793,27 @@ async function openChatbotSettings() {
     setTimeout(() => { card.style.outline = ''; card.style.outlineOffset = ''; }, 1600);
 }
 
-document.getElementById('dd-profile-settings').addEventListener('click', () => {
-    openChatbotSettings(); // your own account's chatbot, for admins too
-    document.getElementById('user-dropdown-menu').classList.remove('open');
+// Account settings: your own profile, security and preferences (the business settings are on the Chatbot
+// page and behind the sidebar cog)
+document.getElementById('dd-account-settings').addEventListener('click', () => {
+    switchView('account');
+    avatarMenu.close();
 });
-// Dark Mode is a switch: pressed (and its icon full) while the dark theme is on
+// Dark Mode is a switch: pressed (and its icon full) while the dark theme is on. The Account page's theme
+// control sets the same thing.
 function syncDarkModeBtn() {
     const btn = document.getElementById('dd-dark-mode');
     const dark = !document.body.classList.contains('light-mode');
     btn.setAttribute('aria-pressed', String(dark));
     btn.querySelector('svg').style.opacity = dark ? '1' : '0.5';
 }
-document.getElementById('dd-dark-mode').addEventListener('click', () => {
-    const isLight = document.body.classList.toggle('light-mode');
-    localStorage.setItem('dashboard_light_mode', isLight ? '1' : '0');
+function setDarkMode(dark) {
+    document.body.classList.toggle('light-mode', !dark);
+    localStorage.setItem('dashboard_light_mode', dark ? '0' : '1');
     syncDarkModeBtn();
+}
+document.getElementById('dd-dark-mode').addEventListener('click', () => {
+    setDarkMode(document.body.classList.contains('light-mode'));
 });
 syncDarkModeBtn();
 
@@ -791,7 +853,7 @@ function switchView(viewName) {
     navItems.forEach(nav => nav.classList.toggle('active', nav.getAttribute('data-view') === viewName));
     views.forEach(view => view.classList.toggle('hidden', view.id !== `${viewName}-view`));
 
-    const titles = { 'site-settings': 'Bytes Website Settings', leads: 'Captured Leads', logs: 'Chat Logs', clients: 'Manage Clients', chatbot: 'Chatbot & Installations', analytics: 'Analytics & Reports' };
+    const titles = { 'site-settings': 'Bytes Website Settings', leads: 'Captured Leads', logs: 'Chat Logs', clients: 'Manage Clients', chatbot: 'Chatbot & Installations', analytics: 'Analytics & Reports', account: 'Account settings' };
     viewTitle.innerText = titles[viewName] || (viewName.charAt(0).toUpperCase() + viewName.slice(1));
     if (viewName === 'leads') loadLeads();
     if (viewName === 'logs') loadLogs();
@@ -799,6 +861,7 @@ function switchView(viewName) {
     if (viewName === 'analytics') loadAnalytics();
     if (viewName === 'site-settings') loadSiteSettings();
     if (viewName === 'clients') loadClients();
+    if (viewName === 'account') accountPage.open();
     document.getElementById('settings-cog-btn')?.classList.toggle('active', viewName === 'site-settings');
 }
 

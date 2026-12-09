@@ -44,7 +44,8 @@ const app = new Hono();
 // It is an empty 204, so it shows nothing.
 const strictHeaders = secureHeaders();
 const beaconHeaders = secureHeaders({ crossOriginResourcePolicy: 'cross-origin' });
-app.use('*', (c, next) => (c.req.path === '/api/public/pageview' ? beaconHeaders : strictHeaders)(c, next));
+// Account photos are shown by the dashboard, another site, in an <img>: same-origin would block them
+app.use('*', (c, next) => (c.req.path === '/api/public/pageview' || c.req.path.startsWith('/api/avatar/') ? beaconHeaders : strictHeaders)(c, next));
 
 // ─── CORS (reads ALLOWED_ORIGINS from env) ──────────────────────────────────
 app.use('*', async (c, next) => {
@@ -183,7 +184,8 @@ function base32Encode(bytes) {
     return result;
 }
 
-async function verifyTOTP(base32Secret, token) {
+// The time step a code matches (this step or one either side), or null
+async function verifyTOTPStep(base32Secret, token) {
     const secretBytes = base32Decode(base32Secret);
     const counter = Math.floor(Date.now() / 1000 / 30);
     for (const drift of [-1, 0, 1]) {
@@ -195,10 +197,11 @@ async function verifyTOTP(base32Secret, token) {
         const hmac = new Uint8Array(await crypto.subtle.sign('HMAC', key, counterBytes));
         const offset = hmac[19] & 0xf;
         const code = (((hmac[offset] & 0x7f) << 24) | (hmac[offset+1] << 16) | (hmac[offset+2] << 8) | hmac[offset+3]) % 1_000_000;
-        if (code.toString().padStart(6, '0') === token.trim()) return true;
+        if (code.toString().padStart(6, '0') === String(token).trim()) return c;
     }
-    return false;
+    return null;
 }
+async function verifyTOTP(base32Secret, token) { return (await verifyTOTPStep(base32Secret, token)) !== null; }
 
 function escapeHtml(str) {
     if (!str) return '';
@@ -555,8 +558,22 @@ async function issueSession(c, payload, maxAge) {
 async function issueDeviceToken(c, userId) {
     const deviceToken = crypto.randomUUID();
     const thirtyDays = 30 * 24 * 3600;
-    await c.env.OAUTH_TOKENS.put(`device:${deviceToken}`, String(userId), { expirationTtl: thirtyDays });
+    // The value stays the plain user id, as every reader has always read it; when it was issued goes in
+    // the metadata, so a change of authenticator (the epoch) can end it (see trustFor)
+    await c.env.OAUTH_TOKENS.put(`device:${deviceToken}`, String(userId), { expirationTtl: thirtyDays, metadata: { at: Date.now() } });
     return deviceToken;
+}
+
+// The user a device's trust token stands for, or null: only while its record exists and was issued after
+// that user's 2FA last changed (user_2fa.epoch: set up, replaced, turned off, reset). A record from before
+// issue times were kept counts as issued at 0, which holds while the user's epoch is still 0.
+async function trustFor(env, token) {
+    if (typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token)) return null;
+    const { value, metadata } = await env.OAUTH_TOKENS.getWithMetadata(`device:${token}`);
+    if (!value) return null;
+    const epoch = (await readTwoFactor(env, value)).epoch;
+    const at = Number(metadata?.at) || 0;
+    return epoch === 0 || at > epoch ? String(value) : null;
 }
 
 // ─── Auth middleware ─────────────────────────────────────────────────────────
@@ -1012,11 +1029,15 @@ async function readEmailLink(env, token) {
 }
 
 // The user record an emailed link stands for: the one that already has this address, or a new one.
-// Sessions are kept per user record, so each address needs one.
+// Sessions are kept per user record, so each address needs one. One record per address whatever its
+// case: Google and LinkedIn give an address as typed, the emailed link gives it in lowercase, and SQLite
+// compares case-sensitively, so an exact match made two records for one person (a 2FA on one could be
+// skipped through the other).
 async function userForEmail(env, email) {
-    const found = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+    const addr = String(email || '').trim().toLowerCase();
+    const found = await env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first();
     if (found) return found.id;
-    const made = await env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(email, 'email', email, '', '', Date.now()).run();
+    const made = await env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(addr, 'email', addr, '', '', Date.now()).run();
     return made.meta.last_row_id;
 }
 
@@ -1268,7 +1289,7 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
                 // The address stays used: it cannot register again unless an admin releases it
                 await markEmailUsed(c.env, k.name.slice('email_client:'.length), clientId);
                 await c.env.OAUTH_TOKENS.delete(k.name); owners++;
-                const owner = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(k.name.slice('email_client:'.length)).first().catch(() => null);
+                const owner = await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ?').bind(k.name.slice('email_client:'.length).toLowerCase()).first().catch(() => null);
                 // Deleted without being read first: a KV read can miss a session that was just started
                 if (owner) { await c.env.OAUTH_TOKENS.delete(`active_session:${owner.id}`); sessions++; }
             }
@@ -1705,7 +1726,176 @@ app.get('/api/auth/me', requireAuth, async (c) => {
             if (kv) { const cfg = JSON.parse(kv); companyName = cfg.companyName || ''; }
         } catch {}
     }
-    return c.json({ ...user, name, picture, email, companyName });
+    // Account settings: whether this sign-in has a profile at all (a legacy admin-key session has none),
+    // the address it signs in with, and its 2FA state
+    const hasProfile = !!user.userId;
+    // A fault reading 2FA must not take the session check down with it: the page is told the state is unknown
+    let twoFactor = { enabled: false, required: user.role === 'admin', recoveryLeft: 0 };
+    if (hasProfile) {
+        try { twoFactor = await twoFactorSummary(c.env, user); }
+        catch (err) { accountSchemaReady = false; console.error('[Auth] 2FA state unreadable:', err?.message || err); twoFactor = { ...twoFactor, unknown: true }; }
+    }
+    return c.json({ ...user, name, picture, email, companyName, hasProfile, signInEmail: email, twoFactor });
+});
+
+// Whether this browser's stored trust token is a current trust for the signed-in user: what Account
+// settings and the avatar menu show "This device: remembered" and "Forget this device" from
+app.post('/api/account/device-status', requireAuth, async (c) => {
+    const user = c.get('user') || {};
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const who = user.userId ? await trustFor(c.env, body?.trustToken) : null;
+    return c.json({ trustedForMe: !!who && who === String(user.userId) });
+});
+
+// ─── Account settings: your 2FA ──────────────────────────────────────────────
+// New recovery codes (or the first ones, for an admin who set 2FA up before there were any). Needs a
+// current code; replaces every earlier code.
+app.post('/api/account/2fa/recovery', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (!(await readTwoFactor(c.env, user.userId)).enabled) return c.json({ error: 'Turn on two-factor authentication first.' }, 400);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const refused = await inAppCheck(c, user.userId, body?.code);
+    if (refused) return refused;
+    const codes = await newRecoveryCodes(c.env, user.userId);
+    await sendAccountNotice(c.env, user.userId, 'New recovery codes were made', 'New recovery codes were made for your BytesFX dashboard. Your earlier codes no longer work.');
+    return c.json({ success: true, codes });
+});
+
+// Replace the authenticator (a new phone): a recent sign-in, then the current code (or a recovery code)
+// and a code from the new app. The new secret waits 10 minutes for its first code.
+app.post('/api/account/2fa/replace/start', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (!(await readTwoFactor(c.env, user.userId)).enabled) return c.json({ error: 'Turn on two-factor authentication first.' }, 400);
+    if (!recentSignIn(user)) return c.json({ error: 'For your security, sign in again to do this.', reauth: true }, 403);
+    const secret = base32Encode(crypto.getRandomValues(new Uint8Array(20)));
+    await c.env.OAUTH_TOKENS.put(`totp:replace-secret:${user.userId}`, secret, { expirationTtl: 600 });
+    const row = await c.env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(user.userId).first();
+    const uri = `otpauth://totp/${encodeURIComponent(`BytesFX:${row?.email || user.userId}`)}?secret=${secret}&issuer=BytesFX&algorithm=SHA1&digits=6&period=30`;
+    return c.json({ success: true, uri, secret });
+});
+app.post('/api/account/2fa/replace/confirm', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (!recentSignIn(user)) return c.json({ error: 'For your security, sign in again to do this.', reauth: true }, 403);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const pending = await c.env.OAUTH_TOKENS.get(`totp:replace-secret:${user.userId}`);
+    if (!pending) return c.json({ error: 'This took too long. Start again.' }, 400);
+    const newStep = await verifyTOTPStep(pending, String(body?.newCode || ''));
+    if (newStep === null) return c.json({ error: 'The code from your new app is not right.', field: 'newCode' }, 400);
+    const refused = await inAppCheck(c, user.userId, body?.code);
+    if (refused) return refused;
+    await setTwoFactorSecret(c.env, user.userId, pending, newStep);
+    await c.env.OAUTH_TOKENS.delete(`totp:replace-secret:${user.userId}`);
+    const codes = await newRecoveryCodes(c.env, user.userId);
+    await sendAccountNotice(c.env, user.userId, 'Your authenticator was replaced', 'The authenticator app for your BytesFX dashboard was replaced, and new recovery codes were made. The old app and the earlier codes no longer work.');
+    return c.json({ success: true, codes });
+});
+
+// ─── Account settings: your own name and photo ───────────────────────────────
+// Only the signed-in person's own information (see docs/superpowers/specs/2026-12-09-account-settings-design.md).
+// A legacy admin-key session has no user record, so no profile.
+const AVATAR_MAX = 2 * 1024 * 1024;
+const AVATAR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// The image types a photo may be, told from the file's first bytes, never from what the upload claims
+function sniffImage(b) {
+    if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) return 'image/png';
+    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+    if (b.length >= 12 && String.fromCharCode(...b.slice(0, 4)) === 'RIFF' && String.fromCharCode(...b.slice(8, 12)) === 'WEBP') return 'image/webp';
+    return null;
+}
+// A name: 1 to 80 characters, with no control, zero-width or direction-changing characters
+const BAD_NAME_CHARS = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
+function cleanName(v) {
+    if (typeof v !== 'string') return { error: 'Enter your name.' };
+    const name = v.trim();
+    if (!name) return { error: 'Enter your name.' };
+    if (name.length > 80) return { error: 'Your name can be at most 80 characters.' };
+    if (BAD_NAME_CHARS.test(name)) return { error: 'Your name has a character that cannot be used.' };
+    return { name };
+}
+const avatarKeyOf = (picture) => { const m = /\/api\/avatar\/([0-9a-f-]{36})$/.exec(picture || ''); return m && AVATAR_RE.test(m[1]) ? `avatars/${m[1]}` : null; };
+const accountUser = (c) => { const u = c.get('user') || {}; return u.userId ? u : null; };
+
+app.put('/api/account/profile', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    let body;
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    await ensureAccountSchema(c.env);
+    if (body?.resetName === true || body?.resetPhoto === true) {
+        // "Use my name/photo from Google or LinkedIn": the next sign-in with them fills it in again
+        if (body.resetName === true) await c.env.DB.prepare('UPDATE users SET name_locked = 0 WHERE id = ?').bind(user.userId).run();
+        if (body.resetPhoto === true) await c.env.DB.prepare('UPDATE users SET picture_locked = 0 WHERE id = ?').bind(user.userId).run();
+    } else {
+        const { name, error } = cleanName(body?.name);
+        if (error) return c.json({ error, field: 'name' }, 400);
+        await c.env.DB.prepare('UPDATE users SET name = ?, name_locked = 1 WHERE id = ?').bind(name, user.userId).run();
+    }
+    const row = await c.env.DB.prepare('SELECT name, picture FROM users WHERE id = ?').bind(user.userId).first();
+    return c.json({ success: true, name: row?.name || '', picture: row?.picture || '' });
+});
+
+app.put('/api/account/photo', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (!c.env.FILES) return c.json({ error: 'Photo upload is not available right now.' }, 503);
+    // The size is known before the body is read: no length, or too long, and it is not read at all
+    const len = c.req.header('Content-Length');
+    if (!len || !/^\d+$/.test(len)) return c.json({ error: 'Choose a photo to upload.' }, 411);
+    if (Number(len) > AVATAR_MAX) return c.json({ error: 'That photo is too large. Choose one under 2 MB.' }, 413);
+    // R2 writes cost money: at most 20 uploads an hour for one account
+    const rl = `avatar-up:${user.userId}`;
+    const count = parseInt(await c.env.OAUTH_TOKENS.get(rl) || '0', 10);
+    if (count >= 20) return c.json({ error: 'Too many photo uploads. Try again in an hour.' }, 429);
+    await c.env.OAUTH_TOKENS.put(rl, String(count + 1), { expirationTtl: 3600 });
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (bytes.length > AVATAR_MAX) return c.json({ error: 'That photo is too large. Choose one under 2 MB.' }, 413);
+    const type = sniffImage(bytes);
+    if (!type) return c.json({ error: 'Use a JPG, PNG or WebP photo.' }, 400);
+    await ensureAccountSchema(c.env);
+    const before = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(user.userId).first();
+    const id = crypto.randomUUID();
+    await c.env.FILES.put(`avatars/${id}`, bytes, { httpMetadata: { contentType: type } });
+    const picture = `${new URL(c.req.url).origin}/api/avatar/${id}`;
+    await c.env.DB.prepare('UPDATE users SET picture = ?, picture_locked = 1 WHERE id = ?').bind(picture, user.userId).run();
+    const old = avatarKeyOf(before?.picture);
+    if (old) await c.env.FILES.delete(old).catch(() => {});
+    return c.json({ success: true, picture });
+});
+
+app.delete('/api/account/photo', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    await ensureAccountSchema(c.env);
+    const before = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(user.userId).first();
+    // Locked too: "Remove photo" means initials, not the Google photo back at the next sign-in
+    await c.env.DB.prepare("UPDATE users SET picture = '', picture_locked = 1 WHERE id = ?").bind(user.userId).run();
+    const old = avatarKeyOf(before?.picture);
+    if (old && c.env.FILES) await c.env.FILES.delete(old).catch(() => {});
+    return c.json({ success: true });
+});
+
+// An account photo. Public, because an <img> cannot send the dashboard's Bearer header and iOS drops the
+// cross-site cookie; the address is an unguessable id. Only avatars/ objects, served as the type their
+// bytes were checked to be, and sandboxed so a file could never run as a page. An hour's cache, so a
+// removed or deleted photo stops being served within the hour.
+app.get('/api/avatar/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!AVATAR_RE.test(id || '') || !c.env.FILES) return c.json({ error: 'Not found' }, 404);
+    const obj = await c.env.FILES.get(`avatars/${id}`);
+    if (!obj) return c.json({ error: 'Not found' }, 404);
+    const type = obj.httpMetadata?.contentType;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(type)) return c.json({ error: 'Not found' }, 404);
+    return new Response(obj.body, { headers: {
+        ...Object.fromEntries(c.res.headers),
+        'Content-Type': type, 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'public, max-age=3600',
+    } });
 });
 
 // Exchange opaque token for user info (single use, consumed from KV)
@@ -1740,7 +1930,7 @@ app.get('/api/auth/exchange', async (c) => {
 app.get('/api/auth/device-bypass', async (c) => {
     const trustToken = c.req.query('trust_token');
     if (!trustToken || !/^[0-9a-f-]{36}$/.test(trustToken)) return c.json({ token: null });
-    const userId = await c.env.OAUTH_TOKENS.get(`device:${trustToken}`);
+    const userId = await trustFor(c.env, trustToken);
     if (!userId) return c.json({ token: null });
     const bypassToken = crypto.randomUUID();
     await c.env.OAUTH_TOKENS.put(`device_bypass:${bypassToken}`, JSON.stringify({ userId, trust: trustToken }), { expirationTtl: 600 });
@@ -1833,18 +2023,27 @@ app.get('/api/auth/:provider/callback', async (c) => {
         let userRecord = null;
         if (userData.emailVerified === true) {
             userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE social_id = ? AND provider = ?').bind(userData.id, provider).first();
-            // users.email is UNIQUE — same email via another provider links to the existing user
-            if (!userRecord && userData.email) {
-                userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(userData.email).first();
+            // users.email is UNIQUE — same email via another provider links to the existing user,
+            // whatever case the provider gives it in (one record per address: see userForEmail)
+            const addr = (userData.email || '').trim().toLowerCase();
+            if (!userRecord && addr) {
+                userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first();
             }
             if (!userRecord) {
                 const result = await c.env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-                    .bind(userData.id, provider, userData.email || null, userData.name || '', userData.picture || '', Date.now()).run();
+                    .bind(userData.id, provider, addr || null, userData.name || '', userData.picture || '', Date.now()).run();
                 userRecord = { id: result.meta.last_row_id };
             } else if (userData.picture || userData.name) {
-                // Keep profile fresh — provider picture URLs (e.g. LinkedIn) are signed and expire
-                await c.env.DB.prepare("UPDATE users SET picture = COALESCE(NULLIF(?, ''), picture), name = COALESCE(NULLIF(?, ''), name) WHERE id = ?")
-                    .bind(userData.picture || '', userData.name || '', userRecord.id).run();
+                // Keep the profile fresh (provider picture URLs, e.g. LinkedIn's, are signed and expire),
+                // except what the owner edited in Account settings (name_locked / picture_locked). Never
+                // fatal: a schema problem here must not end a sign-in.
+                try {
+                    await ensureAccountSchema(c.env);
+                    await c.env.DB.prepare(`UPDATE users SET
+                        picture = CASE WHEN picture_locked = 0 THEN COALESCE(NULLIF(?, ''), picture) ELSE picture END,
+                        name = CASE WHEN name_locked = 0 THEN COALESCE(NULLIF(?, ''), name) ELSE name END WHERE id = ?`)
+                        .bind(userData.picture || '', userData.name || '', userRecord.id).run();
+                } catch (err) { accountSchemaReady = false; console.error('[OAuth] Profile refresh skipped:', err?.message || err); }
             }
         }
 
@@ -1893,12 +2092,14 @@ app.get('/api/auth/:provider/callback', async (c) => {
                     }
                     return c.redirect(`${dashUrl}?social_error=not_authorized`);
                 }
-                const grant = await issueSessionGrant(c, { role: 'client', clientId, provider, userId, nonce }, thirtyDays);
+                // The session is for the user the client's own address has (one per address: see userForEmail)
+                const clientUserId = await userForEmail(c.env, email);
+                const grant = await issueSessionGrant(c, { role: 'client', clientId, provider, userId: clientUserId, nonce }, thirtyDays);
                 return c.redirect(`${dashUrl}?session_grant=${grant}`);
             }
 
-            // Check if this user has 2FA configured (opt-in, never forced)
-            const hasTotp = await c.env.OAUTH_TOKENS.get(`totp:secret:${userId}`);
+            // Check if this user has 2FA set up (kept in D1; a secret from before then is still in KV)
+            const hasTotp = (await readTwoFactor(c.env, userId)).enabled;
 
             // No 2FA configured — prompt user to set it up.
             // Once set up, device trust (localStorage-based) prevents the code being asked again
@@ -1906,7 +2107,7 @@ app.get('/api/auth/:provider/callback', async (c) => {
             if (!hasTotp) {
                 const pendingId = crypto.randomUUID();
                 await c.env.OAUTH_TOKENS.put(`pending_2fa:${pendingId}`, JSON.stringify({
-                    userId, provider, name: userData.name || '', email: userData.email || '', purpose: 'setup', nonce
+                    userId, provider, name: userData.name || '', email: (userData.email || '').trim().toLowerCase(), purpose: 'setup', nonce, role: 'admin', clientId: 'agency_demo'
                 }), { expirationTtl: 600 });
                 return c.redirect(`${dashUrl}?step=setup-2fa&pid=${pendingId}`);
             }
@@ -1920,7 +2121,7 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 try { rec = JSON.parse(await c.env.OAUTH_TOKENS.get(`device_bypass:${bypass}`) || 'null'); } catch { rec = null; }
                 await c.env.OAUTH_TOKENS.delete(`device_bypass:${bypass}`);
                 if (rec && typeof rec === 'object' && String(rec.userId) === String(userId) && typeof rec.trust === 'string') {
-                    trusted = (await c.env.OAUTH_TOKENS.get(`device:${rec.trust}`)) === String(userId);
+                    trusted = (await trustFor(c.env, rec.trust)) === String(userId);
                 }
             }
 
@@ -1932,7 +2133,7 @@ app.get('/api/auth/:provider/callback', async (c) => {
             // Device not trusted — require 2FA verification
             const pendingId = crypto.randomUUID();
             await c.env.OAUTH_TOKENS.put(`pending_2fa:${pendingId}`, JSON.stringify({
-                userId, provider, name: userData.name || '', email: userData.email || '', purpose: 'verify', nonce
+                userId, provider, name: userData.name || '', email: (userData.email || '').trim().toLowerCase(), purpose: 'verify', nonce, role: 'admin', clientId: 'agency_demo'
             }), { expirationTtl: 600 });
             return c.redirect(`${dashUrl}?step=verify-2fa&pid=${pendingId}`);
         }
@@ -1968,7 +2169,11 @@ async function pendingTwoFactor(c, pid, nonce, purpose) {
     if (!data.nonce || !(await safeEqual(cleanNonce(nonce), data.nonce))) return { error: c.json({ error: 'This sign-in was started in another browser. Please sign in again.' }, 401) };
     if (data.purpose !== purpose) return { error: c.json({ error: 'Session expired. Please log in again.' }, 401) };
     // Setting up 2FA is only for accounts without it — never a way to replace an existing authenticator
-    if (purpose === 'setup' && await c.env.OAUTH_TOKENS.get(`totp:secret:${data.userId}`)) return { error: c.json({ error: '2FA is already set up for this account.' }, 403) };
+    if (purpose === 'setup' && (await readTwoFactor(c.env, data.userId)).enabled) return { error: c.json({ error: '2FA is already set up for this account.' }, 403) };
+    // The session a pending sign-in ends in comes from its own record, never a default: a record without
+    // a role (one written before roles were) is refused, and an admin session only for an address that
+    // is still an admin's
+    if (data.role !== 'admin' || !isAdminEmail(c.env, String(data.email || '').trim().toLowerCase())) return { error: c.json({ error: 'Session expired. Please log in again.' }, 401) };
     return { data };
 }
 
@@ -2008,13 +2213,15 @@ app.post('/api/auth/totp/user-enable', async (c) => {
     const pendingSecret = await c.env.OAUTH_TOKENS.get(`totp:pending-secret:${userId}`);
     if (!pendingSecret) return c.json({ error: 'Setup session expired. Please log in again.' }, 401);
 
-    if (!(await verifyTOTP(pendingSecret, String(code)))) {
+    const step = await verifyTOTPStep(pendingSecret, String(code));
+    if (step === null) {
         if (await overIpLimit(c, 'totp-setup', 10, 900)) { await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`); return c.json({ error: 'Too many wrong codes. Please log in again.' }, 401); }
         return c.json({ error: 'Invalid code. Make sure your authenticator app is synced and try again.' }, 401);
     }
 
-    // Activate permanent TOTP secret, clean up temp keys
-    await c.env.OAUTH_TOKENS.put(`totp:secret:${userId}`, pendingSecret);
+    // Activate the secret (in D1), clean up temp keys, and make the recovery codes, shown this once
+    await setTwoFactorSecret(c.env, userId, pendingSecret, step);
+    const recoveryCodes = await newRecoveryCodes(c.env, userId);
     await c.env.OAUTH_TOKENS.delete(`totp:pending-secret:${userId}`);
     await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
 
@@ -2022,7 +2229,7 @@ app.post('/api/auth/totp/user-enable', async (c) => {
     const sessionToken = await issueSession(c, { role: 'admin', clientId: 'agency_demo', provider, userId }, thirtyDays);
     let deviceTrustToken = null;
     if (rememberDevice) deviceTrustToken = await issueDeviceToken(c, userId);
-    return c.json({ success: true, role: 'admin', clientId: 'agency_demo', deviceTrustToken, sessionToken });
+    return c.json({ success: true, role: 'admin', clientId: 'agency_demo', deviceTrustToken, sessionToken, recoveryCodes });
 });
 
 // 2FA verify — check code, enforce lockout, issue session
@@ -2043,10 +2250,13 @@ app.post('/api/auth/totp/user-verify', async (c) => {
         return c.json({ error: `Account locked. Try again in ${mins} minute${mins !== 1 ? 's' : ''}.`, locked: true, lockoutEnds: until }, 403);
     }
 
-    const totpSecret = await c.env.OAUTH_TOKENS.get(`totp:secret:${userId}`);
-    if (!totpSecret) return c.json({ error: 'TOTP not configured.' }, 503);
+    if (!(await readTwoFactor(c.env, userId)).secret) return c.json({ error: 'TOTP not configured.' }, 503);
 
-    if (!(await verifyTOTP(totpSecret, String(code)))) {
+    // A 6-digit code from the app, or a recovery code; either works once
+    const accepted = await acceptCode(c.env, userId, String(code));
+    // The right code, but already used (it stays on screen for up to 30 seconds): said so, never counted
+    if (accepted === 'used') return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
+    if (!accepted) {
         // A wrong code also ends this pending login after 3 tries (parallel guesses can't outrun it)
         await c.env.OAUTH_TOKENS.put(`pending_2fa:${pid}`, JSON.stringify({ ...data, fails: (data.fails || 0) + 1 }), { expirationTtl: 600 });
         if ((data.fails || 0) + 1 >= 3) await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
@@ -2070,6 +2280,7 @@ app.post('/api/auth/totp/user-verify', async (c) => {
     // Success — clear attempts, issue 30-day session
     await c.env.OAUTH_TOKENS.delete(`totp:attempts:${userId}`);
     await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
+    if (accepted === 'recovery') await sendAccountNotice(c.env, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
 
     const thirtyDays = 30 * 24 * 3600;
     const sessionToken = await issueSession(c, { role: 'admin', clientId: 'agency_demo', provider, userId }, thirtyDays);
@@ -2551,6 +2762,158 @@ function utmSourceName(src) {
 // '' = no tag, or a browser that sends Do Not Track / Global Privacy Control; NULL = signed up before
 // this was recorded. The columns are added here on first use, like ensureSales() does for leads.
 let signupColumnsReady = false;
+
+// Account settings (see docs/superpowers/specs/2026-12-09-account-settings-design.md): the owner's edits to
+// their name and photo are kept from the next provider sign-in (name_locked / picture_locked), and 2FA is
+// kept in D1, where "on", "off", "used" and "forgotten" take effect everywhere at once (KV can serve a
+// stale read for about a minute at another edge). Made on first use, as migration 0004 also does: the
+// deploy applies no migrations.
+let accountSchemaReady = false;
+// ─── 2FA, kept in D1 (user_2fa) ──────────────────────────────────────────────
+// A user's 2FA. Read from D1; a secret set up before this change is still in KV (totp:secret:<id>) and is
+// read from there until its first accepted code moves it (acceptCode).
+async function readTwoFactor(env, userId) {
+    await ensureAccountSchema(env);
+    const row = await env.DB.prepare('SELECT * FROM user_2fa WHERE user_id = ?').bind(userId).first();
+    let recovery = [];
+    try { recovery = JSON.parse(row?.recovery_json || '[]'); } catch { recovery = []; }
+    const base = { recoveryLeft: recovery.length, recovery, epoch: row?.epoch || 0, lastStep: row?.last_step || 0, row };
+    if (row?.secret) return { ...base, enabled: !!row.enabled, secret: row.enabled ? row.secret : null, fromKv: false };
+    const kvSecret = await env.OAUTH_TOKENS.get(`totp:secret:${userId}`);
+    return { ...base, enabled: !!kvSecret, secret: kvSecret || null, fromKv: !!kvSecret };
+}
+async function twoFactorSummary(env, user) {
+    const tf = await readTwoFactor(env, user.userId);
+    return { enabled: tf.enabled, required: user.role === 'admin', recoveryLeft: tf.recoveryLeft };
+}
+const ensureTwoFactorRow = (env, userId) => env.DB.prepare('INSERT OR IGNORE INTO user_2fa (user_id) VALUES (?)').bind(userId).run();
+
+// Recovery codes: 10 of xxxx-xxxx, from an alphabet without look-alikes (no I, L, O, 0, 1). Typed in any
+// case, with or without the hyphen. Only keyed hashes are kept, so a copy of the database gives no code.
+const RECOVERY_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const normaliseRecovery = (code) => { const v = String(code || '').toUpperCase().replace(/[\s-]/g, ''); return /^[A-HJKMNP-Z2-9]{8}$/.test(v) ? v : null; };
+const recoveryHash = (env, norm) => signHmac(norm, `${env.JWT_SECRET || ''}|recovery`);
+async function newRecoveryCodes(env, userId) {
+    const codes = [];
+    while (codes.length < 10) {
+        let v = '';
+        while (v.length < 8) {
+            const b = crypto.getRandomValues(new Uint8Array(16));
+            for (const x of b) if (x < 248 && v.length < 8) v += RECOVERY_ALPHABET[x % 31]; // 248 = 8 x 31: no bias
+        }
+        codes.push(`${v.slice(0, 4)}-${v.slice(4)}`);
+    }
+    const hashes = await Promise.all(codes.map(c => recoveryHash(env, c.replace('-', ''))));
+    await ensureTwoFactorRow(env, userId);
+    await env.DB.prepare('UPDATE user_2fa SET recovery_json = ? WHERE user_id = ?').bind(JSON.stringify(hashes), userId).run();
+    return codes;
+}
+
+// A new secret for a user: 2FA on, a new epoch (every remembered device of theirs ends: see trustFor),
+// and the step its first code used, so that code cannot be used again
+async function setTwoFactorSecret(env, userId, secret, step = 0) {
+    await ensureAccountSchema(env);
+    await env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, epoch, last_step) VALUES (?, ?, 1, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, epoch = excluded.epoch, last_step = excluded.last_step`)
+        .bind(userId, secret, Date.now(), step).run();
+    await env.OAUTH_TOKENS.delete(`totp:secret:${userId}`);
+}
+
+// Checks a code for a user: a 6-digit code from their app, or one of their recovery codes. A code works
+// once: a 6-digit code only for a step after the last one accepted, a recovery code is spent by a
+// conditional update (two uses at the same moment cannot both succeed). Returns 'totp', 'recovery', null
+// (wrong), or 'used': the right code for a step already used. A replay is not a guess (the app shows the
+// same code for up to 30 seconds after a sign-in), so callers do not count it as a wrong one.
+async function acceptCode(env, userId, code) {
+    const tf = await readTwoFactor(env, userId);
+    if (!tf.secret) return null;
+    const raw = String(code || '').trim();
+    if (/^\d{6}$/.test(raw)) {
+        const step = await verifyTOTPStep(tf.secret, raw);
+        if (step === null) return null;
+        if (step <= tf.lastStep) return 'used';
+        if (tf.fromKv) {
+            // The first code since this change: the secret moves to D1
+            await env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, last_step) VALUES (?, ?, 1, ?)
+                ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, last_step = excluded.last_step`).bind(userId, tf.secret, step).run();
+            await env.OAUTH_TOKENS.delete(`totp:secret:${userId}`);
+            return 'totp';
+        }
+        const r = await env.DB.prepare('UPDATE user_2fa SET last_step = ? WHERE user_id = ? AND last_step < ?').bind(step, userId, step).run();
+        return r.meta.changes === 1 ? 'totp' : 'used';
+    }
+    const norm = normaliseRecovery(raw);
+    if (!norm || !tf.row) return null;
+    const h = await recoveryHash(env, norm);
+    if (!tf.recovery.includes(h)) return null;
+    const r = await env.DB.prepare('UPDATE user_2fa SET recovery_json = ? WHERE user_id = ? AND recovery_json = ?')
+        .bind(JSON.stringify(tf.recovery.filter(x => x !== h)), userId, tf.row.recovery_json).run();
+    return r.meta.changes === 1 ? 'recovery' : null;
+}
+
+// A code typed while signed in (new recovery codes, replace the authenticator): 5 wrong ones disable these
+// actions for 15 minutes. Its own counter: wrong guesses here never pause the owner's sign-in. Returns an
+// error Response, or null when the code was right.
+async function inAppCheck(c, userId, code) {
+    if (!String(code || '').trim()) return c.json({ error: 'Enter the 6-digit code from your app, or a recovery code.', field: 'code' }, 400);
+    await ensureAccountSchema(c.env);
+    await ensureTwoFactorRow(c.env, userId);
+    const now = Date.now();
+    const paused = async () => {
+        const row = await c.env.DB.prepare('SELECT inapp_paused_until FROM user_2fa WHERE user_id = ?').bind(userId).first();
+        const mins = Math.max(1, Math.ceil(((row?.inapp_paused_until || now) - now) / 60000));
+        return c.json({ error: `Too many wrong codes. Try again in ${mins} minute${mins !== 1 ? 's' : ''}.` }, 429);
+    };
+    // The attempt is reserved before the code is checked, in one statement: guesses sent at the same moment
+    // each take their own place in the count, so a burst cannot get past the limit
+    const slot = await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = inapp_fails + 1 WHERE user_id = ? AND inapp_paused_until <= ? RETURNING inapp_fails').bind(userId, now).first();
+    if (!slot) return paused();
+    if (slot.inapp_fails > 5) return paused();
+    const result = await acceptCode(c.env, userId, code);
+    if (result === 'totp' || result === 'recovery') {
+        await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = 0 WHERE user_id = ?').bind(userId).run();
+        return null;
+    }
+    if (result === 'used') {
+        // Not a guess: its place is given back
+        await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = MAX(inapp_fails - 1, 0) WHERE user_id = ?').bind(userId).run();
+        return c.json({ error: 'That code was just used. Wait for the next one in your app.', field: 'code' }, 401);
+    }
+    if (slot.inapp_fails >= 5) {
+        await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = 0, inapp_paused_until = ? WHERE user_id = ?').bind(now + 15 * 60000, userId).run();
+        return c.json({ error: 'Too many wrong codes. Try again in 15 minutes.' }, 429);
+    }
+    return c.json({ error: 'That code is not right.', field: 'code' }, 401);
+}
+
+// Signed in within the last 15 minutes (the session's iat): asked before a change to how you sign in
+const recentSignIn = (user) => Date.now() / 1000 - (user?.iat || 0) <= 900;
+
+// A plain notice to the account's own address about a change to its 2FA. It carries no code and no link
+// that does anything. A send that fails is only logged.
+async function sendAccountNotice(env, userId, subject, text) {
+    try {
+        const row = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(userId).first();
+        if (!row?.email) return;
+        const when = new Date().toUTCString();
+        const html = emailShell(`<p>${escapeHtml(text)}</p><p style="font-size:0.85rem;color:#6b7280;">When: ${escapeHtml(when)}.</p>
+            <p style="font-size:0.85rem;color:#6b7280;">If this was not you, sign in and replace your authenticator, or contact us.</p>`);
+        const r = await sendMail(await getMailSettings(env, HOUSE_CLIENT_ID), row.email, subject, html);
+        if (!r?.ok) console.error('[Account notice] not sent:', r?.error);
+    } catch (err) { console.error('[Account notice] not sent:', err?.message || err); }
+}
+async function ensureAccountSchema(env) {
+    if (accountSchemaReady) return;
+    for (const col of ['name_locked INTEGER NOT NULL DEFAULT 0', 'picture_locked INTEGER NOT NULL DEFAULT 0']) {
+        try { await env.DB.prepare(`ALTER TABLE users ADD COLUMN ${col}`).run(); } catch (_) { /* already there */ }
+    }
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS user_2fa (
+        user_id INTEGER PRIMARY KEY, secret TEXT, enabled INTEGER NOT NULL DEFAULT 0,
+        recovery_json TEXT NOT NULL DEFAULT '[]', epoch INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0,
+        signin_fails INTEGER NOT NULL DEFAULT 0, signin_paused_until INTEGER NOT NULL DEFAULT 0, pause_level INTEGER NOT NULL DEFAULT 0,
+        inapp_fails INTEGER NOT NULL DEFAULT 0, inapp_paused_until INTEGER NOT NULL DEFAULT 0)`).run();
+    accountSchemaReady = true;
+}
 async function ensureSignupColumns(env) {
     if (signupColumnsReady) return;
     for (const col of ['signup_source TEXT', 'signup_campaign TEXT']) {

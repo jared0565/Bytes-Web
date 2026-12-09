@@ -1,4 +1,4 @@
-// "Forget this device": an admin's 30-day 2FA trust ("Don't ask for 2FA on this device for 30 days"),
+// "Forget this device": a 30-day 2FA trust ("Don't ask for 2FA on this device for 30 days"),
 // forgotten from the avatar menu ("Forget this device and log out") or from the login screen ("Forget this
 // device"). The trust is the token this browser stores (bytes_device_trust) and nothing else; the server
 // deletes its record on POST /api/auth/logout with { forgetDevice: true, trustToken }.
@@ -40,9 +40,10 @@ export function makeDeviceForget(page) {
         return pending;
     }
 
-    // Avatar menu: forget, and log out. The reload lands on the login screen, which shows the notice.
-    function wireMenuItem() {
-        const item = el('dd-forget-device');
+    // Avatar menu (and the Account page's same button): forget, and log out. The reload lands on the login
+    // screen, which shows the notice.
+    function wireMenuItem(id = 'dd-forget-device') {
+        const item = el(id);
         const loggedOut = () => {
             for (const k of [TRUST_KEY, 'bytes_session_jwt', 'agency_user_role']) localStorage.removeItem(k);
             sessionStorage.setItem(FLAG_KEY, '1');
@@ -98,8 +99,21 @@ export function makeDeviceForget(page) {
         showLoginNotice(NOTICE_TITLE, NOTICE_TEXT);
     }
 
-    function syncMenuItem() {
-        el('dd-forget-device').hidden = !(getRole() === 'admin' && hasTrust());
+    // Shown to anyone (admin or client) whose stored trust the server confirms is current for them. A token
+    // the server no longer honours (the authenticator changed since, or it is another account's) shows nothing.
+    async function syncMenuItem() {
+        const item = el('dd-forget-device');
+        item.hidden = true;
+        if (!hasTrust()) return;
+        try {
+            const res = await apiFetch(`${API_BASE}/api/account/device-status`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ trustToken: localStorage.getItem(TRUST_KEY) || '' }),
+            });
+            const data = await res.json().catch(() => ({}));
+            item.hidden = !(res.ok && data && data.trustedForMe === true);
+        } catch { item.hidden = true; }
     }
 
     return { hasTrust, forget, wireMenuItem, wireLoginButton, showForgottenNotice, syncMenuItem };

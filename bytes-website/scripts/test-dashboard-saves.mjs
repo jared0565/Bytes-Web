@@ -186,7 +186,10 @@ test('the Dark Mode item says whether dark mode is on, from the moment the page 
   assert.match(source, /btn\.setAttribute\('aria-pressed', String\(dark\)\);/);
   const listener = source.indexOf("getElementById('dd-dark-mode').addEventListener('click'");
   assert.ok(listener > 0);
-  assert.match(source.slice(listener, source.indexOf('});', listener)), /syncDarkModeBtn\(\);/, 'a click updates it');
+  // A click goes through setDarkMode (shared with the Account page's theme switch), which updates it
+  assert.match(source.slice(listener, source.indexOf('});', listener)), /(syncDarkModeBtn|setDarkMode)\(/, 'a click updates it');
+  const setter = source.indexOf('function setDarkMode(dark) {');
+  assert.ok(setter > 0 && /syncDarkModeBtn\(\);/.test(source.slice(setter, source.indexOf('\n}', setter))), 'setDarkMode updates it');
   assert.match(source, /^syncDarkModeBtn\(\);\r?$/m, 'and so does the page load');
 });
 

@@ -65,7 +65,7 @@
             <!-- Section 2: Verify 2FA (returning member) -->
             <div id="verify-2fa-section" style="display:none">
                 <h2>Two-Factor Authentication</h2>
-                <p style="font-size:0.9rem;opacity:0.7;margin:0 0 1.5rem;">Enter the 6-digit code from your authenticator app.</p>
+                <p id="verify-2fa-prompt" style="font-size:0.9rem;opacity:0.7;margin:0 0 1.5rem;">Enter the 6-digit code from your authenticator app.</p>
                 <div id="attempt-counter" style="display:none;color:#f59e0b;font-size:0.85rem;margin-bottom:0.75rem;text-align:center;"></div>
                 <input type="text" id="totp-verify-input" placeholder="000000" maxlength="6" autocomplete="one-time-code" inputmode="numeric" style="letter-spacing:0.3em;text-align:center;font-size:1.2rem;">
                 <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.82rem;opacity:0.7;margin:0.75rem 0 1rem;cursor:pointer;">
@@ -73,6 +73,8 @@
                     Don't ask for 2FA on this device for 30 days
                 </label>
                 <button id="totp-verify-btn" class="btn btn-primary">Verify</button>
+                <!-- No phone to hand: one of the recovery codes shown when 2FA was set up -->
+                <button type="button" id="totp-use-recovery" class="login-forget-device">Use a recovery code</button>
             </div>
 
             <!-- Section 3: Setup 2FA (new user) -->
@@ -91,6 +93,18 @@
                     Don't ask for 2FA on this device for 30 days
                 </label>
                 <button id="totp-setup-btn" class="btn btn-primary">Enable Two-Factor Auth</button>
+            </div>
+
+            <!-- Section 3b: the recovery codes, shown once after 2FA is set up, before the dashboard -->
+            <div id="setup-2fa-codes" hidden>
+                <h2>Save your recovery codes</h2>
+                <p style="font-size:0.9rem;opacity:0.75;margin:0 0 1rem;">If you lose your phone, each of these codes lets you sign in once instead of a 6-digit code. They are shown only now. Keep them somewhere safe, away from your phone.</p>
+                <ol id="setup-codes-list" class="acc-codes-list"></ol>
+                <div class="acc-actions">
+                    <button type="button" id="setup-codes-copy" class="cl-btn">Copy</button>
+                    <button type="button" id="setup-codes-download" class="cl-btn">Download .txt</button>
+                </div>
+                <button type="button" id="setup-codes-done" class="btn btn-primary" style="margin-top:1rem;">I saved my codes. Continue</button>
             </div>
 
             <p id="login-error" class="error"></p>
@@ -204,7 +218,7 @@
                 <div class="header-actions">
                     <button id="refresh-btn" class="btn btn-outline">Refresh Data</button>
                     <div class="user-menu" id="user-menu">
-                        <button class="user-avatar-btn" id="user-avatar-btn" title="Account">
+                        <button class="user-avatar-btn" id="user-avatar-btn" title="Account" type="button" aria-expanded="false" aria-controls="user-dropdown-menu">
                             <img id="user-avatar-img" src="" alt="" class="user-avatar-img" style="display:none;">
                             <span id="user-avatar-initials" class="user-avatar-initials">?</span>
                         </button>
@@ -218,9 +232,9 @@
                                 <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1zM4 22v-7"/></svg>
                                 Upgrade Plan
                             </button>
-                            <button class="dropdown-item" id="dd-profile-settings">
-                                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
-                                Profile Settings
+                            <button class="dropdown-item" id="dd-account-settings" type="button">
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
+                                Account settings
                             </button>
                             <button class="dropdown-item" id="dd-dark-mode">
                                 <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9c0-.46-.04-.92-.1-1.36-.98 1.37-2.58 2.26-4.4 2.26-2.98 0-5.4-2.42-5.4-5.4 0-1.81.89-3.42 2.26-4.4-.44-.06-.9-.1-1.36-.1z"/></svg>
@@ -908,6 +922,127 @@
                         </div>
                     </div>
 
+                </div>
+            </section>
+
+            <!-- Account settings: only the signed-in person's own information (account.js). The business
+                 settings are on the Chatbot page and behind the sidebar cog, never here. -->
+            <section id="account-view" class="view hidden">
+                <div class="acc-wrap">
+                    <p id="acc-no-profile" class="acc-note" hidden>This sign-in has no account profile.</p>
+
+                    <div class="glass-panel acc-card" id="acc-profile-card">
+                        <h3 class="acc-title">Profile</h3>
+                        <div class="acc-photo-row">
+                            <div class="acc-photo" aria-hidden="true">
+                                <img id="acc-photo-img" alt="" referrerpolicy="no-referrer" hidden>
+                                <span id="acc-photo-initials">?</span>
+                            </div>
+                            <div class="acc-photo-actions">
+                                <div class="acc-actions">
+                                    <button type="button" id="acc-photo-upload" class="cl-btn">Upload photo</button>
+                                    <button type="button" id="acc-photo-remove" class="cl-btn" hidden>Remove photo</button>
+                                </div>
+                                <button type="button" id="acc-photo-reset" class="acc-link">Use my Google or LinkedIn photo</button>
+                                <input type="file" id="acc-photo-input" accept="image/jpeg,image/png,image/webp" hidden>
+                                <p id="acc-photo-status" class="acc-status" role="status" aria-live="polite"></p>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="acc-name">Name</label>
+                            <div class="acc-inline">
+                                <input type="text" id="acc-name" maxlength="80" autocomplete="name" aria-describedby="acc-name-error">
+                                <button type="button" id="acc-name-save" class="btn btn-primary" disabled>Save</button>
+                            </div>
+                            <p id="acc-name-error" class="error acc-error" role="alert"></p>
+                            <p id="acc-name-status" class="acc-status" role="status" aria-live="polite"></p>
+                            <button type="button" id="acc-name-reset" class="acc-link">Use my name from Google or LinkedIn</button>
+                        </div>
+                        <div class="form-group">
+                            <span class="acc-label" id="acc-email-label">Email</span>
+                            <p class="acc-value" id="acc-email" aria-labelledby="acc-email-label"></p>
+                            <p class="acc-hint">Your email is how you sign in. It can't be changed here.</p>
+                        </div>
+                    </div>
+
+                    <div class="glass-panel acc-card" id="acc-security-card">
+                        <h3 class="acc-title">Security</h3>
+                        <div class="acc-row">
+                            <span class="acc-label">Ways to sign in</span>
+                            <p class="acc-value" id="acc-signin-ways"></p>
+                        </div>
+                        <div class="acc-row">
+                            <span class="acc-label">Two-factor auth</span>
+                            <div class="acc-value">
+                                <p id="acc-2fa-state"></p>
+                                <div class="acc-actions">
+                                    <button type="button" id="acc-2fa-create" class="cl-btn" hidden>Create recovery codes</button>
+                                    <button type="button" id="acc-2fa-new" class="cl-btn" hidden>New recovery codes</button>
+                                    <button type="button" id="acc-2fa-replace" class="cl-btn" hidden>Replace authenticator</button>
+                                    <button type="button" id="acc-2fa-off" class="cl-btn" hidden>Turn off</button>
+                                </div>
+                                <div id="acc-2fa-code-form" class="acc-sub" hidden>
+                                    <label for="acc-2fa-code">Enter the 6-digit code from your app, or a recovery code.</label>
+                                    <div class="acc-inline">
+                                        <input type="text" id="acc-2fa-code" maxlength="11" autocomplete="one-time-code" inputmode="text" aria-describedby="acc-2fa-error">
+                                        <button type="button" id="acc-2fa-code-submit" class="btn btn-primary">Continue</button>
+                                        <button type="button" id="acc-2fa-code-cancel" class="cl-btn">Cancel</button>
+                                    </div>
+                                </div>
+                                <p id="acc-2fa-error" class="error acc-error" role="alert"></p>
+                                <div id="acc-replace" class="acc-sub" hidden>
+                                    <p>Scan this with the authenticator app on your new phone, or enter the key.</p>
+                                    <img id="acc-replace-qr" alt="QR code for your new authenticator" width="160" height="160" class="acc-qr">
+                                    <code id="acc-replace-secret" class="acc-key"></code>
+                                    <a id="acc-replace-link" class="acc-link" href="#">On this phone? Open it in your authenticator app</a>
+                                    <label for="acc-replace-old">A code from your current app, or a recovery code</label>
+                                    <input type="text" id="acc-replace-old" maxlength="11" autocomplete="one-time-code">
+                                    <label for="acc-replace-new">A code from your new app</label>
+                                    <input type="text" id="acc-replace-new" maxlength="6" inputmode="numeric" autocomplete="one-time-code" aria-describedby="acc-replace-error">
+                                    <p id="acc-replace-error" class="error acc-error" role="alert"></p>
+                                    <div class="acc-actions">
+                                        <button type="button" id="acc-replace-confirm" class="btn btn-primary">Replace authenticator</button>
+                                        <button type="button" id="acc-replace-cancel" class="cl-btn">Cancel</button>
+                                    </div>
+                                </div>
+                                <div id="acc-codes" class="acc-sub" hidden>
+                                    <p><strong>Your recovery codes.</strong> Each works once, in place of a 6-digit code. They are shown only now: keep them somewhere safe, away from your phone.</p>
+                                    <ol id="acc-codes-list" class="acc-codes-list"></ol>
+                                    <div class="acc-actions">
+                                        <button type="button" id="acc-codes-copy" class="cl-btn">Copy</button>
+                                        <button type="button" id="acc-codes-download" class="cl-btn">Download .txt</button>
+                                        <button type="button" id="acc-codes-done" class="btn btn-primary">Done</button>
+                                    </div>
+                                </div>
+                                <div id="acc-reauth" class="acc-sub" hidden>
+                                    <p id="acc-reauth-text">For your security, sign in again to do this.</p>
+                                    <button type="button" id="acc-reauth-btn" class="btn btn-primary">Sign in again</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="acc-row" id="acc-device-row" hidden>
+                            <span class="acc-label">This device</span>
+                            <div class="acc-value">
+                                <p>Remembered for 2FA</p>
+                                <button type="button" id="acc-device-forget" class="cl-btn">Forget this device and log out</button>
+                            </div>
+                        </div>
+                        <div class="acc-row">
+                            <span class="acc-label">Sessions</span>
+                            <p class="acc-value">You can be signed in on one device at a time. Signing in elsewhere logs you out here.</p>
+                        </div>
+                    </div>
+
+                    <div class="glass-panel acc-card" id="acc-prefs-card">
+                        <h3 class="acc-title">Preferences</h3>
+                        <div class="acc-row">
+                            <span class="acc-label" id="acc-theme-label">Theme <span class="acc-hint">on this device</span></span>
+                            <div class="acc-segment" role="group" aria-labelledby="acc-theme-label">
+                                <button type="button" id="acc-theme-dark" aria-pressed="true">Dark</button>
+                                <button type="button" id="acc-theme-light" aria-pressed="false">Light</button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </section>
 

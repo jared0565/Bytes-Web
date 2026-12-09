@@ -193,14 +193,35 @@ test('the notice after the reload shows once', () => {
   assert.equal(t.p.sessionStorage.getItem('device_forgotten'), null);
 });
 
-test('the menu item is shown only to an admin whose browser is remembered', () => {
-  const cases = [['admin', true, false], ['admin', false, true], ['client', true, true], ['client', false, true]];
-  for (const [role, remembered, hidden] of cases) {
-    const t = page({ role });
+// Anyone (admin or client) whose stored trust the server confirms is current for them: a token the server
+// no longer honours (the authenticator changed, or another account's) shows nothing
+test('the menu item is shown only when the server confirms this browser is remembered for this user', async () => {
+  const cases = [
+    ['admin', true, { ok: true, status: 200, json: { trustedForMe: true } }, false],
+    ['client', true, { ok: true, status: 200, json: { trustedForMe: true } }, false],
+    ['admin', true, { ok: true, status: 200, json: { trustedForMe: false } }, true],
+    ['admin', true, new Error('offline'), true],
+    ['admin', false, { ok: true, status: 200, json: { trustedForMe: true } }, true],
+  ];
+  for (const [role, remembered, reply, hidden] of cases) {
+    const t = page({ role, reply });
     if (!remembered) t.p.localStorage.removeItem('bytes_device_trust');
-    t.forgetter.syncMenuItem();
-    assert.equal(t.byId('dd-forget-device').hidden, hidden, `${role}, remembered ${remembered}`);
+    await t.forgetter.syncMenuItem();
+    assert.equal(t.byId('dd-forget-device').hidden, hidden, `${role}, remembered ${remembered}, ${JSON.stringify(reply)}`);
+    if (remembered) {
+      assert.equal(t.calls[0].url, 'API/api/account/device-status');
+      assert.equal(JSON.parse(t.calls[0].opts.body).trustToken, TOKEN);
+    } else assert.equal(t.calls.length, 0, 'no token, nothing asked');
   }
+});
+
+test('the Account page\'s "Forget this device and log out" works as the menu item does', async () => {
+  const t = page();
+  t.forgetter.wireMenuItem('acc-device-forget');
+  await click(t.byId('acc-device-forget'));
+  assert.equal(t.calls[0].url, 'API/api/auth/logout');
+  assert.equal(t.reloads.length, 1);
+  assert.equal(t.p.localStorage.getItem('bytes_device_trust'), null);
 });
 
 test('main.js builds and wires the module, and shows the notice before anything else on load', async () => {

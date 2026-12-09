@@ -9,9 +9,10 @@ import { makeSiteForm } from './site-form.js';
 import { makeClientForms } from './client-forms.js';
 import { makeClientEditor } from './client-editor.js';
 import { makeDeviceForget } from './device-forget.js';
+import { makeAccountPage, makeCodesPanel, wireAvatarMenu, setRecoveryInput, takeAfterSigninView } from './account.js';
 
 Object.assign(window, {
     formatPrice, modelPriceNotes, modelMoveNote, fillModelSelect, fillFallbackSelect,
     CB_MODE_NOTES, CB_MODE_NOTES_MODEL_HIDDEN, cbModeNote, makeSigninLink, makeSiteForm, makeClientForms,
-    makeClientEditor, makeDeviceForget,
+    makeClientEditor, makeDeviceForget, makeAccountPage, makeCodesPanel, wireAvatarMenu, setRecoveryInput, takeAfterSigninView,
 });
