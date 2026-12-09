@@ -2338,6 +2338,29 @@ app.post('/api/auth/totp/user-enable', async (c) => {
     return c.json({ success: true, role: 'admin', clientId: 'agency_demo', deviceTrustToken, sessionToken, recoveryCodes });
 });
 
+// A client's wrong codes at sign-in: 5 in a row pause code entry for 15 minutes, then 1 hour, 4 hours and
+// 24 hours for each further pause without a success between. The pause blocks code entry only: a remembered
+// device, or a sign-in with 2FA off, never comes here, so someone with only the first factor cannot keep
+// the owner out. Admins keep their own rules (3 wrong, then a 24-hour lock).
+const CLIENT_CODE_TRIES = 5;
+const CLIENT_PAUSES = [15 * 60000, 3600000, 4 * 3600000, 24 * 3600000];
+const tryAgainIn = (until) => {
+    const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
+    if (mins < 60) return `Try again in ${mins} minute${mins !== 1 ? 's' : ''}.`;
+    const hours = Math.ceil(mins / 60);
+    return `Try again in ${hours} hour${hours !== 1 ? 's' : ''}.`;
+};
+// The attempt is reserved before the code is checked, in one statement: refused while paused, or when the
+// tries are used up (codes sent at the same moment), else { fails, level } for this attempt
+async function clientCodeSlot(c, userId) {
+    const now = Date.now();
+    const slot = await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = signin_fails + 1 WHERE user_id = ? AND signin_paused_until <= ? RETURNING signin_fails, pause_level').bind(userId, now).first();
+    if (slot && slot.signin_fails <= CLIENT_CODE_TRIES) return { fails: slot.signin_fails, level: slot.pause_level || 0 };
+    const row = await c.env.DB.prepare('SELECT signin_paused_until FROM user_2fa WHERE user_id = ?').bind(userId).first();
+    const until = row?.signin_paused_until || 0;
+    return { refused: c.json({ error: until > now ? `Too many wrong codes. ${tryAgainIn(until)}` : 'Too many wrong codes. Try again later.', locked: true, pausedUntil: until }, 429) };
+}
+
 // 2FA verify — check code, enforce lockout, issue session
 app.post('/api/auth/totp/user-verify', async (c) => {
     let body;
@@ -2353,9 +2376,27 @@ app.post('/api/auth/totp/user-verify', async (c) => {
     if (data.role === 'client') {
         if (!(await readTwoFactor(c.env, userId)).secret) return c.json({ error: 'Session expired. Please log in again.' }, 401);
         if (!(await clientLive(c.env, data.clientId))) return c.json({ error: 'Session expired. Please log in again.' }, 401);
+        // Wrong codes pause code entry: the attempt takes its place in the count before the code is checked,
+        // so codes sent at once cannot get past the limit (see clientCodeSlot)
+        const slot = await clientCodeSlot(c, userId);
+        if (slot.refused) return slot.refused;
         const accepted = await acceptCode(c.env, userId, String(code));
-        if (accepted === 'used') return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
-        if (!accepted) return c.json({ error: 'Invalid code.' }, 401);
+        if (accepted === 'used') {
+            await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = MAX(signin_fails - 1, 0) WHERE user_id = ?').bind(userId).run();
+            return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
+        }
+        if (!accepted) {
+            if (slot.fails < CLIENT_CODE_TRIES) return c.json({ error: 'Invalid code.' }, 401);
+            // The fifth wrong code in a row: code entry pauses, longer each time without a success between
+            const until = Date.now() + CLIENT_PAUSES[Math.min(slot.level, CLIENT_PAUSES.length - 1)];
+            await c.env.DB.prepare('UPDATE user_2fa SET signin_paused_until = ?, pause_level = pause_level + 1, signin_fails = 0 WHERE user_id = ?').bind(until, userId).run();
+            await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
+            await notify(c, userId, 'Sign-in paused',
+                `Someone entered wrong two-factor codes for your BytesFX sign-in, so code entry is paused until ${new Date(until).toUTCString()}.`,
+                'If this was not you, someone may know your Google or LinkedIn password: change it.');
+            return c.json({ error: `Too many wrong codes. ${tryAgainIn(until)}`, locked: true, pausedUntil: until }, 429);
+        }
+        await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = 0, pause_level = 0 WHERE user_id = ?').bind(userId).run();
         await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
         if (accepted === 'recovery') await notify(c, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
         const sessionToken = await issueSession(c, { role: 'client', clientId: data.clientId, provider, userId }, thirtyDays);

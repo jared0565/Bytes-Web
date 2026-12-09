@@ -183,7 +183,7 @@ async function signIn(trustToken = '') {
 }
 const grantOf = (g) => JSON.parse(kv.get(`session_grant:${g}`)?.value || 'null');
 const pendingOf = (pid) => JSON.parse(kv.get(`pending_2fa:${pid}`)?.value || 'null');
-const trustNow = (userId) => { const t = crypto.randomUUID(); kv.set(`device:${t}`, { value: String(userId), metadata: { at: Date.now() } }); return t; };
+const trustNow = (userId) => { later(1); const t = crypto.randomUUID(); kv.set(`device:${t}`, { value: String(userId), metadata: { at: Date.now() } }); return t; };
 const verifyCode = (s, code, extra = {}) => call('POST', '/api/auth/totp/user-verify', { pid: s.pid, code, nonce: s.nonce, ...extra });
 const emailLink = (email = 'client@shop.test') => { const t = crypto.randomUUID(); kv.set(`email_link:${t}`, { value: JSON.stringify({ kind: 'signin', email }) }); return t; };
 const turnOn = (userId, secret) => { later(5); db.prepare('UPDATE user_2fa SET secret = ?, enabled = 1, epoch = ?, last_step = 0, signin_fails = 0, signin_paused_until = 0, pause_level = 0 WHERE user_id = ?').run(secret, Date.now(), userId); };
@@ -285,3 +285,65 @@ db.prepare('UPDATE user_2fa SET secret = NULL, enabled = 0 WHERE user_id = 9').r
 [vst, vj] = await verifyCode(s, await nextCode(C_SECRET));
 ok('a code screen whose 2FA was cleared meanwhile says sign in again (not an error)', vst === 401 && /log in again|sign in again/i.test(vj.error || ''), `${vst} ${JSON.stringify(vj)}`);
 turnOn(9, C_SECRET);
+
+// ── Task 3: wrong codes pause a client's code entry, longer each time ──
+const MIN = 60 * 1000, HOUR = 60 * MIN;
+const wrongs = async (count) => { let last; jar.clear(); const t = await signIn(); for (let i = 0; i < count; i++) last = await verifyCode(t, '000000'); return last; };
+const pausedFor = () => twofa(9).signin_paused_until - Date.now();
+turnOn(9, C_SECRET);
+const REMEMBERED = trustNow(9); // remembered since 2FA was (last) turned on
+sent.length = 0;
+let [pst, pj] = await wrongs(4);
+ok('four wrong codes are each refused, with no pause yet', pst === 401 && twofa(9).signin_paused_until === 0, `${pst} ${JSON.stringify(pj)} ${JSON.stringify(twofa(9))}`);
+[pst, pj] = await verifyCode(await (async () => { jar.clear(); return signIn(); })(), '000000');
+await settle();
+ok('the fifth wrong code pauses code entry for 15 minutes, and the client is emailed', pst === 429 && pj.locked === true && Math.abs(pausedFor() - 15 * MIN) < 5000 && /15 minutes/.test(pj.error || '') && sent.some(m => m.to === 'client@shop.test' && /paused/i.test(m.subject)), `${pst} ${JSON.stringify(pj)} ${pausedFor()} ${JSON.stringify(sent.map(m => m.subject))}`);
+ok('  the email says what happened, and not "replace your authenticator"', sent.some(m => /paused/i.test(m.subject) && /password/i.test(m.html) && !/replace your authenticator/i.test(m.html)), sent.map(m => m.html).join(' | ').slice(0, 300));
+jar.clear();
+s = await signIn();
+[pst, pj] = await verifyCode(s, await nextCode(C_SECRET));
+ok('while paused, even the right code is refused', pst === 429 && !pj.sessionToken, `${pst} ${JSON.stringify(pj)}`);
+
+// A pause blocks code entry only (Review Focus 3)
+jar.clear();
+s = await signIn(REMEMBERED);
+ok('while paused, a remembered device still signs in', !!s.grant, JSON.stringify(s));
+[lst, lj] = await call('POST', '/api/auth/email-signin', { token: emailLink(), nonce: 'e'.repeat(32), trustToken: REMEMBERED });
+ok('  and so does an emailed link on a remembered device', lst === 200 && !!lj.sessionGrant, `${lst} ${JSON.stringify(lj)}`);
+cleo = await session({ role: 'client', clientId: 'c_shop', userId: 9 }, 'sid-cleo-3');
+[pst, pj] = await call('POST', '/api/account/2fa/recovery', { code: await nextCode(C_SECRET) }, cleo);
+ok('  and a signed-in client can still use their code in Account settings', pst === 200 && pj.codes?.length === 10, `${pst} ${JSON.stringify(pj)}`);
+
+// The pause ends; the next pauses are longer: 1 hour, 4 hours, then 24 hours
+later(15 * MIN + 1000);
+[pst] = await wrongs(5);
+ok('after the first pause, five more wrong codes pause for 1 hour', pst === 429 && Math.abs(pausedFor() - HOUR) < 5000, `${pst} ${pausedFor()}`);
+later(HOUR + 1000);
+[pst] = await wrongs(5);
+ok('  then 4 hours', pst === 429 && Math.abs(pausedFor() - 4 * HOUR) < 5000, `${pst} ${pausedFor()}`);
+later(4 * HOUR + 1000);
+[pst, pj] = await wrongs(5);
+ok('  then 24 hours, said in hours', pst === 429 && Math.abs(pausedFor() - 24 * HOUR) < 5000 && /24 hours/.test(pj.error || ''), `${pst} ${pausedFor()} ${JSON.stringify(pj)}`);
+later(24 * HOUR + 1000);
+[pst] = await wrongs(5);
+ok('  and 24 hours again after that', pst === 429 && Math.abs(pausedFor() - 24 * HOUR) < 5000, `${pst} ${pausedFor()}`);
+
+// A success resets the level
+later(24 * HOUR + 1000);
+jar.clear();
+s = await signIn();
+[pst, pj] = await verifyCode(s, await nextCode(C_SECRET));
+ok('the right code after a pause signs in and resets the pauses', pst === 200 && twofa(9).pause_level === 0 && twofa(9).signin_fails === 0, `${pst} ${JSON.stringify(twofa(9))}`);
+[pst] = await wrongs(5);
+ok('  so the next pause is 15 minutes again', pst === 429 && Math.abs(pausedFor() - 15 * MIN) < 5000, `${pst} ${pausedFor()}`);
+
+// Codes sent at once each take a place in the count: the right code sent 10th is not accepted
+later(15 * MIN + 1000);
+db.prepare('UPDATE user_2fa SET pause_level = 0 WHERE user_id = 9').run();
+jar.clear();
+s = await signIn();
+const rightCode = await nextCode(C_SECRET);
+const burst = await Promise.all([...Array(9).fill('000000'), rightCode].map(code => verifyCode(s, code)));
+ok('ten codes at once check at most five: the right code sent tenth is not accepted', burst.every(([x]) => x !== 200) && burst.filter(([x]) => x === 401).length <= 5, burst.map(([x]) => x).join(','));
+later(30 * MIN);
+db.prepare('UPDATE user_2fa SET pause_level = 0, signin_fails = 0, signin_paused_until = 0 WHERE user_id = 9').run();
