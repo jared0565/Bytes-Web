@@ -295,3 +295,38 @@ ok('5 wrong in-app codes pause the actions for 15 minutes', sts.slice(0, 4).ever
 s = await signIn();
 [st] = await verify(s, codes[0]);
 ok('the in-app pause does not pause sign-in', st === 200, String(st));
+
+// ── Task 4: remembered devices: an issue time, the epoch, and device-status ──
+// The clock moves on 10 minutes, so every code below comes from a step no earlier check used
+const realNow4 = Date.now;
+Date.now = () => realNow4() + 10 * 60 * 1000;
+jar.clear();
+google = { id: 'g-boss', email: 'boss@bytesfx.test', verified_email: true, name: 'Bea Boss', picture: '' };
+s = await signIn();
+[st, j] = await verify(s, await totp(SECRET), { rememberDevice: true });
+const trustBoss = j.deviceTrustToken || '';
+const bossNow = j.sessionToken;
+ok('a new trust is stored as the plain user id, with its issue time', kv.get(`device:${trustBoss}`)?.value === '7' && kv.get(`device:${trustBoss}`)?.metadata?.at > 0, JSON.stringify(kv.get(`device:${trustBoss}`)));
+s = await signIn(trustBoss);
+ok('(the new trust skips the code)', !!s.grant && !s.step, JSON.stringify(s));
+kv.set('device:00000000-0000-4000-8000-0000000000a1', { value: '7', metadata: null });
+s = await signIn('00000000-0000-4000-8000-0000000000a1');
+ok('an old plain record with no issue time still skips the code, while the user has no epoch', !!s.grant && !s.step, JSON.stringify(s));
+jar.clear(); // the session below is sent as a Bearer token
+let [, ds] = await call('POST', '/api/account/device-status', { trustToken: trustBoss }, bossNow);
+ok('device-status: true for my current trust', ds.trustedForMe === true, JSON.stringify(ds));
+// The authenticator changes (replace bumps the epoch): every trust issued before it ends
+db.prepare('UPDATE user_2fa SET epoch = ? WHERE user_id = 7').run(Date.now() + 1000);
+s = await signIn(trustBoss);
+ok('after the epoch moves, an older trust stops skipping the code', s.step === 'verify-2fa' && !s.grant, JSON.stringify(s));
+s = await signIn('00000000-0000-4000-8000-0000000000a1');
+ok('after the epoch moves, an old plain record stops skipping it too', s.step === 'verify-2fa' && !s.grant, JSON.stringify(s));
+jar.clear();
+const [, dsOld] = await call('POST', '/api/account/device-status', { trustToken: trustBoss }, bossNow);
+kv.set('device:00000000-0000-4000-8000-0000000000b2', { value: String(secondId), metadata: { at: Date.now() } });
+const [, dsOther] = await call('POST', '/api/account/device-status', { trustToken: '00000000-0000-4000-8000-0000000000b2' }, bossNow);
+const [, dsBad] = await call('POST', '/api/account/device-status', { trustToken: 'nope' }, bossNow);
+const [, dsGone] = await call('POST', '/api/account/device-status', { trustToken: '00000000-0000-4000-8000-0000000000c3' }, bossNow);
+ok('device-status: false for an ended trust, another user\'s, a bad token or a missing one',
+    dsOld.trustedForMe === false && dsOther.trustedForMe === false && dsBad.trustedForMe === false && dsGone.trustedForMe === false, JSON.stringify([dsOld, dsOther, dsBad, dsGone]));
+Date.now = realNow4;

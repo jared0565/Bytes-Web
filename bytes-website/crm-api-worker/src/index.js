@@ -558,8 +558,22 @@ async function issueSession(c, payload, maxAge) {
 async function issueDeviceToken(c, userId) {
     const deviceToken = crypto.randomUUID();
     const thirtyDays = 30 * 24 * 3600;
-    await c.env.OAUTH_TOKENS.put(`device:${deviceToken}`, String(userId), { expirationTtl: thirtyDays });
+    // The value stays the plain user id, as every reader has always read it; when it was issued goes in
+    // the metadata, so a change of authenticator (the epoch) can end it (see trustFor)
+    await c.env.OAUTH_TOKENS.put(`device:${deviceToken}`, String(userId), { expirationTtl: thirtyDays, metadata: { at: Date.now() } });
     return deviceToken;
+}
+
+// The user a device's trust token stands for, or null: only while its record exists and was issued after
+// that user's 2FA last changed (user_2fa.epoch: set up, replaced, turned off, reset). A record from before
+// issue times were kept counts as issued at 0, which holds while the user's epoch is still 0.
+async function trustFor(env, token) {
+    if (typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token)) return null;
+    const { value, metadata } = await env.OAUTH_TOKENS.getWithMetadata(`device:${token}`);
+    if (!value) return null;
+    const epoch = (await readTwoFactor(env, value)).epoch;
+    const at = Number(metadata?.at) || 0;
+    return epoch === 0 || at > epoch ? String(value) : null;
 }
 
 // ─── Auth middleware ─────────────────────────────────────────────────────────
@@ -1719,6 +1733,16 @@ app.get('/api/auth/me', requireAuth, async (c) => {
     return c.json({ ...user, name, picture, email, companyName, hasProfile, signInEmail: email, twoFactor });
 });
 
+// Whether this browser's stored trust token is a current trust for the signed-in user: what Account
+// settings and the avatar menu show "This device: remembered" and "Forget this device" from
+app.post('/api/account/device-status', requireAuth, async (c) => {
+    const user = c.get('user') || {};
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const who = user.userId ? await trustFor(c.env, body?.trustToken) : null;
+    return c.json({ trustedForMe: !!who && who === String(user.userId) });
+});
+
 // ─── Account settings: your 2FA ──────────────────────────────────────────────
 // New recovery codes (or the first ones, for an admin who set 2FA up before there were any). Needs a
 // current code; replaces every earlier code.
@@ -1901,7 +1925,7 @@ app.get('/api/auth/exchange', async (c) => {
 app.get('/api/auth/device-bypass', async (c) => {
     const trustToken = c.req.query('trust_token');
     if (!trustToken || !/^[0-9a-f-]{36}$/.test(trustToken)) return c.json({ token: null });
-    const userId = await c.env.OAUTH_TOKENS.get(`device:${trustToken}`);
+    const userId = await trustFor(c.env, trustToken);
     if (!userId) return c.json({ token: null });
     const bypassToken = crypto.randomUUID();
     await c.env.OAUTH_TOKENS.put(`device_bypass:${bypassToken}`, JSON.stringify({ userId, trust: trustToken }), { expirationTtl: 600 });
@@ -2092,7 +2116,7 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 try { rec = JSON.parse(await c.env.OAUTH_TOKENS.get(`device_bypass:${bypass}`) || 'null'); } catch { rec = null; }
                 await c.env.OAUTH_TOKENS.delete(`device_bypass:${bypass}`);
                 if (rec && typeof rec === 'object' && String(rec.userId) === String(userId) && typeof rec.trust === 'string') {
-                    trusted = (await c.env.OAUTH_TOKENS.get(`device:${rec.trust}`)) === String(userId);
+                    trusted = (await trustFor(c.env, rec.trust)) === String(userId);
                 }
             }
 
