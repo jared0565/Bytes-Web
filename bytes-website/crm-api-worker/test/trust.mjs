@@ -138,6 +138,28 @@ const sessionKept = !!kv.get('active_session:7');
 s = await signIn(d.trust);
 ok('a forget whose delete fails is not told forgotten, and keeps the session and the trust', d.ok && st >= 500 && !j.forgotten && sessionKept && !!s.grant, `${st} ${JSON.stringify(j)} session ${sessionKept} ${JSON.stringify(s)}`);
 
+// (d2) The trust is deleted but the session cannot be ended (the session store fails): the reply must not
+// claim success, so the page keeps the sign-in and the token and the person can try again; the retry
+// then ends the session (deleting an already-deleted trust succeeds) (aramid 362a56d9)
+for (const broken of ['get', 'delete']) {
+    jar.clear();
+    d = await remember();
+    const realGet = KV.get, realDel = KV.delete;
+    if (broken === 'get') KV.get = async (k) => { if (k.startsWith('active_session:')) throw new Error('KV down'); return realGet(k); };
+    else KV.delete = async (k) => { if (k.startsWith('active_session:')) throw new Error('KV down'); return realDel(k); };
+    [st, j] = await forget(d.trust, d.session);
+    KV.get = realGet; KV.delete = realDel;
+    const stillActive = !!kv.get('active_session:7');
+    ok(`a forget whose session ${broken} fails is not told it succeeded`, d.ok && st >= 500 && j.forgotten === true && j.signedOut === false && stillActive, `${st} ${JSON.stringify(j)} active ${stillActive}`);
+    [st, j] = await forget(d.trust, d.session);
+    ok(`retrying that forget (${broken}) ends the session and is told forgotten`, st === 200 && j.forgotten === true && !kv.get('active_session:7'), `${st} ${JSON.stringify(j)} ${kv.get('active_session:7')}`);
+}
+// An expired or invalid session token is not a failure: there is no session to end
+jar.clear();
+d = await remember();
+[st, j] = await forget(d.trust, 'not.a.jwt');
+ok('a forget with an unreadable session token still succeeds (nothing to end)', st === 200 && j.forgotten === true, `${st} ${JSON.stringify(j)}`);
+
 // (e) A token that is not a UUID is refused, and deletes nothing
 kv.set('device:not-a-uuid', '7');
 [st, j] = await call('POST', '/api/auth/logout', { forgetDevice: true, trustToken: 'not-a-uuid' });

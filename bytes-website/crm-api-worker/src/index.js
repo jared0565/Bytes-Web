@@ -1672,6 +1672,9 @@ app.post('/api/auth/totp', async (c) => {
 // fails, nothing else changes and the reply says so, so the page never claims a forget that did not
 // happen, nor ends a session over a trust that is still alive. It needs no session: the token is a
 // random secret, and holding it only ever lets its holder end a trust.
+// A session token that cannot be read (expired, invalid) has no session to end. But if the session store
+// fails while ending a readable one, the reply says so (signedOut: false, not a success): the page then
+// keeps the sign-in and the device token, and a retry ends the session (aramid 362a56d9).
 app.post('/api/auth/logout', async (c) => {
     let forgot = false;
     if ((c.req.header('Content-Type') || '').includes('application/json')) {
@@ -1692,17 +1695,24 @@ app.post('/api/auth/logout', async (c) => {
             const auth = c.req.header('Authorization');
             if (auth && auth.startsWith('Bearer ')) token = auth.slice(7);
         }
+        let payload = null;
         if (token) {
-            try {
-                const payload = await verifyJWT(token, c.env.JWT_SECRET);
-                const sessionKey = payload.userId ? `active_session:${payload.userId}` : 'active_session:admin';
-                // Only the session that is still the active one may end it: a session that another
-                // sign-in already replaced must not sign that newer one out
-                const activeId = payload.sessionId ? await c.env.OAUTH_TOKENS.get(sessionKey) : null;
-                if (!payload.sessionId || activeId === payload.sessionId) await c.env.OAUTH_TOKENS.delete(sessionKey);
-            } catch { /* ignore expired/invalid tokens */ }
+            try { payload = await verifyJWT(token, c.env.JWT_SECRET); } catch { /* expired/invalid: nothing to end */ }
         }
-    } catch { /* ignore cleanup errors */ }
+        if (payload) {
+            const sessionKey = payload.userId ? `active_session:${payload.userId}` : 'active_session:admin';
+            // Only the session that is still the active one may end it: a session that another
+            // sign-in already replaced must not sign that newer one out
+            const activeId = payload.sessionId ? await c.env.OAUTH_TOKENS.get(sessionKey) : null;
+            if (!payload.sessionId || activeId === payload.sessionId) await c.env.OAUTH_TOKENS.delete(sessionKey);
+        }
+    } catch (err) {
+        console.error('[Auth] Logout could not end the session:', err?.message || err);
+        return c.json({
+            error: forgot ? 'This device was forgotten, but you could not be logged out. Try again.' : 'You could not be logged out. Try again.',
+            signedOut: false, ...(forgot ? { forgotten: true } : {}),
+        }, 503);
+    }
     deleteCookie(c, 'session', { httpOnly: true, secure: true, sameSite: 'None', path: '/' });
     // A device cookie left by an older version carries no trust any more (see issueDeviceToken): a forget clears it too
     if (forgot) deleteCookie(c, 'device_token', { httpOnly: true, secure: true, sameSite: 'None', path: '/' });

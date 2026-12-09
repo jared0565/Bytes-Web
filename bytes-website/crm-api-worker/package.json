@@ -5,8 +5,8 @@
   "scripts": {
     "dev": "wrangler dev --config wrangler.toml",
     "deploy": "wrangler deploy --config wrangler.toml",
-    "migrate:local": "wrangler d1 migrations apply chatbot-db --local",
-    "migrate:remote": "wrangler d1 migrations apply chatbot-db --remote"
+    "migrate:local": "wrangler d1 migrations apply chatbot-db --local --config wrangler.toml",
+    "migrate:remote": "wrangler d1 migrations apply chatbot-db --remote --config wrangler.toml"
   },
   "dependencies": {
     "hono": "^4.6.0",
