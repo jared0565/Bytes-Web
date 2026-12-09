@@ -3174,7 +3174,11 @@ const ensureTwoFactorRow = (env, userId) => env.DB.prepare('INSERT OR IGNORE INT
 // case, with or without the hyphen. Only keyed hashes are kept, so a copy of the database gives no code.
 const RECOVERY_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const normaliseRecovery = (code) => { const v = String(code || '').toUpperCase().replace(/[\s-]/g, ''); return /^[A-HJKMNP-Z2-9]{8}$/.test(v) ? v : null; };
-const recoveryHash = (env, norm) => signHmac(norm, `${env.JWT_SECRET || ''}|recovery`);
+// Keyed by RECOVERY_KEY when it is set, so changing JWT_SECRET does not void every code; codes made before it
+// was set were keyed by JWT_SECRET and are checked under both (recoveryKeys)
+const recoveryHashWith = (key, norm) => signHmac(norm, `${key}|recovery`);
+const recoveryHash = (env, norm) => recoveryHashWith(env.RECOVERY_KEY || env.JWT_SECRET || '', norm);
+const recoveryKeys = (env) => [...new Set([env.RECOVERY_KEY || env.JWT_SECRET || '', env.JWT_SECRET || ''])];
 async function newRecoveryCodes(env, userId) {
     const codes = [];
     while (codes.length < 10) {
@@ -3239,8 +3243,8 @@ async function acceptCode(env, userId, code) {
     }
     const norm = normaliseRecovery(raw);
     if (!norm || !tf.row) return null;
-    const h = await recoveryHash(env, norm);
-    if (!tf.recovery.includes(h)) return null;
+    const h = (await Promise.all(recoveryKeys(env).map(k => recoveryHashWith(k, norm)))).find(x => tf.recovery.includes(x));
+    if (!h) return null;
     // Spent by a conditional update on the list that was read. When another code was spent meanwhile the list
     // changed under it: read it again and try once more while this code is still in it
     let list = tf.row.recovery_json;

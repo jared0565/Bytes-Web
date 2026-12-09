@@ -446,3 +446,13 @@ interpose = { match: /SET recovery_json = \? WHERE user_id = \? AND recovery_jso
 const m3b = await I.acceptCode(env, 9, m3bCodes[1]);
 const left = JSON.parse(twofa(9).recovery_json);
 ok('M3b: a recovery code used while another is being spent still works, and both are spent', m3b === 'recovery' && left.length === 8 && !left.includes(hashA) && !left.includes(hashB), `${m3b} ${left.length}`);
+
+// M7: recovery codes can have their own key (RECOVERY_KEY), so changing JWT_SECRET does not void them. Codes
+// made before the key was set keep working while JWT_SECRET is unchanged
+const oldCodes = await I.newRecoveryCodes(env, 9); // no RECOVERY_KEY yet: made under JWT_SECRET
+const withKey = { ...env, RECOVERY_KEY: 'rk' };
+ok('M7: with RECOVERY_KEY set, a code made before it still works', (await I.acceptCode(withKey, 9, oldCodes[0])) === 'recovery');
+const newCodes = await I.newRecoveryCodes(withKey, 9);
+const rotated = { ...withKey, JWT_SECRET: 'rotated' };
+ok('M7: codes made with RECOVERY_KEY still work after JWT_SECRET changes', (await I.acceptCode(rotated, 9, newCodes[0])) === 'recovery');
+ok('M7:   and each still works once', (await I.acceptCode(rotated, 9, newCodes[0])) === null);
