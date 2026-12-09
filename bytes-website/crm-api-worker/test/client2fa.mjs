@@ -413,3 +413,15 @@ const again = await I.acceptCode(env, 9, kvCode2);
 ok('  and the same code again is "used", not wrong', again === 'used', String(again));
 const nextOk = await I.acceptCode(env, 9, await nextCode(KV_SECRET));
 ok('  and the next code is taken', nextOk === 'totp', String(nextOk));
+
+// P1: a client whose secret is only in KV (no user_2fa row yet) is counted like anyone else: a wrong code is
+// refused as wrong, not as "too many", and the right one signs in and moves the secret to D1
+db.prepare('DELETE FROM user_2fa WHERE user_id = 9').run();
+kv.set('totp:secret:9', { value: KV_SECRET });
+jar.clear();
+const kvOnly = await signIn();
+ok('P1: a KV-only client is asked for the code at sign-in', kvOnly.step === 'verify-2fa' && !!kvOnly.pid, JSON.stringify(kvOnly));
+const [p1w, p1wj] = await verifyCode(kvOnly, '000000');
+ok('P1:   a wrong code is refused as wrong (401), not as too many (429)', p1w === 401, `${p1w} ${JSON.stringify(p1wj)}`);
+const [p1r, p1rj] = await verifyCode(kvOnly, await nextCode(KV_SECRET));
+ok('P1:   the right code signs in and the secret moves to D1', p1r === 200 && !!(p1rj.token || p1rj.sessionGrant || p1rj.success) && twofa(9).secret === KV_SECRET && !kv.has('totp:secret:9'), `${p1r} ${JSON.stringify(p1rj).slice(0, 120)}`);

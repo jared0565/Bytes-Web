@@ -2521,6 +2521,8 @@ const tryAgainIn = (until) => {
 // The attempt is reserved before the code is checked, in one statement: refused while paused, or when the
 // tries are used up (codes sent at the same moment), else { fails, level } for this attempt
 async function clientCodeSlot(c, userId) {
+    // A secret still only in KV has no row yet: without one the count below finds nothing to reserve
+    await ensureTwoFactorRow(c.env, userId);
     const now = Date.now();
     const slot = await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = signin_fails + 1 WHERE user_id = ? AND signin_paused_until <= ? RETURNING signin_fails, pause_level').bind(userId, now).first();
     if (slot && slot.signin_fails <= CLIENT_CODE_TRIES) return { fails: slot.signin_fails, level: slot.pause_level || 0 };
