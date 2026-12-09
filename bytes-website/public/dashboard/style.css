@@ -780,7 +780,9 @@ tr:hover td {
 
 .form-group input,
 .form-group textarea,
-.form-group select {
+.form-group select,
+.acc-sub input[type="text"],
+.acc-inline input[type="text"] {
     width: 100%;
     padding: 0.8rem;
     background: rgba(255, 255, 255, 0.03);
@@ -1928,6 +1930,7 @@ body.light-mode .mc-wl-title { color: #2a78d6; }
 
 /* Light mode: form fields used white text (unreadable on the light background) */
 body.light-mode .form-group input:not([type="checkbox"]):not([type="color"]),
+body.light-mode .acc-sub input[type="text"], body.light-mode .acc-inline input[type="text"],
 body.light-mode .form-group textarea,
 body.light-mode .form-group select { color: var(--text-primary); background-color: #ffffff; border-color: rgba(15, 23, 42, 0.16); }
 body.light-mode .form-group input::placeholder, body.light-mode .form-group textarea::placeholder { color: #94a3b8; }
@@ -1980,6 +1983,14 @@ body.light-mode .ld-col-budget.active { color: #2a78d6; }
 .ld-file .cl-btn { padding: 0.3rem 0.7rem; font-size: 0.74rem; }
 
 /* Manage Clients: delete client */
+/* Client drawer: two-factor auth and its reset (the same card as Delete client, without the red) */
+.mc-2fa { margin-top: 1.5rem; padding: 0.9rem 1rem; border: 1px solid var(--glass-border); border-radius: 12px; background: rgba(255, 255, 255, 0.03); }
+.mc-2fa[hidden], .mc-2fa [hidden] { display: none; }
+.mc-2fa h4 { margin-top: 0; }
+.mc-2fa p { margin: 0.35rem 0; }
+.mc-2fa label { display: block; margin: 0.5rem 0 0.35rem; font-size: 0.8rem; color: var(--text-secondary); }
+.mc-2fa input { flex: 1 1 160px; min-width: 0; margin: 0; padding: 0.45rem 0.6rem; border-radius: 8px; font: inherit; font-size: 0.85rem; }
+.mc-2fa .cl-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .mc-danger { margin-top: 1.5rem; padding: 0.9rem 1rem; border: 1px solid color-mix(in srgb, var(--ld-bad, #ef7a7a) 55%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--ld-bad, #ef7a7a) 6%, transparent); }
 .mc-danger[hidden] { display: none; }
 .mc-danger h4 { margin-top: 0; color: var(--ld-bad, #ef7a7a); }

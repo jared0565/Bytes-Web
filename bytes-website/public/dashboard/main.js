@@ -78,6 +78,10 @@ function downloadText(name, text) {
 const codesPage = { document, clipboard: navigator.clipboard, download: downloadText };
 
 // Account settings (account.js): your own profile, security and preferences
+// Resetting a client's 2FA: the drawer block (admins) and the page the emailed link opens (the client)
+const resetRequest = makeResetRequest({ document, apiFetch, API_BASE });
+const resetDecision = makeResetDecision({ document, fetch, API_BASE, history, location: window.location });
+
 const accountPage = makeAccountPage({
     document, localStorage, sessionStorage, apiFetch, API_BASE,
     getRole: () => userRole,
@@ -213,6 +217,13 @@ document.getElementById('link-sent')?.addEventListener('close', (e) => {
     const params = new URLSearchParams(window.location.search);
     const step = params.get('step');
     const pid  = params.get('pid');
+
+    // Opened from the email asking a client to approve a 2FA reset: this page only, before any sign-in check
+    const twofaReset = params.get('twofa_reset');
+    if (twofaReset) {
+        resetDecision.open(twofaReset);
+        return;
+    }
 
     if (params.has('social_error')) {
         const errMap = { invalid_state: 'Security check failed. Please try again.', auth_failed: 'Authentication failed. Please try again.', no_code: 'Login was cancelled.', not_authorized: 'No chatbot is linked to this account. Sign in with the account you signed up with, or start for free below.' };
@@ -3819,6 +3830,7 @@ function openClientDrawer(cid) {
     mcDangerReset(cid);
     mcIdHint();
     mcFillHeader(c);
+    resetRequest.show(c || null);
     document.getElementById('mc-backdrop').hidden = false;
     const drawer = document.getElementById('mc-drawer');
     drawer.hidden = false;

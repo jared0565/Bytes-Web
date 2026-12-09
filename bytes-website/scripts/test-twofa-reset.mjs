@@ -1,0 +1,185 @@
+// Account settings PR 2: an admin asks, from Manage Clients, to reset a client's 2FA; the client approves or
+// declines from the emailed link. These tests drive twofa-reset.js against a fake page and a fake server, and
+// read index.html / main.js for the wiring.
+//
+// The rules they hold the page to: opening the link changes nothing (it only asks what the link is: mail
+// scanners open links), and each decision is one press.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { makeResetRequest, makeResetDecision } from '../public/dashboard/twofa-reset.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const dash = (f) => readFileSync(join(here, '..', 'public', 'dashboard', f), 'utf8');
+const TOKEN = '00000000-0000-4000-8000-000000000000';
+
+function element() {
+  const el = {
+    hidden: false, disabled: false, textContent: '', value: '', style: {}, listeners: {}, focused: 0,
+    addEventListener(type, f) { (this.listeners[type] ||= []).push(f); },
+    focus() { this.focused++; },
+    async click() { for (const f of this.listeners.click || []) await f({ preventDefault() {} }); },
+  };
+  return el;
+}
+const answer = (status, json) => () => ({ ok: status < 400, status, json: async () => json });
+function page(replies = {}) {
+  const els = new Map();
+  const byId = (id) => { if (!els.has(id)) els.set(id, element()); return els.get(id); };
+  const calls = [];
+  const send = async (url, opts = {}) => {
+    calls.push({ url: url.replace('API', ''), body: opts.body ? JSON.parse(opts.body) : null });
+    const r = replies[url.replace('API', '')];
+    if (!r) return answer(200, {})();
+    if (r instanceof Error) throw r;
+    return r();
+  };
+  const replaced = [];
+  const p = {
+    document: { getElementById: byId }, apiFetch: send, fetch: send, API_BASE: 'API',
+    history: { replaceState: (a, b, u) => replaced.push(u) }, location: { pathname: '/dashboard/' },
+  };
+  return { p, byId, calls, replaced };
+}
+
+// ── The client's page ──
+test('opening the link only asks what it is (nothing is decided), and takes the token out of the address bar', async () => {
+  const t = page({ '/api/2fa-reset/check': answer(200, { status: 'pending', requestedAt: Date.UTC(2026, 11, 9, 10), companyName: 'Shop Co' }) });
+  await makeResetDecision(t.p).open(TOKEN);
+  assert.deepEqual(t.calls.map(c => c.url), ['/api/2fa-reset/check']);
+  assert.deepEqual(t.calls[0].body, { token: TOKEN });
+  assert.deepEqual(t.replaced, ['/dashboard/']);
+  assert.equal(t.byId('social-login-section').style.display, 'none');
+  assert.equal(t.byId('twofa-reset-section').style.display, 'block');
+  assert.match(t.byId('twofa-reset-text').textContent, /BytesFX asked on .+ to reset two-factor authentication for Shop Co\./);
+  assert.equal(t.byId('twofa-reset-approve').hidden, false);
+  assert.equal(t.byId('twofa-reset-decline').hidden, false);
+});
+
+test('Approve sends one decision and says what happens next; both buttons go', async () => {
+  const t = page({
+    '/api/2fa-reset/check': answer(200, { status: 'pending', requestedAt: 1, companyName: 'Shop Co' }),
+    '/api/2fa-reset/decide': answer(200, { success: true, status: 'approved' }),
+  });
+  await makeResetDecision(t.p).open(TOKEN);
+  await t.byId('twofa-reset-approve').click();
+  assert.deepEqual(t.calls.at(-1), { url: '/api/2fa-reset/decide', body: { token: TOKEN, decision: 'approve' } });
+  assert.equal(t.byId('twofa-reset-result').textContent, 'Done. You can now sign in without a code. Turn two-factor auth on again from Account settings.');
+  assert.equal(t.byId('twofa-reset-approve').hidden, true);
+  assert.equal(t.byId('twofa-reset-decline').hidden, true);
+  await t.byId('twofa-reset-approve').click();
+  assert.equal(t.calls.filter(c => c.url === '/api/2fa-reset/decide').length, 1, 'one press, one decision');
+});
+
+test('"I didn\'t ask for this" declines, and the page says 2FA is still on', async () => {
+  const t = page({
+    '/api/2fa-reset/check': answer(200, { status: 'pending', requestedAt: 1, companyName: '' }),
+    '/api/2fa-reset/decide': answer(200, { success: true, status: 'declined' }),
+  });
+  await makeResetDecision(t.p).open(TOKEN);
+  await t.byId('twofa-reset-decline').click();
+  assert.deepEqual(t.calls.at(-1).body, { token: TOKEN, decision: 'decline' });
+  assert.equal(t.byId('twofa-reset-result').textContent, "Nothing was changed: your two-factor authentication is still on. Since you didn't ask for this, consider changing your Google or LinkedIn password.");
+});
+
+test('an expired or used link says so, with no buttons', async () => {
+  let t = page({ '/api/2fa-reset/check': answer(404, { error: 'This link has expired or was already used.' }) });
+  await makeResetDecision(t.p).open(TOKEN);
+  assert.equal(t.byId('twofa-reset-result').textContent, 'This link has expired or was already used.');
+  assert.equal(t.byId('twofa-reset-approve').hidden, true);
+  t = page({
+    '/api/2fa-reset/check': answer(200, { status: 'pending', requestedAt: 1, companyName: 'X' }),
+    '/api/2fa-reset/decide': answer(404, { error: 'This link has expired or was already used.' }),
+  });
+  await makeResetDecision(t.p).open(TOKEN);
+  await t.byId('twofa-reset-approve').click();
+  assert.equal(t.byId('twofa-reset-result').textContent, 'This link has expired or was already used.');
+});
+
+test('no connection: the buttons stay, to try again', async () => {
+  const t = page({ '/api/2fa-reset/check': answer(200, { status: 'pending', requestedAt: 1, companyName: 'X' }), '/api/2fa-reset/decide': new TypeError('Failed to fetch') });
+  await makeResetDecision(t.p).open(TOKEN);
+  await t.byId('twofa-reset-approve').click();
+  assert.match(t.byId('twofa-reset-result').textContent, /Could not reach our servers/);
+  assert.equal(t.byId('twofa-reset-approve').hidden, false);
+  assert.equal(t.byId('twofa-reset-approve').disabled, false);
+});
+
+test('a link opened with no connection still offers the decision (the token has left the address bar)', async () => {
+  const t = page({ '/api/2fa-reset/check': new TypeError('Failed to fetch') });
+  await makeResetDecision(t.p).open(TOKEN);
+  assert.match(t.byId('twofa-reset-result').textContent, /Could not reach our servers/);
+  assert.equal(t.byId('twofa-reset-approve').hidden, false);
+  assert.deepEqual(t.replaced, ['/dashboard/']);
+});
+
+// ── The admin's drawer ──
+const client = (x) => ({ clientId: 'c_shop', twoFactorOn: true, reset: null, ...x });
+test('the drawer shows 2FA and the newest reset request, and offers Reset only when 2FA is on', () => {
+  const cases = [
+    [client({ twoFactorOn: false }), 'Off', true],
+    [client(), 'On', false],
+    [client({ reset: { status: 'pending', at: 1 } }), 'On · Reset requested, waiting for the client', false],
+    [client({ twoFactorOn: false, reset: { status: 'approved', at: 1 } }), 'Off · Reset approved by the client', true],
+    [client({ reset: { status: 'declined', at: 1 } }), 'On · Reset declined by the client', false],
+    [client({ reset: { status: 'expired', at: 1 } }), 'On · Reset request expired', false],
+  ];
+  for (const [c, text, noButton] of cases) {
+    const t = page();
+    makeResetRequest(t.p).show(c);
+    assert.equal(t.byId('mc-2fa').hidden, false);
+    assert.equal(t.byId('mc-2fa-state').textContent, text);
+    assert.equal(t.byId('mc-2fa-reset').hidden, noButton, text);
+    assert.equal(t.byId('mc-2fa-form').hidden, true);
+  }
+  const t = page();
+  makeResetRequest(t.p).show(null);
+  assert.equal(t.byId('mc-2fa').hidden, true, 'a new client being added has no 2FA block');
+});
+
+test('Reset 2FA asks for the admin\'s own code, sends the request, and shows it waiting', async () => {
+  const t = page({ '/api/admin/clients/c_shop/2fa-reset': answer(200, { success: true, status: 'pending', owners: 1 }) });
+  const r = makeResetRequest(t.p);
+  r.show(client());
+  await t.byId('mc-2fa-reset').click();
+  assert.equal(t.byId('mc-2fa-form').hidden, false);
+  assert.ok(t.byId('mc-2fa-code').focused > 0);
+  t.byId('mc-2fa-code').value = ' 123456 ';
+  await t.byId('mc-2fa-send').click();
+  assert.deepEqual(t.calls.at(-1), { url: '/api/admin/clients/c_shop/2fa-reset', body: { code: '123456' } });
+  assert.equal(t.byId('mc-2fa-state').textContent, 'On · Reset requested, waiting for the client');
+  assert.equal(t.byId('mc-2fa-form').hidden, true);
+  assert.match(t.byId('mc-2fa-msg').textContent, /24 hours to approve or decline/);
+});
+
+test('a refused request shows the server\'s words and keeps the form', async () => {
+  const t = page({ '/api/admin/clients/c_shop/2fa-reset': answer(401, { error: 'That code is not right.', field: 'code' }) });
+  const r = makeResetRequest(t.p);
+  r.show(client());
+  await t.byId('mc-2fa-reset').click();
+  t.byId('mc-2fa-code').value = '000000';
+  await t.byId('mc-2fa-send').click();
+  assert.equal(t.byId('mc-2fa-msg').textContent, 'That code is not right.');
+  assert.equal(t.byId('mc-2fa-form').hidden, false);
+  assert.equal(t.byId('mc-2fa-state').textContent, 'On');
+});
+
+// ── The wiring ──
+test('the page has the drawer block, its reminder, and the link page', () => {
+  const html = dash('index.html');
+  for (const id of ['mc-2fa', 'mc-2fa-state', 'mc-2fa-reset', 'mc-2fa-form', 'mc-2fa-code', 'mc-2fa-send', 'mc-2fa-msg',
+    'twofa-reset-section', 'twofa-reset-text', 'twofa-reset-approve', 'twofa-reset-decline', 'twofa-reset-result']) assert.match(html, new RegExp(`id="${id}"`), id);
+  assert.match(html, /Confirm this request with the client first, using details already on file\./);
+  assert.match(dash('modules.js'), /import \{ makeResetRequest, makeResetDecision \} from '\.\/twofa-reset\.js';/);
+});
+
+test('main.js opens the link page before any sign-in check, and fills the drawer block when a client opens', () => {
+  const src = dash('main.js');
+  const link = src.indexOf("params.get('twofa_reset')");
+  assert.ok(link > 0 && link < src.indexOf("params.get('email_signin')"), 'the reset link is handled first');
+  assert.match(src, /resetDecision\.open\(/);
+  const open = src.indexOf('function openClientDrawer(cid) {');
+  assert.match(src.slice(open, src.indexOf('\n}', open)), /resetRequest\.show\(c \|\| null\)/);
+});
