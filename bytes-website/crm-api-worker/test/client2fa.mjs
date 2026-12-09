@@ -12,13 +12,15 @@ CREATE TABLE crm_settings (client_id TEXT PRIMARY KEY);
 INSERT INTO crm_settings (client_id) VALUES ('c_shop');
 INSERT INTO users (id, social_id, provider, email, name) VALUES (7, 'g-boss', 'google', 'boss@bytesfx.test', 'Bea Boss');
 INSERT INTO users (id, social_id, provider, email, name) VALUES (9, 'client@shop.test', 'email', 'client@shop.test', 'Cleo');`);
+// A one-shot hook: run fn just before the next statement matching `match`, as another request landing there would
+let interpose = null;
 const prep = (sql) => {
     let a = [];
     const o = {
         bind: (...x) => { a = x; return o; },
         all: async () => ({ results: db.prepare(sql).all(...a) }),
         first: async () => db.prepare(sql).get(...a) ?? null,
-        run: async () => { const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
+        run: async () => { if (interpose?.match.test(sql)) { const f = interpose.fn; interpose = null; f(); } const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
     };
     return o;
 };
@@ -384,3 +386,30 @@ const stored = JSON.parse(twofa(9).recovery_json || '[]');
 const shownHashes = await Promise.all((winner?.codes || []).map(code => I.recoveryHash(env, I.normaliseRecovery(code))));
 ok('  and the codes it showed are the ones stored', stored.length === 10 && shownHashes.every(h => stored.includes(h)), `${stored.length} ${shownHashes.length}`);
 await settle();
+
+// aramid llm/a07: a code read and checked just before a reset or turn-off lands must not succeed after it, since
+// the reset ends the session of anyone who took the account over
+const revoke = () => { db.prepare("UPDATE user_2fa SET secret = NULL, enabled = 0, recovery_json = '[]', epoch = ?, last_step = 0 WHERE user_id = 9").run(Date.now() + 1); kv.delete('totp:secret:9'); kv.delete('active_session:9'); };
+const staleCode = await nextCode(raceSecret);
+interpose = { match: /SET last_step = \?/, fn: revoke };
+const stale = await I.acceptCode(env, 9, staleCode);
+ok('a code checked just before a reset is refused after it (not taken as the code)', stale === null && interpose === null, String(stale));
+ok('  and the reset stands: 2FA stays off', !twofa(9).enabled && !twofa(9).secret, JSON.stringify(twofa(9)).slice(0, 80));
+
+// The same for a secret still in KV (set up before 2FA moved to D1): a reset landing while it moves must not put it back
+const KV_SECRET = 'AAAAAAAAAAAAAAAA';
+kv.set('totp:secret:9', { value: KV_SECRET });
+const kvCode = await nextCode(KV_SECRET);
+interpose = { match: /INSERT INTO user_2fa \(user_id, secret, enabled, last_step\)/, fn: revoke };
+const moved = await I.acceptCode(env, 9, kvCode);
+ok('a KV secret reset while it moves to D1 is not put back (2FA stays off)', moved === null && interpose === null && !twofa(9).enabled && !twofa(9).secret, `${moved} ${JSON.stringify(twofa(9)).slice(0, 80)}`);
+
+// Without a reset, both still work: the KV secret moves on its first code, and a code is taken once
+kv.set('totp:secret:9', { value: KV_SECRET });
+const kvCode2 = await nextCode(KV_SECRET);
+const movedOk = await I.acceptCode(env, 9, kvCode2);
+ok('  a KV secret still moves to D1 on its first code', movedOk === 'totp' && twofa(9).enabled === 1 && twofa(9).secret === KV_SECRET && !kv.has('totp:secret:9'), String(movedOk));
+const again = await I.acceptCode(env, 9, kvCode2);
+ok('  and the same code again is "used", not wrong', again === 'used', String(again));
+const nextOk = await I.acceptCode(env, 9, await nextCode(KV_SECRET));
+ok('  and the next code is taken', nextOk === 'totp', String(nextOk));

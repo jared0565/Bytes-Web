@@ -19,7 +19,7 @@ writeFileSync(idx, readFileSync(idx, 'utf8').replace("from '../../public/plans.j
     + '\nexport { signJWT, app as __app, generateOAuthState };\n'
     // `typeof` on a name the build does not have is safe, so a suite can ask for a helper
     // that only exists in a later commit and report a FAIL rather than crash the module
-    + `\nexport const __internals = { ${['enforcePlanLimits', 'settingsDiff', 'handleVerificationCron', 'handleDripCron', 'claimKeys', 'claimSignup', 'finishSignup', 'dropPendingClaims', 'userForEmail', 'ensureAccountSchema', 'newRecoveryCodes', 'recoveryHash', 'normaliseRecovery'].map(n => `${n}: typeof ${n} !== "undefined" ? ${n} : null`).join(', ')} };\n`);
+    + `\nexport const __internals = { ${['enforcePlanLimits', 'settingsDiff', 'handleVerificationCron', 'handleDripCron', 'claimKeys', 'claimSignup', 'finishSignup', 'dropPendingClaims', 'userForEmail', 'ensureAccountSchema', 'newRecoveryCodes', 'recoveryHash', 'normaliseRecovery', 'acceptCode'].map(n => `${n}: typeof ${n} !== "undefined" ? ${n} : null`).join(', ')} };\n`);
 writeFileSync(join(build, 'package.json'), '{"type":"module"}');
 // No suite reaches the real network. A suite that needs an outside service plays it by setting
 // its own globalThis.fetch; one that does not gets this, which fails every request the way an

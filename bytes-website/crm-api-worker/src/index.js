@@ -3170,14 +3170,22 @@ async function acceptCode(env, userId, code) {
         if (step === null) return null;
         if (step <= tf.lastStep) return 'used';
         if (tf.fromKv) {
-            // The first code since this change: the secret moves to D1
-            await env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, last_step) VALUES (?, ?, 1, ?)
-                ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, last_step = excluded.last_step`).bind(userId, tf.secret, step).run();
+            // The first code since this change: the secret moves to D1, unless a reset or turn-off landed
+            // since it was read (it moved the epoch), which this must not undo
+            const moved = await env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, last_step) VALUES (?, ?, 1, ?)
+                ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, last_step = excluded.last_step
+                WHERE user_2fa.secret IS NULL AND user_2fa.epoch = ?`).bind(userId, tf.secret, step, tf.epoch).run();
+            if (moved.meta.changes !== 1) return null;
             await env.OAUTH_TOKENS.delete(`totp:secret:${userId}`);
             return 'totp';
         }
-        const r = await env.DB.prepare('UPDATE user_2fa SET last_step = ? WHERE user_id = ? AND last_step < ?').bind(step, userId, step).run();
-        return r.meta.changes === 1 ? 'totp' : 'used';
+        // Taken only from the authenticator that was read: a reset, turn-off or replacement landing while the
+        // code was checked changes the secret or epoch, and a code from the revoked one must not get through
+        const r = await env.DB.prepare('UPDATE user_2fa SET last_step = ? WHERE user_id = ? AND last_step < ? AND enabled = 1 AND secret = ? AND epoch = ?')
+            .bind(step, userId, step, tf.secret, tf.epoch).run();
+        if (r.meta.changes === 1) return 'totp';
+        const now = await env.DB.prepare('SELECT secret, enabled, epoch FROM user_2fa WHERE user_id = ?').bind(userId).first();
+        return now?.enabled && now.secret === tf.secret && now.epoch === tf.epoch ? 'used' : null;
     }
     const norm = normaliseRecovery(raw);
     if (!norm || !tf.row) return null;
