@@ -48,6 +48,13 @@ const adminKeyInput = document.getElementById('admin-key-input');
 const loginError = document.getElementById('login-error');
 // The sign-in link screen is built in signin-link.js (see modules.js) from this page's own pieces
 const { showLoginNotice, wireLoginNotice, wireSigninLinkForm, showEmailSignin } = makeSigninLink({ document, window, fetch, setTimeout, API_BASE, loginError, loginNonce });
+// "Forget this device" (the admin's 30-day 2FA trust), from the avatar menu and the login screen: device-forget.js
+const deviceForget = makeDeviceForget({
+    document, localStorage, sessionStorage, location, apiFetch, API_BASE, showLoginNotice, loginError,
+    getRole: () => userRole,
+});
+deviceForget.wireMenuItem();
+deviceForget.wireLoginButton();
 
 const navItems = document.querySelectorAll('.nav-item');
 const views = document.querySelectorAll('.view');
@@ -166,6 +173,8 @@ document.getElementById('link-sent')?.addEventListener('close', (e) => {
 });
 
 (async () => {
+    // Just forgotten from the avatar menu, which reloaded the page: say so, once
+    deviceForget.showForgottenNotice();
     const params = new URLSearchParams(window.location.search);
     const step = params.get('step');
     const pid  = params.get('pid');
@@ -465,6 +474,7 @@ function showDashboard() {
     loginOverlay.classList.add('hidden');
     dashboardContainer.classList.remove('hidden');
     document.body.classList.remove('login-page'); // remove login background styles
+    deviceForget.syncMenuItem(); // "Forget this device and log out": an admin on a remembered browser only
 
     // RBAC: Hide admin tabs if not admin
     if (userRole !== 'admin') {
