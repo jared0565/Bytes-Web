@@ -184,7 +184,8 @@ function base32Encode(bytes) {
     return result;
 }
 
-async function verifyTOTP(base32Secret, token) {
+// The time step a code matches (this step or one either side), or null
+async function verifyTOTPStep(base32Secret, token) {
     const secretBytes = base32Decode(base32Secret);
     const counter = Math.floor(Date.now() / 1000 / 30);
     for (const drift of [-1, 0, 1]) {
@@ -196,10 +197,11 @@ async function verifyTOTP(base32Secret, token) {
         const hmac = new Uint8Array(await crypto.subtle.sign('HMAC', key, counterBytes));
         const offset = hmac[19] & 0xf;
         const code = (((hmac[offset] & 0x7f) << 24) | (hmac[offset+1] << 16) | (hmac[offset+2] << 8) | hmac[offset+3]) % 1_000_000;
-        if (code.toString().padStart(6, '0') === token.trim()) return true;
+        if (code.toString().padStart(6, '0') === String(token).trim()) return c;
     }
-    return false;
+    return null;
 }
+async function verifyTOTP(base32Secret, token) { return (await verifyTOTPStep(base32Secret, token)) !== null; }
 
 function escapeHtml(str) {
     if (!str) return '';
@@ -1717,6 +1719,54 @@ app.get('/api/auth/me', requireAuth, async (c) => {
     return c.json({ ...user, name, picture, email, companyName, hasProfile, signInEmail: email, twoFactor });
 });
 
+// ─── Account settings: your 2FA ──────────────────────────────────────────────
+// New recovery codes (or the first ones, for an admin who set 2FA up before there were any). Needs a
+// current code; replaces every earlier code.
+app.post('/api/account/2fa/recovery', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (!(await readTwoFactor(c.env, user.userId)).enabled) return c.json({ error: 'Turn on two-factor authentication first.' }, 400);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const refused = await inAppCheck(c, user.userId, body?.code);
+    if (refused) return refused;
+    const codes = await newRecoveryCodes(c.env, user.userId);
+    await sendAccountNotice(c.env, user.userId, 'New recovery codes were made', 'New recovery codes were made for your BytesFX dashboard. Your earlier codes no longer work.');
+    return c.json({ success: true, codes });
+});
+
+// Replace the authenticator (a new phone): a recent sign-in, then the current code (or a recovery code)
+// and a code from the new app. The new secret waits 10 minutes for its first code.
+app.post('/api/account/2fa/replace/start', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (!(await readTwoFactor(c.env, user.userId)).enabled) return c.json({ error: 'Turn on two-factor authentication first.' }, 400);
+    if (!recentSignIn(user)) return c.json({ error: 'For your security, sign in again to do this.', reauth: true }, 403);
+    const secret = base32Encode(crypto.getRandomValues(new Uint8Array(20)));
+    await c.env.OAUTH_TOKENS.put(`totp:replace-secret:${user.userId}`, secret, { expirationTtl: 600 });
+    const row = await c.env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(user.userId).first();
+    const uri = `otpauth://totp/${encodeURIComponent(`BytesFX:${row?.email || user.userId}`)}?secret=${secret}&issuer=BytesFX&algorithm=SHA1&digits=6&period=30`;
+    return c.json({ success: true, uri, secret });
+});
+app.post('/api/account/2fa/replace/confirm', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (!recentSignIn(user)) return c.json({ error: 'For your security, sign in again to do this.', reauth: true }, 403);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const pending = await c.env.OAUTH_TOKENS.get(`totp:replace-secret:${user.userId}`);
+    if (!pending) return c.json({ error: 'This took too long. Start again.' }, 400);
+    const newStep = await verifyTOTPStep(pending, String(body?.newCode || ''));
+    if (newStep === null) return c.json({ error: 'The code from your new app is not right.', field: 'newCode' }, 400);
+    const refused = await inAppCheck(c, user.userId, body?.code);
+    if (refused) return refused;
+    await setTwoFactorSecret(c.env, user.userId, pending, newStep);
+    await c.env.OAUTH_TOKENS.delete(`totp:replace-secret:${user.userId}`);
+    const codes = await newRecoveryCodes(c.env, user.userId);
+    await sendAccountNotice(c.env, user.userId, 'Your authenticator was replaced', 'The authenticator app for your BytesFX dashboard was replaced, and new recovery codes were made. The old app and the earlier codes no longer work.');
+    return c.json({ success: true, codes });
+});
+
 // ─── Account settings: your own name and photo ───────────────────────────────
 // Only the signed-in person's own information (see docs/superpowers/specs/2026-12-09-account-settings-design.md).
 // A legacy admin-key session has no user record, so no profile.
@@ -2019,8 +2069,8 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 return c.redirect(`${dashUrl}?session_grant=${grant}`);
             }
 
-            // Check if this user has 2FA configured (opt-in, never forced)
-            const hasTotp = await c.env.OAUTH_TOKENS.get(`totp:secret:${userId}`);
+            // Check if this user has 2FA set up (kept in D1; a secret from before then is still in KV)
+            const hasTotp = (await readTwoFactor(c.env, userId)).enabled;
 
             // No 2FA configured — prompt user to set it up.
             // Once set up, device trust (localStorage-based) prevents the code being asked again
@@ -2028,7 +2078,7 @@ app.get('/api/auth/:provider/callback', async (c) => {
             if (!hasTotp) {
                 const pendingId = crypto.randomUUID();
                 await c.env.OAUTH_TOKENS.put(`pending_2fa:${pendingId}`, JSON.stringify({
-                    userId, provider, name: userData.name || '', email: userData.email || '', purpose: 'setup', nonce
+                    userId, provider, name: userData.name || '', email: (userData.email || '').trim().toLowerCase(), purpose: 'setup', nonce, role: 'admin', clientId: 'agency_demo'
                 }), { expirationTtl: 600 });
                 return c.redirect(`${dashUrl}?step=setup-2fa&pid=${pendingId}`);
             }
@@ -2054,7 +2104,7 @@ app.get('/api/auth/:provider/callback', async (c) => {
             // Device not trusted — require 2FA verification
             const pendingId = crypto.randomUUID();
             await c.env.OAUTH_TOKENS.put(`pending_2fa:${pendingId}`, JSON.stringify({
-                userId, provider, name: userData.name || '', email: userData.email || '', purpose: 'verify', nonce
+                userId, provider, name: userData.name || '', email: (userData.email || '').trim().toLowerCase(), purpose: 'verify', nonce, role: 'admin', clientId: 'agency_demo'
             }), { expirationTtl: 600 });
             return c.redirect(`${dashUrl}?step=verify-2fa&pid=${pendingId}`);
         }
@@ -2090,7 +2140,11 @@ async function pendingTwoFactor(c, pid, nonce, purpose) {
     if (!data.nonce || !(await safeEqual(cleanNonce(nonce), data.nonce))) return { error: c.json({ error: 'This sign-in was started in another browser. Please sign in again.' }, 401) };
     if (data.purpose !== purpose) return { error: c.json({ error: 'Session expired. Please log in again.' }, 401) };
     // Setting up 2FA is only for accounts without it — never a way to replace an existing authenticator
-    if (purpose === 'setup' && await c.env.OAUTH_TOKENS.get(`totp:secret:${data.userId}`)) return { error: c.json({ error: '2FA is already set up for this account.' }, 403) };
+    if (purpose === 'setup' && (await readTwoFactor(c.env, data.userId)).enabled) return { error: c.json({ error: '2FA is already set up for this account.' }, 403) };
+    // The session a pending sign-in ends in comes from its own record, never a default: a record without
+    // a role (one written before roles were) is refused, and an admin session only for an address that
+    // is still an admin's
+    if (data.role !== 'admin' || !isAdminEmail(c.env, String(data.email || '').trim().toLowerCase())) return { error: c.json({ error: 'Session expired. Please log in again.' }, 401) };
     return { data };
 }
 
@@ -2130,13 +2184,15 @@ app.post('/api/auth/totp/user-enable', async (c) => {
     const pendingSecret = await c.env.OAUTH_TOKENS.get(`totp:pending-secret:${userId}`);
     if (!pendingSecret) return c.json({ error: 'Setup session expired. Please log in again.' }, 401);
 
-    if (!(await verifyTOTP(pendingSecret, String(code)))) {
+    const step = await verifyTOTPStep(pendingSecret, String(code));
+    if (step === null) {
         if (await overIpLimit(c, 'totp-setup', 10, 900)) { await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`); return c.json({ error: 'Too many wrong codes. Please log in again.' }, 401); }
         return c.json({ error: 'Invalid code. Make sure your authenticator app is synced and try again.' }, 401);
     }
 
-    // Activate permanent TOTP secret, clean up temp keys
-    await c.env.OAUTH_TOKENS.put(`totp:secret:${userId}`, pendingSecret);
+    // Activate the secret (in D1), clean up temp keys, and make the recovery codes, shown this once
+    await setTwoFactorSecret(c.env, userId, pendingSecret, step);
+    const recoveryCodes = await newRecoveryCodes(c.env, userId);
     await c.env.OAUTH_TOKENS.delete(`totp:pending-secret:${userId}`);
     await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
 
@@ -2144,7 +2200,7 @@ app.post('/api/auth/totp/user-enable', async (c) => {
     const sessionToken = await issueSession(c, { role: 'admin', clientId: 'agency_demo', provider, userId }, thirtyDays);
     let deviceTrustToken = null;
     if (rememberDevice) deviceTrustToken = await issueDeviceToken(c, userId);
-    return c.json({ success: true, role: 'admin', clientId: 'agency_demo', deviceTrustToken, sessionToken });
+    return c.json({ success: true, role: 'admin', clientId: 'agency_demo', deviceTrustToken, sessionToken, recoveryCodes });
 });
 
 // 2FA verify — check code, enforce lockout, issue session
@@ -2165,10 +2221,11 @@ app.post('/api/auth/totp/user-verify', async (c) => {
         return c.json({ error: `Account locked. Try again in ${mins} minute${mins !== 1 ? 's' : ''}.`, locked: true, lockoutEnds: until }, 403);
     }
 
-    const totpSecret = await c.env.OAUTH_TOKENS.get(`totp:secret:${userId}`);
-    if (!totpSecret) return c.json({ error: 'TOTP not configured.' }, 503);
+    if (!(await readTwoFactor(c.env, userId)).secret) return c.json({ error: 'TOTP not configured.' }, 503);
 
-    if (!(await verifyTOTP(totpSecret, String(code)))) {
+    // A 6-digit code from the app, or a recovery code; either works once
+    const accepted = await acceptCode(c.env, userId, String(code));
+    if (!accepted) {
         // A wrong code also ends this pending login after 3 tries (parallel guesses can't outrun it)
         await c.env.OAUTH_TOKENS.put(`pending_2fa:${pid}`, JSON.stringify({ ...data, fails: (data.fails || 0) + 1 }), { expirationTtl: 600 });
         if ((data.fails || 0) + 1 >= 3) await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
@@ -2192,6 +2249,7 @@ app.post('/api/auth/totp/user-verify', async (c) => {
     // Success — clear attempts, issue 30-day session
     await c.env.OAUTH_TOKENS.delete(`totp:attempts:${userId}`);
     await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
+    if (accepted === 'recovery') await sendAccountNotice(c.env, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
 
     const thirtyDays = 30 * 24 * 3600;
     const sessionToken = await issueSession(c, { role: 'admin', clientId: 'agency_demo', provider, userId }, thirtyDays);
@@ -2680,9 +2738,125 @@ let signupColumnsReady = false;
 // stale read for about a minute at another edge). Made on first use, as migration 0004 also does: the
 // deploy applies no migrations.
 let accountSchemaReady = false;
-// The 2FA state Account settings shows (Task 3 reads it from user_2fa)
+// ─── 2FA, kept in D1 (user_2fa) ──────────────────────────────────────────────
+// A user's 2FA. Read from D1; a secret set up before this change is still in KV (totp:secret:<id>) and is
+// read from there until its first accepted code moves it (acceptCode).
+async function readTwoFactor(env, userId) {
+    await ensureAccountSchema(env);
+    const row = await env.DB.prepare('SELECT * FROM user_2fa WHERE user_id = ?').bind(userId).first();
+    let recovery = [];
+    try { recovery = JSON.parse(row?.recovery_json || '[]'); } catch { recovery = []; }
+    const base = { recoveryLeft: recovery.length, recovery, epoch: row?.epoch || 0, lastStep: row?.last_step || 0, row };
+    if (row?.secret) return { ...base, enabled: !!row.enabled, secret: row.enabled ? row.secret : null, fromKv: false };
+    const kvSecret = await env.OAUTH_TOKENS.get(`totp:secret:${userId}`);
+    return { ...base, enabled: !!kvSecret, secret: kvSecret || null, fromKv: !!kvSecret };
+}
 async function twoFactorSummary(env, user) {
-    return { enabled: false, required: user.role === 'admin', recoveryLeft: 0 };
+    const tf = await readTwoFactor(env, user.userId);
+    return { enabled: tf.enabled, required: user.role === 'admin', recoveryLeft: tf.recoveryLeft };
+}
+const ensureTwoFactorRow = (env, userId) => env.DB.prepare('INSERT OR IGNORE INTO user_2fa (user_id) VALUES (?)').bind(userId).run();
+
+// Recovery codes: 10 of xxxx-xxxx, from an alphabet without look-alikes (no I, L, O, 0, 1). Typed in any
+// case, with or without the hyphen. Only keyed hashes are kept, so a copy of the database gives no code.
+const RECOVERY_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const normaliseRecovery = (code) => { const v = String(code || '').toUpperCase().replace(/[\s-]/g, ''); return /^[A-HJKMNP-Z2-9]{8}$/.test(v) ? v : null; };
+const recoveryHash = (env, norm) => signHmac(norm, `${env.JWT_SECRET || ''}|recovery`);
+async function newRecoveryCodes(env, userId) {
+    const codes = [];
+    while (codes.length < 10) {
+        let v = '';
+        while (v.length < 8) {
+            const b = crypto.getRandomValues(new Uint8Array(16));
+            for (const x of b) if (x < 248 && v.length < 8) v += RECOVERY_ALPHABET[x % 31]; // 248 = 8 x 31: no bias
+        }
+        codes.push(`${v.slice(0, 4)}-${v.slice(4)}`);
+    }
+    const hashes = await Promise.all(codes.map(c => recoveryHash(env, c.replace('-', ''))));
+    await ensureTwoFactorRow(env, userId);
+    await env.DB.prepare('UPDATE user_2fa SET recovery_json = ? WHERE user_id = ?').bind(JSON.stringify(hashes), userId).run();
+    return codes;
+}
+
+// A new secret for a user: 2FA on, a new epoch (every remembered device of theirs ends: see trustFor),
+// and the step its first code used, so that code cannot be used again
+async function setTwoFactorSecret(env, userId, secret, step = 0) {
+    await ensureAccountSchema(env);
+    await env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, epoch, last_step) VALUES (?, ?, 1, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, epoch = excluded.epoch, last_step = excluded.last_step`)
+        .bind(userId, secret, Date.now(), step).run();
+    await env.OAUTH_TOKENS.delete(`totp:secret:${userId}`);
+}
+
+// Checks a code for a user: a 6-digit code from their app, or one of their recovery codes. A code works
+// once: a 6-digit code only for a step after the last one accepted, a recovery code is spent by a
+// conditional update (two uses at the same moment cannot both succeed). Returns 'totp', 'recovery' or null.
+async function acceptCode(env, userId, code) {
+    const tf = await readTwoFactor(env, userId);
+    if (!tf.secret) return null;
+    const raw = String(code || '').trim();
+    if (/^\d{6}$/.test(raw)) {
+        const step = await verifyTOTPStep(tf.secret, raw);
+        if (step === null || step <= tf.lastStep) return null;
+        if (tf.fromKv) {
+            // The first code since this change: the secret moves to D1
+            await env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, last_step) VALUES (?, ?, 1, ?)
+                ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, last_step = excluded.last_step`).bind(userId, tf.secret, step).run();
+            await env.OAUTH_TOKENS.delete(`totp:secret:${userId}`);
+            return 'totp';
+        }
+        const r = await env.DB.prepare('UPDATE user_2fa SET last_step = ? WHERE user_id = ? AND last_step < ?').bind(step, userId, step).run();
+        return r.meta.changes === 1 ? 'totp' : null;
+    }
+    const norm = normaliseRecovery(raw);
+    if (!norm || !tf.row) return null;
+    const h = await recoveryHash(env, norm);
+    if (!tf.recovery.includes(h)) return null;
+    const r = await env.DB.prepare('UPDATE user_2fa SET recovery_json = ? WHERE user_id = ? AND recovery_json = ?')
+        .bind(JSON.stringify(tf.recovery.filter(x => x !== h)), userId, tf.row.recovery_json).run();
+    return r.meta.changes === 1 ? 'recovery' : null;
+}
+
+// A code typed while signed in (new recovery codes, replace the authenticator): 5 wrong ones disable these
+// actions for 15 minutes. Its own counter: wrong guesses here never pause the owner's sign-in. Returns an
+// error Response, or null when the code was right.
+async function inAppCheck(c, userId, code) {
+    if (!String(code || '').trim()) return c.json({ error: 'Enter the 6-digit code from your app, or a recovery code.', field: 'code' }, 400);
+    await ensureAccountSchema(c.env);
+    await ensureTwoFactorRow(c.env, userId);
+    const row = await c.env.DB.prepare('SELECT inapp_paused_until FROM user_2fa WHERE user_id = ?').bind(userId).first();
+    const now = Date.now();
+    if ((row?.inapp_paused_until || 0) > now) {
+        const mins = Math.ceil((row.inapp_paused_until - now) / 60000);
+        return c.json({ error: `Too many wrong codes. Try again in ${mins} minute${mins !== 1 ? 's' : ''}.` }, 429);
+    }
+    if (await acceptCode(c.env, userId, code)) {
+        await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = 0 WHERE user_id = ?').bind(userId).run();
+        return null;
+    }
+    const n = await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = inapp_fails + 1 WHERE user_id = ? RETURNING inapp_fails').bind(userId).first();
+    if ((n?.inapp_fails || 0) >= 5) {
+        await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = 0, inapp_paused_until = ? WHERE user_id = ?').bind(now + 15 * 60000, userId).run();
+        return c.json({ error: 'Too many wrong codes. Try again in 15 minutes.' }, 429);
+    }
+    return c.json({ error: 'That code is not right.', field: 'code' }, 401);
+}
+
+// Signed in within the last 15 minutes (the session's iat): asked before a change to how you sign in
+const recentSignIn = (user) => Date.now() / 1000 - (user?.iat || 0) <= 900;
+
+// A plain notice to the account's own address about a change to its 2FA. It carries no code and no link
+// that does anything. A send that fails is only logged.
+async function sendAccountNotice(env, userId, subject, text) {
+    try {
+        const row = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(userId).first();
+        if (!row?.email) return;
+        const when = new Date().toUTCString();
+        const html = emailShell(`<p>${escapeHtml(text)}</p><p style="font-size:0.85rem;color:#6b7280;">When: ${escapeHtml(when)}.</p>
+            <p style="font-size:0.85rem;color:#6b7280;">If this was not you, sign in and replace your authenticator, or contact us.</p>`);
+        const r = await sendMail(await getMailSettings(env, HOUSE_CLIENT_ID), row.email, subject, html);
+        if (!r?.ok) console.error('[Account notice] not sent:', r?.error);
+    } catch (err) { console.error('[Account notice] not sent:', err?.message || err); }
 }
 async function ensureAccountSchema(env) {
     if (accountSchemaReady) return;

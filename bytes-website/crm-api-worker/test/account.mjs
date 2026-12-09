@@ -198,3 +198,100 @@ ok('/me reports hasProfile, the sign-in email and twoFactor', me.hasProfile === 
 const [, meKey] = await call('GET', '/api/auth/me', null, keyAdmin);
 [st] = await call('PUT', '/api/account/profile', { name: 'Key' }, keyAdmin);
 ok('a key session has no profile, and the profile route refuses it', meKey.hasProfile === false && st === 403, `${JSON.stringify(meKey)} ${st}`);
+
+// ── Task 3: 2FA in D1: the secret moves, a code works once, recovery codes, replace, the role check ──
+// A code is good for its 30-second step and the steps either side; each check below uses its own step,
+// so the checks start early in a step and cannot straddle one
+if (Date.now() % 30000 > 15000) await new Promise(r => setTimeout(r, 30000 - (Date.now() % 30000) + 50));
+const base = nowStep();
+const twofa = (id) => db.prepare('SELECT * FROM user_2fa WHERE user_id = ?').get(id);
+const verify = (s, code, extra = {}) => call('POST', '/api/auth/totp/user-verify', { pid: s.pid, code, nonce: s.nonce, ...extra });
+jar.clear();
+google = { id: 'g-boss', email: 'boss@bytesfx.test', verified_email: true, name: 'Bea Boss', picture: '' };
+s = await signIn();
+const bossCode = await totpAt(SECRET, base - 1);
+[st, j] = await verify(s, bossCode);
+ok('a KV-only secret still signs in, and moves to D1', st === 200 && twofa(7)?.secret === SECRET && !kv.has('totp:secret:7'), `${st} ${JSON.stringify(j)} ${JSON.stringify(twofa(7))} ${kv.has('totp:secret:7')}`);
+s = await signIn();
+ok('(after the move, the next sign-in still asks for the code)', s.step === 'verify-2fa', JSON.stringify(s));
+[st] = await verify(s, bossCode);
+ok('the same code twice is refused the second time', st === 401, String(st));
+[st] = await verify(s, await totpAt(SECRET, base));
+ok('(a fresh code is accepted)', st === 200, String(st));
+
+// A pending record from before this change (no role), and an admin record whose address left ADMIN_EMAILS.
+// Both carry a VALID code: only the role rule may refuse them (a wrong code would be refused anyway).
+const validNext = await totpAt(SECRET, base + 1);
+const pend = (rec) => { const pid = crypto.randomUUID(); kv.set(`pending_2fa:${pid}`, { value: JSON.stringify({ purpose: 'verify', nonce: 'n'.repeat(32), provider: 'google', ...rec }) }); return { pid, nonce: 'n'.repeat(32) }; };
+[st] = await verify(pend({ userId: 7, email: 'boss@bytesfx.test' }), validNext);
+ok('a role-less pending record is refused', st === 401, String(st));
+[st] = await verify(pend({ userId: 7, email: 'gone@bytesfx.test', role: 'admin', clientId: 'agency_demo' }), validNext);
+ok('an admin record for an address no longer in ADMIN_EMAILS is refused', st === 401, String(st));
+
+// A second admin sets 2FA up for the first time
+env.ADMIN_EMAILS = 'boss@bytesfx.test,second@bytesfx.test';
+google = { id: 'g-second', email: 'second@bytesfx.test', verified_email: true, name: 'Sam Second', picture: '' };
+s = await signIn();
+const [, setup] = await call('GET', `/api/auth/totp/user-setup?pid=${s.pid}&nonce=${s.nonce}`);
+const SEC2 = setup.secret || '';
+[st, j] = await call('POST', '/api/auth/totp/user-enable', { pid: s.pid, code: await totpAt(SEC2, base - 1), nonce: s.nonce });
+const secondId = db.prepare("SELECT id FROM users WHERE email = 'second@bytesfx.test'").get()?.id;
+let codes = j.recoveryCodes || [];
+ok('first setup returns 10 recovery codes in xxxx-xxxx form', st === 200 && codes.length === 10 && codes.every(c => /^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/.test(c)), `${st} ${JSON.stringify(j)}`);
+ok('the secret is kept in D1, not KV', twofa(secondId)?.secret === SEC2 && twofa(secondId)?.enabled === 1 && !kv.has(`totp:secret:${secondId}`), JSON.stringify(twofa(secondId)));
+ok('recovery codes are stored only as keyed hashes', codes.length === 10 && !JSON.stringify(twofa(secondId)).includes(codes[0]?.replace('-', '')) && !JSON.stringify(twofa(secondId)).includes(codes[0]), twofa(secondId)?.recovery_json);
+s = await signIn();
+[st] = await verify(s, (codes[0] || 'none').toLowerCase().replace('-', ''));
+ok('a recovery code signs in, in lowercase and without the hyphen', st === 200, String(st));
+s = await signIn();
+[st] = await verify(s, codes[0]);
+ok('a recovery code works once', st === 401, String(st));
+const [s1, s2] = [await signIn(), await signIn()];
+const both = await Promise.all([verify(s1, codes[1]), verify(s2, codes[1])]);
+ok('two uses of one recovery code at the same moment: only one succeeds', both.filter(([x]) => x === 200).length === 1, both.map(([x]) => x).join(','));
+let [, , okR] = both.find(([x]) => x === 200) || [];
+let second = (await okR?.clone().json())?.sessionToken;
+const [, meSecond] = await call('GET', '/api/auth/me', null, second);
+ok('/me reports twoFactor for the admin', meSecond.twoFactor?.enabled === true && meSecond.twoFactor?.required === true && meSecond.twoFactor?.recoveryLeft === 8, JSON.stringify(meSecond.twoFactor));
+
+// New recovery codes need a current code, and replace the old ones
+[st] = await call('POST', '/api/account/2fa/recovery', { code: '000000' }, second);
+ok('new recovery codes refuse a wrong code', st === 401, String(st));
+[st, j] = await call('POST', '/api/account/2fa/recovery', { code: await totpAt(SEC2, base) }, second);
+const oldCodes = codes; codes = j.codes || [];
+ok('new recovery codes need a current code', st === 200 && codes.length === 10, `${st} ${JSON.stringify(j)}`);
+// (The admins' own lock, 3 wrong codes in a row, is not what this checks: start it from zero)
+kv.delete(`totp:attempts:${secondId}`);
+s = await signIn();
+[st, j] = await verify(s, oldCodes[2]);
+ok('the old recovery codes stop working', st === 401, String(st));
+[st, j] = await verify(s, codes[0]);
+second = j.sessionToken;
+ok('(a new code signs in)', st === 200, String(st));
+
+// Replace the authenticator: a recent sign-in, the current code, and a code from the new app
+jar.clear(); // the sessions below are sent as Bearer tokens; the browser's cookie would be checked first
+const realNow = Date.now;
+Date.now = () => realNow() - 20 * 60 * 1000;
+const staleSecond = await session({ role: 'admin', clientId: 'agency_demo', userId: secondId }, 'sid-stale');
+Date.now = realNow;
+[st, j] = await call('POST', '/api/account/2fa/replace/start', {}, staleSecond);
+ok('replace needs a recent sign-in', st === 403 && /sign in again/i.test(j.error || ''), `${st} ${JSON.stringify(j)}`);
+second = await session({ role: 'admin', clientId: 'agency_demo', userId: secondId }, 'sid-second');
+const epochBefore = twofa(secondId).epoch;
+[st, j] = await call('POST', '/api/account/2fa/replace/start', {}, second);
+const NEW = j.secret || '';
+ok('(replace starts with a new secret and its link)', st === 200 && /^[A-Z2-7]{32}$/.test(NEW) && /^otpauth:\/\/totp\//.test(j.uri || ''), `${st} ${JSON.stringify(j)}`);
+[st, j] = await call('POST', '/api/account/2fa/replace/confirm', { code: await totpAt(SEC2, base + 1), newCode: await totpAt(NEW, base) }, second);
+ok('replace confirms with the old code and a code from the new app, bumps the epoch and returns codes',
+    st === 200 && twofa(secondId).secret === NEW && twofa(secondId).epoch > epochBefore && (j.codes || []).length === 10, `${st} ${JSON.stringify(j)} ${JSON.stringify(twofa(secondId))}`);
+codes = j.codes || [];
+
+// Five wrong codes typed while signed in pause those actions for 15 minutes, and not the sign-in
+const sts = [];
+for (let i = 0; i < 6; i++) sts.push((await call('POST', '/api/account/2fa/recovery', { code: '000000' }, second))[0]);
+// The 5th wrong code is answered with the pause itself, and so is every try during it
+ok('5 wrong in-app codes pause the actions for 15 minutes', sts.slice(0, 4).every(x => x === 401) && sts[4] === 429 && sts[5] === 429, sts.join(','));
+s = await signIn();
+[st] = await verify(s, codes[0]);
+ok('the in-app pause does not pause sign-in', st === 200, String(st));

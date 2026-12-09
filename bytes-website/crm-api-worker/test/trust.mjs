@@ -36,7 +36,13 @@ const call = async (m, path, body, bearer) => {
     return [r.status, await r.clone().json().catch(() => ({})), r];
 };
 
+// Each code is from the next 30-second step, as a real app shows a new code: a code works once (the
+// replay guard), so the clock is moved on before each one, for the worker as well as for this app
+const realNow = Date.now;
+let shift = 0;
 async function totp(secret) {
+    shift += 30000;
+    Date.now = () => realNow() + shift;
     const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; let bits = 0, value = 0; const bytes = [];
     for (const ch of secret) { value = (value << 5) | chars.indexOf(ch); bits += 5; if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 0xff); bits -= 8; } }
     const counter = new Uint8Array(8); let t = Math.floor(Date.now() / 30000);
