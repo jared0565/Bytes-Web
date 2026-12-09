@@ -166,6 +166,17 @@ test('a refused request shows the server\'s words and keeps the form', async () 
   assert.equal(t.byId('mc-2fa-state').textContent, 'On');
 });
 
+test('when only some owners could be emailed, the drawer says how many', async () => {
+  const t = page({ '/api/admin/clients/c_shop/2fa-reset': answer(200, { success: true, status: 'pending', owners: 2, sent: 1 }) });
+  const r = makeResetRequest(t.p);
+  r.show(client());
+  await t.byId('mc-2fa-reset').click();
+  t.byId('mc-2fa-code').value = '123456';
+  await t.byId('mc-2fa-send').click();
+  assert.equal(t.byId('mc-2fa-msg').textContent, 'Sent to 1 of 2 owners. The other email could not be sent; try again later.');
+  assert.equal(t.byId('mc-2fa-state').textContent, 'On · Reset requested, waiting for the client');
+});
+
 // ── The wiring ──
 test('the page has the drawer block, its reminder, and the link page', () => {
   const html = dash('index.html');

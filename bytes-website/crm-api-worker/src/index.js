@@ -1982,7 +1982,7 @@ app.post('/api/admin/clients/:id/2fa-reset', requireAuth, async (c) => {
     const owners = [];
     for (const o of await clientOwnerIds(c.env, clientId)) if ((await readTwoFactor(c.env, o.userId)).enabled) owners.push(o);
     if (!owners.length) return c.json({ error: 'This client has no two-factor authentication to reset.' }, 409);
-    const today = await c.env.DB.prepare('SELECT COUNT(DISTINCT created_at) AS n FROM twofa_resets WHERE client_id = ? AND created_at > ?').bind(clientId, Date.now() - DAY_MS).first();
+    const today = await c.env.DB.prepare("SELECT COUNT(DISTINCT created_at) AS n FROM twofa_resets WHERE client_id = ? AND created_at > ? AND status <> 'unsent'").bind(clientId, Date.now() - DAY_MS).first();
     if ((today?.n || 0) >= 3) return c.json({ error: 'Three reset requests were sent for this client today. Try again tomorrow.' }, 429);
     let body = {};
     try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
@@ -1993,24 +1993,47 @@ app.post('/api/admin/clients/:id/2fa-reset', requireAuth, async (c) => {
     const adminRow = await c.env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(admin.userId).first();
     const company = await companyOf(c.env, clientId);
     const page = c.env.FRONTEND_DASHBOARD_URL || '/dashboard/';
-    for (const o of owners) {
-        const token = crypto.randomUUID();
-        await c.env.DB.prepare("UPDATE twofa_resets SET status = 'replaced', decided_at = ? WHERE client_id = ? AND user_id = ? AND status = 'pending'").bind(now, clientId, o.userId).run();
-        try {
-            await c.env.DB.prepare('INSERT INTO twofa_resets (token_hash, client_id, user_id, admin_email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
-                .bind(await resetHash(c.env, token), clientId, o.userId, adminRow?.email || '', now, now + RESET_TTL).run();
-        } catch { return c.json({ error: 'A reset was just requested.' }, 409); } // another request at the same moment
+    // Every owner's new link is saved first, as 'sending', in one batch (one transaction): a fault saves none
+    // and emails no one. The day's cap is checked inside it, leaving out this request's own rows, so two
+    // requests at the same moment cannot both get past it. Earlier links are not touched yet.
+    const links = await Promise.all(owners.map(async (o) => { const token = crypto.randomUUID(); return { o, token, hash: await resetHash(c.env, token) }; }));
+    const mine = links.map(() => '?').join(', ');
+    let saved;
+    try {
+        saved = await c.env.DB.batch(links.map(l => c.env.DB.prepare(`INSERT INTO twofa_resets (token_hash, client_id, user_id, admin_email, created_at, expires_at, status)
+            SELECT ?, ?, ?, ?, ?, ?, 'sending' WHERE (SELECT COUNT(DISTINCT created_at) FROM twofa_resets
+                WHERE client_id = ? AND created_at > ? AND status <> 'unsent' AND token_hash NOT IN (${mine})) < 3`)
+            .bind(l.hash, clientId, l.o.userId, adminRow?.email || '', now, now + RESET_TTL, clientId, now - DAY_MS, ...links.map(x => x.hash))));
+    } catch (err) {
+        console.error('[2FA reset] not saved:', err?.message || err);
+        return c.json({ error: 'Could not send the reset request. Try again.' }, 500);
+    }
+    if (saved?.[0]?.meta?.changes !== 1) return c.json({ error: 'Three reset requests were sent for this client today. Try again tomorrow.' }, 429);
+    // The emails, before replying (the email is the request). A link goes live, replacing that owner's
+    // earlier one, only once its email was sent; one whose email failed is 'unsent' and the earlier stays.
+    const mail = await getMailSettings(c.env, HOUSE_CLIENT_ID);
+    let sent = 0;
+    for (const { o, token, hash } of links) {
         const link = `${page}?twofa_reset=${token}`;
         const html = emailShell(`<p>The BytesFX team${adminRow?.name ? ` (${escapeHtml(adminRow.name)})` : ''} asked to reset two-factor authentication for ${escapeHtml(company || 'your account')} on ${escapeHtml(new Date(now).toUTCString())}.</p>
             <p>Nothing has changed yet. If you asked for this, open the link and approve it. If you didn't, open it and choose "I didn't ask for this".</p>
             <p><a href="${escapeHtml(link)}">Review the reset request</a></p>
             <p style="font-size:0.85rem;color:#6b7280;">The link works once and lasts 24 hours.</p>`);
-        await afterReply(c, (async () => {
-            try { const r = await sendMail(await getMailSettings(c.env, HOUSE_CLIENT_ID), o.email, 'Approve or decline a 2FA reset', html); if (!r?.ok) console.error('[2FA reset] link not sent:', r?.error); }
-            catch (err) { console.error('[2FA reset] link not sent:', err?.message || err); }
-        })());
+        let delivered = false;
+        try { const r = await sendMail(mail, o.email, 'Approve or decline a 2FA reset', html); delivered = !!r?.ok; if (!delivered) console.error('[2FA reset] link not sent:', r?.error); }
+        catch (err) { console.error('[2FA reset] link not sent:', err?.message || err); }
+        if (delivered) {
+            await c.env.DB.batch([
+                c.env.DB.prepare("UPDATE twofa_resets SET status = 'replaced', decided_at = ? WHERE client_id = ? AND user_id = ? AND status = 'pending'").bind(now, clientId, o.userId),
+                c.env.DB.prepare("UPDATE twofa_resets SET status = 'pending' WHERE token_hash = ? AND status = 'sending'").bind(hash),
+            ]);
+            sent++;
+        } else {
+            await c.env.DB.prepare("UPDATE twofa_resets SET status = 'unsent', decided_at = ? WHERE token_hash = ? AND status = 'sending'").bind(now, hash).run();
+        }
     }
-    return c.json({ success: true, status: 'pending', owners: owners.length });
+    if (!sent) return c.json({ error: 'The email could not be sent. Nothing was changed. Try again.' }, 502);
+    return c.json({ success: true, status: 'pending', owners: links.length, sent });
 });
 // What a link asks: no change of any kind
 app.post('/api/2fa-reset/check', async (c) => {

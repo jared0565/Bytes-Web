@@ -55,7 +55,11 @@ export function makeResetRequest(page) {
             el('mc-2fa-form').hidden = true;
             el('mc-2fa-code').value = '';
             render();
-            el('mc-2fa-msg').textContent = 'Sent. The client was emailed a link and has 24 hours to approve or decline.';
+            // A reply from before the server said how many were sent means all of them were
+            const owners = r.data.owners || 1, sent = r.data.sent ?? owners;
+            el('mc-2fa-msg').textContent = sent < owners
+                ? `Sent to ${sent} of ${owners} owners. The other email could not be sent; try again later.`
+                : 'Sent. The client was emailed a link and has 24 hours to approve or decline.';
         } catch {
             el('mc-2fa-msg').textContent = OFFLINE;
         } finally {
