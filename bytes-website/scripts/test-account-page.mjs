@@ -48,7 +48,7 @@ const ME = {
 function page({ me = ME.admin, stored = {}, replies = {} } = {}) {
   const els = new Map();
   const byId = (id) => { if (!els.has(id)) els.set(id, element()); return els.get(id); };
-  const calls = [], saved = [], themes = [], loggedOut = [], copied = [], downloads = [];
+  const calls = [], saved = [], themes = [], loggedOut = [], copied = [], downloads = [], deviceChanges = [];
   const p = {
     document: { getElementById: byId, createElement: (t) => element(t) },
     localStorage: storage({ bytes_session_jwt: 'jwt', ...stored }),
@@ -70,10 +70,11 @@ function page({ me = ME.admin, stored = {}, replies = {} } = {}) {
     download: (name, text) => downloads.push({ name, text }),
     downscale: async (file) => ({ type: 'image/webp', size: 1000, name: 'x', fromFile: file }),
     now: () => 1_000_000,
+    onDeviceChanged: () => deviceChanges.push(1),
   };
   const acc = makeAccountPage(p);
   acc.render(me);
-  return { p, byId, calls, saved, themes, loggedOut, copied, downloads, acc };
+  return { p, byId, calls, saved, themes, loggedOut, copied, downloads, deviceChanges, acc };
 }
 const last = (t, path) => [...t.calls].reverse().find(c => c.url === 'API' + path);
 
@@ -346,4 +347,22 @@ test('first admin setup shows the recovery codes before the dashboard', () => {
 test('after a sign-in, the dashboard opens the view kept by "sign in again"', () => {
   const main = dash('main.js');
   assert.match(main, /takeAfterSigninView\(localStorage\)/);
+});
+
+// Replacing the authenticator ends every remembered device (the server moves the epoch): the page must not
+// keep saying this one is remembered, and the avatar menu's "Forget this device" goes too
+test('after Replace authenticator, "This device: remembered" is asked again and hides when the server says no', async () => {
+  let remembered = true;
+  const t = page({ stored: { bytes_device_trust: 'tok' }, replies: {
+    'POST /api/account/device-status': () => ({ ok: true, status: 200, json: { trustedForMe: remembered } }),
+    'POST /api/account/2fa/replace/start': { ok: true, status: 200, json: { success: true, uri: 'otpauth://x', secret: 'S' } },
+    'POST /api/account/2fa/replace/confirm': () => { remembered = false; return { ok: true, status: 200, json: { success: true, codes: ['AAAA-BBBB'] } }; },
+  } });
+  await t.acc.refreshDevice();
+  assert.equal(t.byId('acc-device-row').hidden, false, 'remembered before');
+  await t.byId('acc-2fa-replace').click();
+  t.byId('acc-replace-old').value = '111111'; t.byId('acc-replace-new').value = '222222';
+  await t.byId('acc-replace-confirm').click();
+  assert.equal(t.byId('acc-device-row').hidden, true, 'the row hides once the server says this device is no longer remembered');
+  assert.equal(t.deviceChanges.length, 1, 'the avatar menu is told to check again');
 });

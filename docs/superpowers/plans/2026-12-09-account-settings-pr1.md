@@ -354,5 +354,5 @@ test('"Use my name from Google/LinkedIn" and "Use my Google/LinkedIn photo" send
   - Expected: success.
 - [ ] **Step 3:** Final whole-branch review (executing-plans: a fresh reviewer, given the Review Focus above).
 - [ ] **Step 4:** Report to the owner, ending with "*Should I open a PR and merge it?*"
-  - **After the merge:** apply migration 0004 to `chatbot-db` with `npm run migrate:remote`. This is a production write and needs the owner's yes. The worker's lazy `ensureAccountSchema` also covers the gap.
+  - **After the merge (optional; the worker's lazy `ensureAccountSchema` already covers it):** do NOT run `npm run migrate:remote` blind. Until this PR it pointed at a database that does not exist, so `chatbot-db` has probably never recorded 0001 to 0003, and wrangler would run them first: 0001 would add a duplicate email template and 0002 would fail on columns that exist. First, with the owner's yes, read `wrangler d1 migrations list chatbot-db --remote`. If 0001 to 0003 show as unapplied, apply 0004 alone, again with the owner's yes: `wrangler d1 execute chatbot-db --remote --file migrations/0004_account_settings.sql` (it is idempotent).
   - **The deploy note:** admins' recovery codes start at "No recovery codes yet".

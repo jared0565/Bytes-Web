@@ -241,6 +241,10 @@ export function makeAccountPage(page) {
             el('acc-replace').hidden = true;
             el('acc-replace-secret').textContent = '';
             showCodes(r.data.codes || []);
+            // A new authenticator ends every remembered device, this one included: ask again, and let the
+            // avatar menu's "Forget this device" follow
+            await refreshDevice();
+            page.onDeviceChanged?.();
         } catch { el('acc-replace-error').textContent = OFFLINE; }
     }
 

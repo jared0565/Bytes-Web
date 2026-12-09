@@ -86,6 +86,7 @@ const accountPage = makeAccountPage({
     getTheme: () => (document.body.classList.contains('light-mode') ? 'light' : 'dark'),
     logOut: () => logoutBtn.click(),
     renderQr: qrDataUrl,
+    onDeviceChanged: () => deviceForget.syncMenuItem(),
     clipboard: navigator.clipboard,
     download: downloadText,
 });

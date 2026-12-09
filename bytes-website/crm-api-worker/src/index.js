@@ -1729,7 +1729,12 @@ app.get('/api/auth/me', requireAuth, async (c) => {
     // Account settings: whether this sign-in has a profile at all (a legacy admin-key session has none),
     // the address it signs in with, and its 2FA state
     const hasProfile = !!user.userId;
-    const twoFactor = hasProfile ? await twoFactorSummary(c.env, user) : { enabled: false, required: user.role === 'admin', recoveryLeft: 0 };
+    // A fault reading 2FA must not take the session check down with it: the page is told the state is unknown
+    let twoFactor = { enabled: false, required: user.role === 'admin', recoveryLeft: 0 };
+    if (hasProfile) {
+        try { twoFactor = await twoFactorSummary(c.env, user); }
+        catch (err) { accountSchemaReady = false; console.error('[Auth] 2FA state unreadable:', err?.message || err); twoFactor = { ...twoFactor, unknown: true }; }
+    }
     return c.json({ ...user, name, picture, email, companyName, hasProfile, signInEmail: email, twoFactor });
 });
 
@@ -2249,6 +2254,8 @@ app.post('/api/auth/totp/user-verify', async (c) => {
 
     // A 6-digit code from the app, or a recovery code; either works once
     const accepted = await acceptCode(c.env, userId, String(code));
+    // The right code, but already used (it stays on screen for up to 30 seconds): said so, never counted
+    if (accepted === 'used') return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
     if (!accepted) {
         // A wrong code also ends this pending login after 3 tries (parallel guesses can't outrun it)
         await c.env.OAUTH_TOKENS.put(`pending_2fa:${pid}`, JSON.stringify({ ...data, fails: (data.fails || 0) + 1 }), { expirationTtl: 600 });
@@ -2814,14 +2821,17 @@ async function setTwoFactorSecret(env, userId, secret, step = 0) {
 
 // Checks a code for a user: a 6-digit code from their app, or one of their recovery codes. A code works
 // once: a 6-digit code only for a step after the last one accepted, a recovery code is spent by a
-// conditional update (two uses at the same moment cannot both succeed). Returns 'totp', 'recovery' or null.
+// conditional update (two uses at the same moment cannot both succeed). Returns 'totp', 'recovery', null
+// (wrong), or 'used': the right code for a step already used. A replay is not a guess (the app shows the
+// same code for up to 30 seconds after a sign-in), so callers do not count it as a wrong one.
 async function acceptCode(env, userId, code) {
     const tf = await readTwoFactor(env, userId);
     if (!tf.secret) return null;
     const raw = String(code || '').trim();
     if (/^\d{6}$/.test(raw)) {
         const step = await verifyTOTPStep(tf.secret, raw);
-        if (step === null || step <= tf.lastStep) return null;
+        if (step === null) return null;
+        if (step <= tf.lastStep) return 'used';
         if (tf.fromKv) {
             // The first code since this change: the secret moves to D1
             await env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, last_step) VALUES (?, ?, 1, ?)
@@ -2830,7 +2840,7 @@ async function acceptCode(env, userId, code) {
             return 'totp';
         }
         const r = await env.DB.prepare('UPDATE user_2fa SET last_step = ? WHERE user_id = ? AND last_step < ?').bind(step, userId, step).run();
-        return r.meta.changes === 1 ? 'totp' : null;
+        return r.meta.changes === 1 ? 'totp' : 'used';
     }
     const norm = normaliseRecovery(raw);
     if (!norm || !tf.row) return null;
@@ -2848,18 +2858,28 @@ async function inAppCheck(c, userId, code) {
     if (!String(code || '').trim()) return c.json({ error: 'Enter the 6-digit code from your app, or a recovery code.', field: 'code' }, 400);
     await ensureAccountSchema(c.env);
     await ensureTwoFactorRow(c.env, userId);
-    const row = await c.env.DB.prepare('SELECT inapp_paused_until FROM user_2fa WHERE user_id = ?').bind(userId).first();
     const now = Date.now();
-    if ((row?.inapp_paused_until || 0) > now) {
-        const mins = Math.ceil((row.inapp_paused_until - now) / 60000);
+    const paused = async () => {
+        const row = await c.env.DB.prepare('SELECT inapp_paused_until FROM user_2fa WHERE user_id = ?').bind(userId).first();
+        const mins = Math.max(1, Math.ceil(((row?.inapp_paused_until || now) - now) / 60000));
         return c.json({ error: `Too many wrong codes. Try again in ${mins} minute${mins !== 1 ? 's' : ''}.` }, 429);
-    }
-    if (await acceptCode(c.env, userId, code)) {
+    };
+    // The attempt is reserved before the code is checked, in one statement: guesses sent at the same moment
+    // each take their own place in the count, so a burst cannot get past the limit
+    const slot = await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = inapp_fails + 1 WHERE user_id = ? AND inapp_paused_until <= ? RETURNING inapp_fails').bind(userId, now).first();
+    if (!slot) return paused();
+    if (slot.inapp_fails > 5) return paused();
+    const result = await acceptCode(c.env, userId, code);
+    if (result === 'totp' || result === 'recovery') {
         await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = 0 WHERE user_id = ?').bind(userId).run();
         return null;
     }
-    const n = await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = inapp_fails + 1 WHERE user_id = ? RETURNING inapp_fails').bind(userId).first();
-    if ((n?.inapp_fails || 0) >= 5) {
+    if (result === 'used') {
+        // Not a guess: its place is given back
+        await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = MAX(inapp_fails - 1, 0) WHERE user_id = ?').bind(userId).run();
+        return c.json({ error: 'That code was just used. Wait for the next one in your app.', field: 'code' }, 401);
+    }
+    if (slot.inapp_fails >= 5) {
         await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = 0, inapp_paused_until = ? WHERE user_id = ?').bind(now + 15 * 60000, userId).run();
         return c.json({ error: 'Too many wrong codes. Try again in 15 minutes.' }, 429);
     }

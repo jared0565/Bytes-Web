@@ -330,3 +330,41 @@ const [, dsGone] = await call('POST', '/api/account/device-status', { trustToken
 ok('device-status: false for an ended trust, another user\'s, a bad token or a missing one',
     dsOld.trustedForMe === false && dsOther.trustedForMe === false && dsBad.trustedForMe === false && dsGone.trustedForMe === false, JSON.stringify([dsOld, dsOther, dsBad, dsGone]));
 Date.now = realNow4;
+
+// ── Final review fixes ──
+// The clock moves on 20 minutes: fresh steps, and the earlier in-app pause is over
+const realNowF = Date.now;
+Date.now = () => realNowF() + 20 * 60 * 1000;
+jar.clear();
+
+// I4: a code that was just used is told so, and is not counted as a wrong guess
+google = { id: 'g-second', email: 'second@bytesfx.test', verified_email: true, name: 'Sam Second', picture: '' };
+kv.delete(`totp:attempts:${secondId}`);
+s = await signIn();
+const usedCode = await totp(NEW);
+[st] = await verify(s, usedCode);
+ok('(a fresh code signs in)', st === 200, String(st));
+jar.clear();
+s = await signIn();
+[st, j] = await verify(s, usedCode);
+ok('a code just used is refused with "just used", and is not counted toward the admin lock', st === 401 && /just used/i.test(j.error || '') && !kv.has(`totp:attempts:${secondId}`), `${st} ${JSON.stringify(j)} ${JSON.stringify(kv.get(`totp:attempts:${secondId}`))}`);
+jar.clear();
+second = await session({ role: 'admin', clientId: 'agency_demo', userId: secondId }, 'sid-second-f'); // after the sign-ins, which replace the session
+const failsBefore = twofa(secondId).inapp_fails;
+[st, j] = await call('POST', '/api/account/2fa/recovery', { code: usedCode }, second);
+ok('a just-used code typed while signed in is told so and not counted', st === 401 && /just used/i.test(j.error || '') && twofa(secondId).inapp_fails === failsBefore, `${st} ${JSON.stringify(j)} ${twofa(secondId).inapp_fails}`);
+
+// I3: a burst of guesses sent at once is held to the limit: a right code after five wrong ones is not checked
+Date.now = () => realNowF() + 40 * 60 * 1000;
+second = await session({ role: 'admin', clientId: 'agency_demo', userId: secondId }, 'sid-second-g');
+db.prepare('UPDATE user_2fa SET inapp_fails = 0, inapp_paused_until = 0 WHERE user_id = ?').run(secondId);
+const right = await totp(NEW);
+const burst = await Promise.all([...Array(9).fill('000000'), right].map(code => call('POST', '/api/account/2fa/recovery', { code }, second)));
+ok('a burst of 10 guesses at once checks at most 5: the right code sent 10th is not accepted', burst.every(([x]) => x !== 200) && burst.filter(([x]) => x === 401).length <= 5, burst.map(([x]) => x).join(','));
+
+// M1: a fault reading 2FA does not take the session check down with it
+failNext = /FROM user_2fa/;
+[st, j] = await call('GET', '/api/auth/me', null, second);
+failNext = null;
+ok('/me still answers when 2FA cannot be read, saying the state is unknown', st === 200 && j.twoFactor?.unknown === true && j.hasProfile === true, `${st} ${JSON.stringify(j.twoFactor)}`);
+Date.now = realNowF;
