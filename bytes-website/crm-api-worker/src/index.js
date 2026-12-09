@@ -1668,11 +1668,9 @@ app.post('/api/auth/logout', async (c) => {
                 if (!payload.sessionId || activeId === payload.sessionId) await c.env.OAUTH_TOKENS.delete(sessionKey);
             } catch { /* ignore expired/invalid tokens */ }
         }
-        const deviceToken = getCookie(c, 'device_token');
-        if (deviceToken) {
-            await c.env.OAUTH_TOKENS.delete(`device:${deviceToken}`);
-            deleteCookie(c, 'device_token', { httpOnly: true, secure: true, sameSite: 'None', path: '/' });
-        }
+        // The device's 2FA trust ("Don't ask for 2FA on this device for 30 days") is kept: logging out
+        // ends the session, not the trust. Deleting it here made the code be asked at every sign-in
+        // after a logout, whatever the box said. It still ends after its 30 days.
     } catch { /* ignore cleanup errors */ }
     deleteCookie(c, 'session', { httpOnly: true, secure: true, sameSite: 'None', path: '/' });
     return c.json({ success: true });
