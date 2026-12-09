@@ -1770,7 +1770,7 @@ app.post('/api/account/2fa/recovery', requireAuth, async (c) => {
     const refused = await inAppCheck(c, user.userId, body?.code);
     if (refused) return refused;
     const codes = await newRecoveryCodes(c.env, user.userId);
-    await sendAccountNotice(c.env, user.userId, 'New recovery codes were made', 'New recovery codes were made for your BytesFX dashboard. Your earlier codes no longer work.');
+    await notify(c, user.userId, 'New recovery codes were made', 'New recovery codes were made for your BytesFX dashboard. Your earlier codes no longer work.');
     return c.json({ success: true, codes });
 });
 
@@ -1802,8 +1802,63 @@ app.post('/api/account/2fa/replace/confirm', requireAuth, async (c) => {
     await setTwoFactorSecret(c.env, user.userId, pending, newStep);
     await c.env.OAUTH_TOKENS.delete(`totp:replace-secret:${user.userId}`);
     const codes = await newRecoveryCodes(c.env, user.userId);
-    await sendAccountNotice(c.env, user.userId, 'Your authenticator was replaced', 'The authenticator app for your BytesFX dashboard was replaced, and new recovery codes were made. The old app and the earlier codes no longer work.');
+    await notify(c, user.userId, 'Your authenticator was replaced', 'The authenticator app for your BytesFX dashboard was replaced, and new recovery codes were made. The old app and the earlier codes no longer work.');
     return c.json({ success: true, codes });
+});
+
+// A client turns 2FA on (admins set it up at sign-in, where it is required): a recent sign-in, then a code
+// from the new app. The new secret waits 10 minutes for that code. Refused while 2FA is already on: turning
+// it on is never a way to put a second authenticator on an account.
+const otpauthUri = (email, id, secret) => `otpauth://totp/${encodeURIComponent(`BytesFX:${email || id}`)}?secret=${secret}&issuer=BytesFX&algorithm=SHA1&digits=6&period=30`;
+app.post('/api/account/2fa/enable/start', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (user.role !== 'client') return c.json({ error: 'Admins set up 2FA at sign-in.' }, 403);
+    if ((await readTwoFactor(c.env, user.userId)).enabled) return c.json({ error: 'Two-factor auth is already on.' }, 409);
+    if (!recentSignIn(user)) return c.json({ error: 'For your security, sign in again to turn on two-factor authentication.', reauth: true }, 403);
+    const secret = base32Encode(crypto.getRandomValues(new Uint8Array(20)));
+    await c.env.OAUTH_TOKENS.put(`totp:enable-secret:${user.userId}`, secret, { expirationTtl: 600 });
+    const row = await c.env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(user.userId).first();
+    return c.json({ success: true, uri: otpauthUri(row?.email, user.userId, secret), secret });
+});
+app.post('/api/account/2fa/enable/confirm', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (user.role !== 'client') return c.json({ error: 'Admins set up 2FA at sign-in.' }, 403);
+    if (!recentSignIn(user)) return c.json({ error: 'For your security, sign in again to turn on two-factor authentication.', reauth: true }, 403);
+    if ((await readTwoFactor(c.env, user.userId)).enabled) return c.json({ error: 'Two-factor auth is already on.' }, 409);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const pending = await c.env.OAUTH_TOKENS.get(`totp:enable-secret:${user.userId}`);
+    if (!pending) return c.json({ error: 'This took too long. Start again.' }, 400);
+    // Checked against the new app's secret: 2FA is still off, so the in-app counter (which checks the
+    // account's own secret) cannot judge it. Wrong codes are capped per network instead.
+    const step = await verifyTOTPStep(pending, String(body?.code || ''));
+    if (step === null) {
+        if (await overIpLimit(c, '2fa-enable', 10, 900)) return c.json({ error: 'Too many wrong codes. Start again later.' }, 429);
+        return c.json({ error: 'That code is not right. Check the code in your app and try again.', field: 'code' }, 400);
+    }
+    await setTwoFactorSecret(c.env, user.userId, pending, step); // on, a new epoch; this code cannot be used again
+    await c.env.OAUTH_TOKENS.delete(`totp:enable-secret:${user.userId}`);
+    const codes = await newRecoveryCodes(c.env, user.userId);
+    await notify(c, user.userId, 'Two-factor authentication is on', 'Two-factor authentication was turned on for your BytesFX dashboard. Your sign-ins will now ask for a code from your authenticator app.');
+    return c.json({ success: true, codes });
+});
+// A client turns 2FA off with a current code or a recovery code. Every remembered device ends (the epoch).
+app.post('/api/account/2fa/disable', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (user.role !== 'client') return c.json({ error: 'Two-factor auth is required for admins.' }, 403);
+    // Already off: said before any code is checked, so it is not counted as a wrong one
+    if (!(await readTwoFactor(c.env, user.userId)).enabled) return c.json({ error: 'Two-factor auth is already off.' }, 400);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const refused = await inAppCheck(c, user.userId, body?.code);
+    if (refused) return refused;
+    await c.env.DB.prepare(`UPDATE user_2fa SET secret = NULL, enabled = 0, recovery_json = '[]', epoch = ?, last_step = 0,
+        signin_fails = 0, signin_paused_until = 0, pause_level = 0, inapp_fails = 0, inapp_paused_until = 0 WHERE user_id = ?`).bind(Date.now(), user.userId).run();
+    await notify(c, user.userId, 'Two-factor authentication is off', 'Two-factor authentication was turned off for your BytesFX dashboard. Your sign-ins will no longer ask for a code.');
+    return c.json({ success: true });
 });
 
 // ─── Account settings: your own name and photo ───────────────────────────────
@@ -2290,7 +2345,7 @@ app.post('/api/auth/totp/user-verify', async (c) => {
     // Success — clear attempts, issue 30-day session
     await c.env.OAUTH_TOKENS.delete(`totp:attempts:${userId}`);
     await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
-    if (accepted === 'recovery') await sendAccountNotice(c.env, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
+    if (accepted === 'recovery') await notify(c, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
 
     const thirtyDays = 30 * 24 * 3600;
     const sessionToken = await issueSession(c, { role: 'admin', clientId: 'agency_demo', provider, userId }, thirtyDays);
@@ -2901,13 +2956,19 @@ const recentSignIn = (user) => Date.now() / 1000 - (user?.iat || 0) <= 900;
 
 // A plain notice to the account's own address about a change to its 2FA. It carries no code and no link
 // that does anything. A send that fails is only logged.
-async function sendAccountNotice(env, userId, subject, text) {
+// The account emails go out after the reply, never holding it up. Hono's executionCtx is a getter that
+// throws when there is no context (a test, a direct call), so that case sends before replying.
+async function notify(c, userId, subject, text, footer) {
+    const p = sendAccountNotice(c.env, userId, subject, text, footer);
+    try { c.executionCtx.waitUntil(p); } catch { await p; }
+}
+async function sendAccountNotice(env, userId, subject, text, footer = 'If this was not you, sign in and replace your authenticator, or contact us.') {
     try {
         const row = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(userId).first();
         if (!row?.email) return;
         const when = new Date().toUTCString();
         const html = emailShell(`<p>${escapeHtml(text)}</p><p style="font-size:0.85rem;color:#6b7280;">When: ${escapeHtml(when)}.</p>
-            <p style="font-size:0.85rem;color:#6b7280;">If this was not you, sign in and replace your authenticator, or contact us.</p>`);
+            <p style="font-size:0.85rem;color:#6b7280;">${escapeHtml(footer)}</p>`);
         const r = await sendMail(await getMailSettings(env, HOUSE_CLIENT_ID), row.email, subject, html);
         if (!r?.ok) console.error('[Account notice] not sent:', r?.error);
     } catch (err) { console.error('[Account notice] not sent:', err?.message || err); }
