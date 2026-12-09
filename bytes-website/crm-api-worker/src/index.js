@@ -1302,26 +1302,47 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
         // Plan and campaign settings, chatbot config and email sender, with their change history
         // (one row is kept: deleted, when, by which admin)
         counts.crm_settings = await deleteClientSettings(c.env, clientId, await changedBy(c));
+        // The owners, found before their sign-in keys are deleted below (they are found through those keys)
+        await ensureAccountSchema(c.env);
+        const owners = await clientOwnerIds(c.env, clientId);
         // KV: owner sign-in links that point to this client, and the session of each of those owners.
         // Without the second, an owner who is signed in could go on saving settings for a client
         // that no longer exists (requireAuth refuses a token whose session is gone).
-        let owners = 0, sessions = 0, cursor;
+        let ownerKeys = 0, sessions = 0, cursor;
         do {
             const page = await c.env.OAUTH_TOKENS.list({ prefix: 'email_client:', cursor, limit: 1000 });
             for (const k of page.keys) {
                 if (await c.env.OAUTH_TOKENS.get(k.name) !== clientId) continue;
                 // The address stays used: it cannot register again unless an admin releases it
                 await markEmailUsed(c.env, k.name.slice('email_client:'.length), clientId);
-                await c.env.OAUTH_TOKENS.delete(k.name); owners++;
+                await c.env.OAUTH_TOKENS.delete(k.name); ownerKeys++;
                 const owner = await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ?').bind(k.name.slice('email_client:'.length).toLowerCase()).first().catch(() => null);
                 // Deleted without being read first: a KV read can miss a session that was just started
                 if (owner) { await c.env.OAUTH_TOKENS.delete(`active_session:${owner.id}`); sessions++; }
             }
             cursor = page.list_complete ? null : page.cursor;
         } while (cursor);
+        // Owners a lagging KV list did not show: the same as the loop above
+        for (const o of owners) {
+            if (await c.env.OAUTH_TOKENS.get(`email_client:${o.email}`) !== clientId) continue;
+            await markEmailUsed(c.env, o.email, clientId);
+            await c.env.OAUTH_TOKENS.delete(`email_client:${o.email}`); ownerKeys++;
+            await c.env.OAUTH_TOKENS.delete(`active_session:${o.userId}`); sessions++;
+        }
+        // Each owner's own account data: 2FA (D1 and its KV keys), photo, name, and the reset requests
+        let twoFactorCleared = 0, photos = 0;
+        for (const o of owners) {
+            twoFactorCleared += (await c.env.DB.prepare('DELETE FROM user_2fa WHERE user_id = ?').bind(o.userId).run()).meta?.changes || 0;
+            for (const k of ['secret', 'attempts', 'locked', 'pending-secret', 'replace-secret', 'enable-secret']) await c.env.OAUTH_TOKENS.delete(`totp:${k}:${o.userId}`);
+            const u = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(o.userId).first();
+            const key = avatarKeyOf(u?.picture);
+            if (key && c.env.FILES) { await c.env.FILES.delete(key); photos++; }
+            await c.env.DB.prepare("UPDATE users SET name = '', picture = '', name_locked = 0, picture_locked = 0 WHERE id = ?").bind(o.userId).run();
+        }
+        await c.env.DB.prepare('DELETE FROM twofa_resets WHERE client_id = ?').bind(clientId).run();
         await c.env.OAUTH_TOKENS.delete(`guide_seen:${clientId}`); // the setup guide's "Got it"
-        console.log(`[Admin] Deleted client ${clientId}`, counts, { owners, sessions });
-        return c.json({ success: true, deleted: { ...counts, ownerLogins: owners, sessions } });
+        console.log(`[Admin] Deleted client ${clientId}`, counts, { owners: ownerKeys, sessions, twoFactorCleared, photos });
+        return c.json({ success: true, deleted: { ...counts, ownerLogins: ownerKeys, sessions, twoFactorCleared, photos } });
     } catch (err) {
         console.error('[Admin] Delete client error:', err);
         return c.json({ error: 'Could not delete this client. Try again.' }, 500);
@@ -1406,6 +1427,21 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
             e.hasConfig = !!cfg;
             if (cfg) Object.assign(e, { companyName: cfg.companyName || '', mode: normalizeMode(cfg.mode), llmModel: cfg.llmModel || '', domains: (cfg.allowedDomains || []).length });
         });
+
+        // Two-factor state per client: whether an owner has 2FA on, and the newest reset request (expired once
+        // a waiting one is past its date). A fault here leaves the list as it was.
+        try {
+            await ensureAccountSchema(c.env);
+            const on = new Set(((await c.env.DB.prepare('SELECT lower(u.email) AS email FROM user_2fa t JOIN users u ON u.id = t.user_id WHERE t.enabled = 1').all()).results || []).map(r => r.email));
+            for (const [cid, email] of owners) if (cid && map.has(cid) && on.has(String(email).toLowerCase())) map.get(cid).twoFactorOn = true;
+            const resets = (await c.env.DB.prepare('SELECT client_id, status, created_at, expires_at, decided_at FROM twofa_resets ORDER BY created_at').all()).results || [];
+            for (const r of resets) {
+                if (!map.has(r.client_id)) continue;
+                const status = r.status === 'pending' && r.expires_at <= now ? 'expired' : r.status;
+                map.get(r.client_id).reset = { status, at: r.decided_at || r.created_at };
+            }
+        } catch (err) { console.error('[Admin clients] 2FA state:', err?.message || err); }
+        for (const e of map.values()) e.twoFactorOn = !!e.twoFactorOn;
 
         // Accounts that came to a website an earlier account already had (see "Websites that have had a trial")
         const seenBefore = await earlierWebsites(c.env);
@@ -1883,6 +1919,131 @@ app.post('/api/account/2fa/disable', requireAuth, async (c) => {
         signin_fails = 0, signin_paused_until = 0, pause_level = 0, inapp_fails = 0, inapp_paused_until = 0 WHERE user_id = ?`).bind(Date.now(), user.userId).run();
     await notify(c, user.userId, 'Two-factor authentication is off', 'Two-factor authentication was turned off for your BytesFX dashboard. Your sign-ins will no longer ask for a code.');
     return c.json({ success: true });
+});
+
+// Work done after the reply (emails): Hono's executionCtx throws when there is no context, so then it is
+// done before replying instead
+async function afterReply(c, p) { try { c.executionCtx.waitUntil(p); } catch { await p; } }
+
+// The owners of a client, as { userId, email }: every address whose email_client key names the client. A KV
+// list can lag a key written moments ago, so users created in the last day are also checked key by key.
+// Admin addresses are never a client's owners. Users are only looked up here, never created.
+async function clientOwnerIds(env, clientId) {
+    const found = new Map();
+    const add = async (email) => {
+        email = String(email || '').trim().toLowerCase();
+        if (!email || isAdminEmail(env, email)) return;
+        const row = await env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(email).first();
+        if (row && !found.has(row.id)) found.set(row.id, { userId: row.id, email });
+    };
+    let cursor;
+    do {
+        const page = await env.OAUTH_TOKENS.list({ prefix: 'email_client:', cursor, limit: 1000 });
+        for (const k of page.keys) if (await env.OAUTH_TOKENS.get(k.name) === clientId) await add(k.name.slice('email_client:'.length));
+        cursor = page.list_complete ? null : page.cursor;
+    } while (cursor);
+    const recent = await env.DB.prepare('SELECT id, email FROM users WHERE created_at > ? AND email IS NOT NULL').bind(Date.now() - DAY_MS).all();
+    for (const r of recent.results || []) {
+        const email = String(r.email).trim().toLowerCase();
+        if (!found.has(r.id) && await env.OAUTH_TOKENS.get(`email_client:${email}`) === clientId) await add(email);
+    }
+    return [...found.values()];
+}
+
+// ─── An admin's reset of a client's 2FA, which the client approves or declines ───────────────
+// The admin asks (with their own current code); nothing is reset yet. Each owner of the client with 2FA is
+// emailed a single-use link, valid 24 hours. Opening it changes nothing (mail scanners open links); the
+// owner's button press decides. The token is kept only as an HMAC hash; spending it is a conditional
+// update, so it works once. Asking again replaces a waiting link. At most 3 requests a client a day.
+const RESET_TTL = 24 * 3600 * 1000; // (DAY_MS is declared later in this file)
+const RESET_LINK_GONE = 'This link has expired or was already used.';
+const resetHash = (env, token) => signHmac(token, `${env.JWT_SECRET}|2fa-reset`);
+const companyOf = async (env, clientId) => { try { return JSON.parse(await env.CLIENT_SETTINGS.get(`client:${clientId}`) || '{}').companyName || ''; } catch { return ''; } };
+app.post('/api/admin/clients/:id/2fa-reset', requireAuth, async (c) => {
+    const admin = c.get('user') || {};
+    if (admin.role !== 'admin') return c.json({ error: 'Admins only' }, 403);
+    if (!admin.userId) return c.json({ error: 'Sign in with your Google account to reset 2FA.' }, 403);
+    const clientId = c.req.param('id');
+    await ensureAccountSchema(c.env);
+    // Refusals come before the admin's code is checked, so they do not use up an in-app attempt
+    const owners = [];
+    for (const o of await clientOwnerIds(c.env, clientId)) if ((await readTwoFactor(c.env, o.userId)).enabled) owners.push(o);
+    if (!owners.length) return c.json({ error: 'This client has no two-factor authentication to reset.' }, 409);
+    const today = await c.env.DB.prepare('SELECT COUNT(DISTINCT created_at) AS n FROM twofa_resets WHERE client_id = ? AND created_at > ?').bind(clientId, Date.now() - DAY_MS).first();
+    if ((today?.n || 0) >= 3) return c.json({ error: 'Three reset requests were sent for this client today. Try again tomorrow.' }, 429);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const refused = await inAppCheck(c, admin.userId, body?.code);
+    if (refused) return refused;
+
+    const now = Date.now();
+    const adminRow = await c.env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(admin.userId).first();
+    const company = await companyOf(c.env, clientId);
+    const page = c.env.FRONTEND_DASHBOARD_URL || '/dashboard/';
+    for (const o of owners) {
+        const token = crypto.randomUUID();
+        await c.env.DB.prepare("UPDATE twofa_resets SET status = 'replaced', decided_at = ? WHERE client_id = ? AND user_id = ? AND status = 'pending'").bind(now, clientId, o.userId).run();
+        try {
+            await c.env.DB.prepare('INSERT INTO twofa_resets (token_hash, client_id, user_id, admin_email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
+                .bind(await resetHash(c.env, token), clientId, o.userId, adminRow?.email || '', now, now + RESET_TTL).run();
+        } catch { return c.json({ error: 'A reset was just requested.' }, 409); } // another request at the same moment
+        const link = `${page}?twofa_reset=${token}`;
+        const html = emailShell(`<p>The BytesFX team${adminRow?.name ? ` (${escapeHtml(adminRow.name)})` : ''} asked to reset two-factor authentication for ${escapeHtml(company || 'your account')} on ${escapeHtml(new Date(now).toUTCString())}.</p>
+            <p>Nothing has changed yet. If you asked for this, open the link and approve it. If you didn't, open it and choose "I didn't ask for this".</p>
+            <p><a href="${escapeHtml(link)}">Review the reset request</a></p>
+            <p style="font-size:0.85rem;color:#6b7280;">The link works once and lasts 24 hours.</p>`);
+        await afterReply(c, (async () => {
+            try { const r = await sendMail(await getMailSettings(c.env, HOUSE_CLIENT_ID), o.email, 'Approve or decline a 2FA reset', html); if (!r?.ok) console.error('[2FA reset] link not sent:', r?.error); }
+            catch (err) { console.error('[2FA reset] link not sent:', err?.message || err); }
+        })());
+    }
+    return c.json({ success: true, status: 'pending', owners: owners.length });
+});
+// What a link asks: no change of any kind
+app.post('/api/2fa-reset/check', async (c) => {
+    if (await overIpLimit(c, '2fa-reset', 20, 3600)) return c.json({ error: 'Too many tries. Please try again later.' }, 429);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const token = typeof body?.token === 'string' ? body.token : '';
+    if (!LINK_TOKEN_RE.test(token)) return c.json({ error: RESET_LINK_GONE }, 404);
+    await ensureAccountSchema(c.env);
+    const row = await c.env.DB.prepare('SELECT * FROM twofa_resets WHERE token_hash = ?').bind(await resetHash(c.env, token)).first();
+    if (!row || row.status !== 'pending' || row.expires_at <= Date.now()) return c.json({ error: RESET_LINK_GONE }, 404);
+    return c.json({ status: 'pending', requestedAt: row.created_at, expiresAt: row.expires_at, companyName: await companyOf(c.env, row.client_id) });
+});
+// The owner's decision: works once, while the request is waiting and in date
+app.post('/api/2fa-reset/decide', async (c) => {
+    if (await overIpLimit(c, '2fa-reset', 20, 3600)) return c.json({ error: 'Too many tries. Please try again later.' }, 429);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const decision = body?.decision;
+    if (decision !== 'approve' && decision !== 'decline') return c.json({ error: 'Choose approve or decline.' }, 400);
+    const token = typeof body?.token === 'string' ? body.token : '';
+    if (!LINK_TOKEN_RE.test(token)) return c.json({ error: RESET_LINK_GONE }, 404);
+    await ensureAccountSchema(c.env);
+    const hash = await resetHash(c.env, token), now = Date.now();
+    const spent = await c.env.DB.prepare("UPDATE twofa_resets SET status = ?, decided_at = ? WHERE token_hash = ? AND status = 'pending' AND expires_at > ?")
+        .bind(decision === 'approve' ? 'approved' : 'declined', now, hash, now).run();
+    if (spent.meta?.changes !== 1) return c.json({ error: RESET_LINK_GONE }, 404);
+    const row = await c.env.DB.prepare('SELECT * FROM twofa_resets WHERE token_hash = ?').bind(hash).first();
+    if (decision === 'approve') {
+        // 2FA off for this owner, every remembered device ended (the epoch), and the live session ended:
+        // anyone who took the account over is thrown out
+        await c.env.DB.prepare(`UPDATE user_2fa SET secret = NULL, enabled = 0, recovery_json = '[]', epoch = ?, last_step = 0,
+            signin_fails = 0, signin_paused_until = 0, pause_level = 0, inapp_fails = 0, inapp_paused_until = 0 WHERE user_id = ?`).bind(now, row.user_id).run();
+        await c.env.OAUTH_TOKENS.delete(`totp:secret:${row.user_id}`);
+        await c.env.OAUTH_TOKENS.delete(`active_session:${row.user_id}`);
+        await notify(c, row.user_id, 'Your two-factor authentication was reset', 'You approved the reset of two-factor authentication for your BytesFX dashboard. You can sign in without a code now; turn it on again from Account settings.', 'If you did not approve this, contact us right away.');
+        return c.json({ success: true, status: 'approved' });
+    }
+    const admins = (c.env.ADMIN_EMAILS || '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
+    const html = emailShell(`<p>The owner of ${escapeHtml(row.client_id)} declined the request to reset their two-factor authentication${row.admin_email ? ` (asked by ${escapeHtml(row.admin_email)})` : ''}. Nothing was changed.</p>
+        <p>They said they did not ask for it: whoever asked for the reset may not be the client.</p>`);
+    await afterReply(c, (async () => {
+        const s = await getMailSettings(c.env, HOUSE_CLIENT_ID);
+        for (const a of admins) { try { await sendMail(s, a, `The client declined the 2FA reset for ${row.client_id}`, html); } catch (err) { console.error('[2FA reset] admin notice not sent:', err?.message || err); } }
+    })());
+    return c.json({ success: true, status: 'declined' });
 });
 
 // ─── Account settings: your own name and photo ───────────────────────────────
@@ -3079,6 +3240,11 @@ async function ensureAccountSchema(env) {
         recovery_json TEXT NOT NULL DEFAULT '[]', epoch INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0,
         signin_fails INTEGER NOT NULL DEFAULT 0, signin_paused_until INTEGER NOT NULL DEFAULT 0, pause_level INTEGER NOT NULL DEFAULT 0,
         inapp_fails INTEGER NOT NULL DEFAULT 0, inapp_paused_until INTEGER NOT NULL DEFAULT 0)`).run();
+    // An admin's request to reset a client's 2FA (migration 0005 makes the same)
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS twofa_resets (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, user_id INTEGER NOT NULL,
+        admin_email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', decided_at INTEGER)`).run();
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS twofa_resets_client ON twofa_resets (client_id, created_at)').run();
+    await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS twofa_resets_one_pending ON twofa_resets (client_id, user_id) WHERE status = 'pending'").run();
     accountSchemaReady = true;
 }
 async function ensureSignupColumns(env) {
