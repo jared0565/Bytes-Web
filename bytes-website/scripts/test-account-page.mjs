@@ -366,3 +366,113 @@ test('after Replace authenticator, "This device: remembered" is asked again and 
   assert.equal(t.byId('acc-device-row').hidden, true, 'the row hides once the server says this device is no longer remembered');
   assert.equal(t.deviceChanges.length, 1, 'the avatar menu is told to check again');
 });
+
+// ── PR 2: a client turns 2FA on and off ──
+const clientOn = { ...ME.client, twoFactor: { enabled: true, required: false, recoveryLeft: 10 } };
+const shown = (t, ids) => ids.filter(id => !t.byId(id).hidden);
+const TWOFA_BUTTONS = ['acc-2fa-on', 'acc-2fa-create', 'acc-2fa-new', 'acc-2fa-replace', 'acc-2fa-off'];
+
+test('the Account page has the controls for turning 2FA on and off', () => {
+  const html = dash('index.html');
+  for (const id of ['acc-2fa-on', 'acc-2fa-status', 'acc-enable', 'acc-enable-qr', 'acc-enable-secret', 'acc-enable-link', 'acc-enable-code', 'acc-enable-confirm', 'acc-enable-cancel', 'acc-enable-error']) {
+    assert.match(html, new RegExp(`id="${id}"`), id);
+  }
+});
+
+test('a client with 2FA off sees "Off" and only Turn on; with it on, Turn off too; an admin never Turn off', () => {
+  let t = page({ me: ME.client });
+  assert.match(t.byId('acc-2fa-state').textContent, /^Off/);
+  assert.deepEqual(shown(t, TWOFA_BUTTONS), ['acc-2fa-on']);
+  t = page({ me: clientOn });
+  assert.match(t.byId('acc-2fa-state').textContent, /^On · 10 recovery codes left/);
+  assert.deepEqual(shown(t, TWOFA_BUTTONS), ['acc-2fa-new', 'acc-2fa-replace', 'acc-2fa-off']);
+  t = page({ me: ME.adminCodes });
+  assert.equal(t.byId('acc-2fa-off').hidden, true);
+  assert.equal(t.byId('acc-2fa-on').hidden, true);
+});
+
+test('when the 2FA state could not be read, the page says so and offers nothing', () => {
+  const t = page({ me: { ...ME.client, twoFactor: { enabled: false, required: false, recoveryLeft: 0, unknown: true } } });
+  assert.match(t.byId('acc-2fa-state').textContent, /Couldn't load your two-factor status/);
+  assert.deepEqual(shown(t, TWOFA_BUTTONS), []);
+});
+
+test('turning 2FA on: the QR code and key, then a code from the app shows the recovery codes once', async () => {
+  const uri = 'otpauth://totp/BytesFX:client?secret=NEWKEY';
+  const codes = Array.from({ length: 10 }, () => 'EEEE-FFFF');
+  const t = page({ me: ME.client, stored: { bytes_device_trust: 'tok' }, replies: {
+    'POST /api/account/2fa/enable/start': { ok: true, status: 200, json: { success: true, uri, secret: 'NEWKEY' } },
+    'POST /api/account/2fa/enable/confirm': (o) => JSON.parse(o.body).code === '654321'
+      ? { ok: true, status: 200, json: { success: true, codes } } : { ok: false, status: 400, json: { error: 'That code is not right.' } },
+    'POST /api/account/device-status': { ok: true, status: 200, json: { trustedForMe: false } },
+  } });
+  await t.byId('acc-2fa-on').click();
+  assert.equal(t.byId('acc-enable').hidden, false);
+  assert.equal(t.byId('acc-enable-qr').src, `data:qr,${uri}`);
+  assert.equal(t.byId('acc-enable-secret').textContent, 'NEWKEY');
+  assert.equal(t.byId('acc-enable-link').href, uri);
+  t.byId('acc-enable-code').value = '111111';
+  await t.byId('acc-enable-confirm').click();
+  assert.match(t.byId('acc-enable-error').textContent, /not right/);
+  assert.match(t.byId('acc-2fa-state').textContent, /^Off/, 'still off after a wrong code');
+  t.byId('acc-enable-code').value = '654321';
+  await t.byId('acc-enable-confirm').click();
+  assert.equal(t.byId('acc-enable').hidden, true);
+  assert.equal(t.byId('acc-codes').hidden, false);
+  assert.match(t.byId('acc-2fa-state').textContent, /^On · 10 recovery codes left/);
+  assert.equal(t.byId('acc-enable-secret').textContent, '', 'the key is not left on the page');
+  assert.ok(last(t, '/api/account/device-status'), 'this device is asked again');
+  assert.equal(t.deviceChanges.length, 1);
+});
+
+test('turning 2FA on without a recent sign-in asks to sign in again', async () => {
+  const t = page({ me: ME.client, replies: { 'POST /api/account/2fa/enable/start': { ok: false, status: 403, json: { error: 'For your security, sign in again to turn on two-factor authentication.', reauth: true } } } });
+  await t.byId('acc-2fa-on').click();
+  assert.equal(t.byId('acc-reauth').hidden, false);
+  assert.equal(t.byId('acc-enable').hidden, true);
+});
+
+test('turning 2FA off needs a code; afterwards it says so, and this browser is no longer remembered', async () => {
+  const t = page({ me: clientOn, stored: { bytes_device_trust: 'tok' }, replies: {
+    'POST /api/account/2fa/disable': (o) => JSON.parse(o.body).code === '123456'
+      ? { ok: true, status: 200, json: { success: true } } : { ok: false, status: 401, json: { error: 'That code is not right.' } },
+  } });
+  await t.byId('acc-2fa-off').click();
+  assert.equal(t.byId('acc-2fa-code-form').hidden, false);
+  t.byId('acc-2fa-code').value = '000000';
+  await t.byId('acc-2fa-code-submit').click();
+  assert.match(t.byId('acc-2fa-error').textContent, /not right/);
+  assert.match(t.byId('acc-2fa-state').textContent, /^On/);
+  t.byId('acc-2fa-code').value = '123456';
+  await t.byId('acc-2fa-code-submit').click();
+  assert.deepEqual(JSON.parse(last(t, '/api/account/2fa/disable').opts.body), { code: '123456' });
+  assert.match(t.byId('acc-2fa-state').textContent, /^Off/);
+  assert.equal(t.byId('acc-2fa-status').textContent, 'Two-factor auth is off.');
+  assert.deepEqual(shown(t, TWOFA_BUTTONS), ['acc-2fa-on']);
+  assert.equal(t.p.localStorage.getItem('bytes_device_trust'), null);
+  assert.equal(t.byId('acc-device-row').hidden, true);
+  assert.equal(t.deviceChanges.length, 1);
+});
+
+test('the same code box still makes new recovery codes (it is not stuck turning 2FA off)', async () => {
+  const t = page({ me: clientOn, replies: { 'POST /api/account/2fa/recovery': { ok: true, status: 200, json: { success: true, codes: ['AAAA-BBBB'] } } } });
+  await t.byId('acc-2fa-off').click();
+  await t.byId('acc-2fa-code-cancel').click();
+  await t.byId('acc-2fa-new').click();
+  t.byId('acc-2fa-code').value = '123456';
+  await t.byId('acc-2fa-code-submit').click();
+  assert.ok(last(t, '/api/account/2fa/recovery'));
+  assert.equal(last(t, '/api/account/2fa/disable'), undefined);
+});
+
+test('pressing "Turn on" twice sends one request (a second could replace the codes shown)', async () => {
+  const t = page({ me: ME.client, replies: {
+    'POST /api/account/2fa/enable/start': { ok: true, status: 200, json: { success: true, uri: 'otpauth://totp/x?secret=K', secret: 'K' } },
+    'POST /api/account/2fa/enable/confirm': { ok: true, status: 200, json: { success: true, codes: ['AAAA-BBBB'] } },
+  } });
+  await t.byId('acc-2fa-on').click();
+  t.byId('acc-enable-code').value = '654321';
+  await Promise.all([t.byId('acc-enable-confirm').click(), t.byId('acc-enable-confirm').click()]);
+  assert.equal(t.calls.filter(c => c.url === 'API/api/account/2fa/enable/confirm').length, 1);
+  assert.equal(t.byId('acc-enable-confirm').disabled, false, 'the button works again afterwards');
+});

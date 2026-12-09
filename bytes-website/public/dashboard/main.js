@@ -47,7 +47,7 @@ const loginBtn = document.getElementById('login-btn');
 const adminKeyInput = document.getElementById('admin-key-input');
 const loginError = document.getElementById('login-error');
 // The sign-in link screen is built in signin-link.js (see modules.js) from this page's own pieces
-const { showLoginNotice, wireLoginNotice, wireSigninLinkForm, showEmailSignin } = makeSigninLink({ document, window, fetch, setTimeout, API_BASE, loginError, loginNonce });
+const { showLoginNotice, wireLoginNotice, wireSigninLinkForm, showEmailSignin } = makeSigninLink({ document, window, fetch, setTimeout, API_BASE, loginError, loginNonce, localStorage, showVerify: show2faVerify });
 // "Forget this device" (the admin's 30-day 2FA trust), from the avatar menu and the login screen: device-forget.js
 const deviceForget = makeDeviceForget({
     document, localStorage, sessionStorage, location, apiFetch, API_BASE, showLoginNotice, loginError,
@@ -78,6 +78,10 @@ function downloadText(name, text) {
 const codesPage = { document, clipboard: navigator.clipboard, download: downloadText };
 
 // Account settings (account.js): your own profile, security and preferences
+// Resetting a client's 2FA: the drawer block (admins) and the page the emailed link opens (the client)
+const resetRequest = makeResetRequest({ document, apiFetch, API_BASE });
+const resetDecision = makeResetDecision({ document, fetch, API_BASE, history, location: window.location });
+
 const accountPage = makeAccountPage({
     document, localStorage, sessionStorage, apiFetch, API_BASE,
     getRole: () => userRole,
@@ -214,6 +218,13 @@ document.getElementById('link-sent')?.addEventListener('close', (e) => {
     const step = params.get('step');
     const pid  = params.get('pid');
 
+    // Opened from the email asking a client to approve a 2FA reset: this page only, before any sign-in check
+    const twofaReset = params.get('twofa_reset');
+    if (twofaReset) {
+        resetDecision.open(twofaReset);
+        return;
+    }
+
     if (params.has('social_error')) {
         const errMap = { invalid_state: 'Security check failed. Please try again.', auth_failed: 'Authentication failed. Please try again.', no_code: 'Login was cancelled.', not_authorized: 'No chatbot is linked to this account. Sign in with the account you signed up with, or start for free below.' };
         // Someone new who pressed "Log in": ask, in the middle of the screen, whether to create a free
@@ -315,6 +326,7 @@ wireSigninLinkForm();
 // --- 2FA: Verify existing TOTP (returning member) ---
 function show2faVerify(pid) {
     document.getElementById('social-login-section').style.display = 'none';
+    document.getElementById('email-signin-section').style.display = 'none'; // an emailed link can lead here
     document.getElementById('verify-2fa-section').style.display = 'block';
 
     const counterEl = document.getElementById('attempt-counter');
@@ -3818,6 +3830,7 @@ function openClientDrawer(cid) {
     mcDangerReset(cid);
     mcIdHint();
     mcFillHeader(c);
+    resetRequest.show(c || null);
     document.getElementById('mc-backdrop').hidden = false;
     const drawer = document.getElementById('mc-drawer');
     drawer.hidden = false;

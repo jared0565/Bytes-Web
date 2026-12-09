@@ -527,6 +527,24 @@ async function clientLive(env, clientId) {
     return !!clientId && !!(await env.DB.prepare('SELECT 1 AS live FROM crm_settings WHERE client_id = ?').bind(clientId).first());
 }
 
+// Every way a client session is issued comes through here (the Google/LinkedIn callback, the emailed link,
+// the end of a sign-up): with 2FA off it is a session grant; with 2FA on, a remembered device's current trust
+// for this user still gets one, and anything else gets a pending sign-in for the code screen. userId is
+// always the user of the client's own address (userForEmail), never a provider's record: the two can be
+// different rows, and only the email's carries the client's 2FA.
+async function clientSignInStep(c, { userId, clientId, provider, email, nonce, trustToken }) {
+    const thirtyDays = 30 * 24 * 3600;
+    const tf = await readTwoFactor(c.env, userId);
+    if (!tf.enabled || (trustToken && (await trustFor(c.env, trustToken)) === String(userId))) {
+        return { grant: await issueSessionGrant(c, { role: 'client', clientId, provider, userId, nonce }, thirtyDays) };
+    }
+    const pid = crypto.randomUUID();
+    await c.env.OAUTH_TOKENS.put(`pending_2fa:${pid}`, JSON.stringify({
+        userId, provider, name: '', email: String(email || '').trim().toLowerCase(), purpose: 'verify', nonce, role: 'client', clientId,
+    }), { expirationTtl: 600 });
+    return { pid };
+}
+
 // Create a short-lived grant token in KV — redeemed by client-side JS via fetch.
 // This avoids the iOS Safari ITP bug where cookies set in cross-site redirect
 // responses (OAuth callback → dashboard navigation) are silently discarded.
@@ -775,6 +793,9 @@ app.post('/api/register-session', async (c) => {
     if (!setup?.clientId || !(await clientLive(c.env, setup.clientId))) {
         return c.json({ error: 'Setup session expired.' }, 401);
     }
+    // A user who already has 2FA on (a reused record) signs in through the code screen instead: no grant,
+    // and the onboarding page then opens the sign-in screen
+    if (Number.isInteger(setup.userId) && (await readTwoFactor(c.env, setup.userId)).enabled) return c.json({ success: true });
     const sessionGrant = await signupSessionGrant(c, setup);
     return c.json({ success: true, ...(sessionGrant && { sessionGrant }) });
 });
@@ -1135,8 +1156,11 @@ app.post('/api/auth/email-signin', async (c) => {
     const clientId = await clientForEmail(c.env, entry.email);
     if (!clientId) return c.json({ error: 'This sign-in link has expired or was already used. Ask for a new one.' }, 401);
     const userId = await userForEmail(c.env, entry.email);
-    const sessionGrant = await issueSessionGrant(c, { role: 'client', clientId, provider: 'email', userId, nonce }, 30 * 24 * 3600);
-    return c.json({ success: true, sessionGrant });
+    // With 2FA on, the code screen comes next, unless this browser is remembered for this user
+    const trustToken = typeof body?.trustToken === 'string' ? body.trustToken : '';
+    const next = await clientSignInStep(c, { userId, clientId, provider: 'email', email: entry.email, nonce, trustToken });
+    if (next.pid) return c.json({ success: true, step: 'verify-2fa', pid: next.pid });
+    return c.json({ success: true, sessionGrant: next.grant });
 });
 
 // ─── Installation / Domain Gating ───────────────────────────────────────────
@@ -1278,26 +1302,47 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
         // Plan and campaign settings, chatbot config and email sender, with their change history
         // (one row is kept: deleted, when, by which admin)
         counts.crm_settings = await deleteClientSettings(c.env, clientId, await changedBy(c));
+        // The owners, found before their sign-in keys are deleted below (they are found through those keys)
+        await ensureAccountSchema(c.env);
+        const owners = await clientOwnerIds(c.env, clientId);
         // KV: owner sign-in links that point to this client, and the session of each of those owners.
         // Without the second, an owner who is signed in could go on saving settings for a client
         // that no longer exists (requireAuth refuses a token whose session is gone).
-        let owners = 0, sessions = 0, cursor;
+        let ownerKeys = 0, sessions = 0, cursor;
         do {
             const page = await c.env.OAUTH_TOKENS.list({ prefix: 'email_client:', cursor, limit: 1000 });
             for (const k of page.keys) {
                 if (await c.env.OAUTH_TOKENS.get(k.name) !== clientId) continue;
                 // The address stays used: it cannot register again unless an admin releases it
                 await markEmailUsed(c.env, k.name.slice('email_client:'.length), clientId);
-                await c.env.OAUTH_TOKENS.delete(k.name); owners++;
+                await c.env.OAUTH_TOKENS.delete(k.name); ownerKeys++;
                 const owner = await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ?').bind(k.name.slice('email_client:'.length).toLowerCase()).first().catch(() => null);
                 // Deleted without being read first: a KV read can miss a session that was just started
                 if (owner) { await c.env.OAUTH_TOKENS.delete(`active_session:${owner.id}`); sessions++; }
             }
             cursor = page.list_complete ? null : page.cursor;
         } while (cursor);
+        // Owners a lagging KV list did not show: the same as the loop above
+        for (const o of owners) {
+            if (await c.env.OAUTH_TOKENS.get(`email_client:${o.email}`) !== clientId) continue;
+            await markEmailUsed(c.env, o.email, clientId);
+            await c.env.OAUTH_TOKENS.delete(`email_client:${o.email}`); ownerKeys++;
+            await c.env.OAUTH_TOKENS.delete(`active_session:${o.userId}`); sessions++;
+        }
+        // Each owner's own account data: 2FA (D1 and its KV keys), photo, name, and the reset requests
+        let twoFactorCleared = 0, photos = 0;
+        for (const o of owners) {
+            twoFactorCleared += (await c.env.DB.prepare('DELETE FROM user_2fa WHERE user_id = ?').bind(o.userId).run()).meta?.changes || 0;
+            for (const k of ['secret', 'attempts', 'locked', 'pending-secret', 'replace-secret', 'enable-secret']) await c.env.OAUTH_TOKENS.delete(`totp:${k}:${o.userId}`);
+            const u = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(o.userId).first();
+            const key = avatarKeyOf(u?.picture);
+            if (key && c.env.FILES) { await c.env.FILES.delete(key); photos++; }
+            await c.env.DB.prepare("UPDATE users SET name = '', picture = '', name_locked = 0, picture_locked = 0 WHERE id = ?").bind(o.userId).run();
+        }
+        await c.env.DB.prepare('DELETE FROM twofa_resets WHERE client_id = ?').bind(clientId).run();
         await c.env.OAUTH_TOKENS.delete(`guide_seen:${clientId}`); // the setup guide's "Got it"
-        console.log(`[Admin] Deleted client ${clientId}`, counts, { owners, sessions });
-        return c.json({ success: true, deleted: { ...counts, ownerLogins: owners, sessions } });
+        console.log(`[Admin] Deleted client ${clientId}`, counts, { owners: ownerKeys, sessions, twoFactorCleared, photos });
+        return c.json({ success: true, deleted: { ...counts, ownerLogins: ownerKeys, sessions, twoFactorCleared, photos } });
     } catch (err) {
         console.error('[Admin] Delete client error:', err);
         return c.json({ error: 'Could not delete this client. Try again.' }, 500);
@@ -1382,6 +1427,21 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
             e.hasConfig = !!cfg;
             if (cfg) Object.assign(e, { companyName: cfg.companyName || '', mode: normalizeMode(cfg.mode), llmModel: cfg.llmModel || '', domains: (cfg.allowedDomains || []).length });
         });
+
+        // Two-factor state per client: whether an owner has 2FA on, and the newest reset request (expired once
+        // a waiting one is past its date). A fault here leaves the list as it was.
+        try {
+            await ensureAccountSchema(c.env);
+            const on = new Set(((await c.env.DB.prepare('SELECT lower(u.email) AS email FROM user_2fa t JOIN users u ON u.id = t.user_id WHERE t.enabled = 1').all()).results || []).map(r => r.email));
+            for (const [cid, email] of owners) if (cid && map.has(cid) && on.has(String(email).toLowerCase())) map.get(cid).twoFactorOn = true;
+            const resets = (await c.env.DB.prepare('SELECT client_id, status, created_at, expires_at, decided_at FROM twofa_resets ORDER BY created_at').all()).results || [];
+            for (const r of resets) {
+                if (!map.has(r.client_id)) continue;
+                const status = r.status === 'pending' && r.expires_at <= now ? 'expired' : r.status;
+                map.get(r.client_id).reset = { status, at: r.decided_at || r.created_at };
+            }
+        } catch (err) { console.error('[Admin clients] 2FA state:', err?.message || err); }
+        for (const e of map.values()) e.twoFactorOn = !!e.twoFactorOn;
 
         // Accounts that came to a website an earlier account already had (see "Websites that have had a trial")
         const seenBefore = await earlierWebsites(c.env);
@@ -1770,7 +1830,7 @@ app.post('/api/account/2fa/recovery', requireAuth, async (c) => {
     const refused = await inAppCheck(c, user.userId, body?.code);
     if (refused) return refused;
     const codes = await newRecoveryCodes(c.env, user.userId);
-    await sendAccountNotice(c.env, user.userId, 'New recovery codes were made', 'New recovery codes were made for your BytesFX dashboard. Your earlier codes no longer work.');
+    await notify(c, user.userId, 'New recovery codes were made', 'New recovery codes were made for your BytesFX dashboard. Your earlier codes no longer work.');
     return c.json({ success: true, codes });
 });
 
@@ -1802,8 +1862,195 @@ app.post('/api/account/2fa/replace/confirm', requireAuth, async (c) => {
     await setTwoFactorSecret(c.env, user.userId, pending, newStep);
     await c.env.OAUTH_TOKENS.delete(`totp:replace-secret:${user.userId}`);
     const codes = await newRecoveryCodes(c.env, user.userId);
-    await sendAccountNotice(c.env, user.userId, 'Your authenticator was replaced', 'The authenticator app for your BytesFX dashboard was replaced, and new recovery codes were made. The old app and the earlier codes no longer work.');
+    await notify(c, user.userId, 'Your authenticator was replaced', 'The authenticator app for your BytesFX dashboard was replaced, and new recovery codes were made. The old app and the earlier codes no longer work.');
     return c.json({ success: true, codes });
+});
+
+// A client turns 2FA on (admins set it up at sign-in, where it is required): a recent sign-in, then a code
+// from the new app. The new secret waits 10 minutes for that code. Refused while 2FA is already on: turning
+// it on is never a way to put a second authenticator on an account.
+const otpauthUri = (email, id, secret) => `otpauth://totp/${encodeURIComponent(`BytesFX:${email || id}`)}?secret=${secret}&issuer=BytesFX&algorithm=SHA1&digits=6&period=30`;
+app.post('/api/account/2fa/enable/start', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (user.role !== 'client') return c.json({ error: 'Admins set up 2FA at sign-in.' }, 403);
+    if ((await readTwoFactor(c.env, user.userId)).enabled) return c.json({ error: 'Two-factor auth is already on.' }, 409);
+    if (!recentSignIn(user)) return c.json({ error: 'For your security, sign in again to turn on two-factor authentication.', reauth: true }, 403);
+    const secret = base32Encode(crypto.getRandomValues(new Uint8Array(20)));
+    await c.env.OAUTH_TOKENS.put(`totp:enable-secret:${user.userId}`, secret, { expirationTtl: 600 });
+    const row = await c.env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(user.userId).first();
+    return c.json({ success: true, uri: otpauthUri(row?.email, user.userId, secret), secret });
+});
+app.post('/api/account/2fa/enable/confirm', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (user.role !== 'client') return c.json({ error: 'Admins set up 2FA at sign-in.' }, 403);
+    if (!recentSignIn(user)) return c.json({ error: 'For your security, sign in again to turn on two-factor authentication.', reauth: true }, 403);
+    if ((await readTwoFactor(c.env, user.userId)).enabled) return c.json({ error: 'Two-factor auth is already on.' }, 409);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const pending = await c.env.OAUTH_TOKENS.get(`totp:enable-secret:${user.userId}`);
+    if (!pending) return c.json({ error: 'This took too long. Start again.' }, 400);
+    // Checked against the new app's secret: 2FA is still off, so the in-app counter (which checks the
+    // account's own secret) cannot judge it. Wrong codes are capped per network instead.
+    const step = await verifyTOTPStep(pending, String(body?.code || ''));
+    if (step === null) {
+        if (await overIpLimit(c, '2fa-enable', 10, 900)) return c.json({ error: 'Too many wrong codes. Start again later.' }, 429);
+        return c.json({ error: 'That code is not right. Check the code in your app and try again.', field: 'code' }, 400);
+    }
+    // On, with a new epoch (this code cannot be used again), only if it is still off: two presses of "Turn on"
+    // send the same code, and only one may make the recovery codes the page shows
+    await ensureAccountSchema(c.env);
+    const turnedOn = await c.env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, epoch, last_step) VALUES (?, ?, 1, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, epoch = excluded.epoch, last_step = excluded.last_step WHERE user_2fa.enabled = 0`)
+        .bind(user.userId, pending, Date.now(), step).run();
+    if (turnedOn.meta?.changes !== 1) return c.json({ error: 'Two-factor auth is already on.' }, 409);
+    await c.env.OAUTH_TOKENS.delete(`totp:secret:${user.userId}`);
+    await c.env.OAUTH_TOKENS.delete(`totp:enable-secret:${user.userId}`);
+    const codes = await newRecoveryCodes(c.env, user.userId);
+    await notify(c, user.userId, 'Two-factor authentication is on', 'Two-factor authentication was turned on for your BytesFX dashboard. Your sign-ins will now ask for a code from your authenticator app.');
+    return c.json({ success: true, codes });
+});
+// A client turns 2FA off with a current code or a recovery code. Every remembered device ends (the epoch).
+app.post('/api/account/2fa/disable', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (user.role !== 'client') return c.json({ error: 'Two-factor auth is required for admins.' }, 403);
+    // Already off: said before any code is checked, so it is not counted as a wrong one
+    if (!(await readTwoFactor(c.env, user.userId)).enabled) return c.json({ error: 'Two-factor auth is already off.' }, 400);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const refused = await inAppCheck(c, user.userId, body?.code);
+    if (refused) return refused;
+    await c.env.DB.prepare(`UPDATE user_2fa SET secret = NULL, enabled = 0, recovery_json = '[]', epoch = ?, last_step = 0,
+        signin_fails = 0, signin_paused_until = 0, pause_level = 0, inapp_fails = 0, inapp_paused_until = 0 WHERE user_id = ?`).bind(Date.now(), user.userId).run();
+    await notify(c, user.userId, 'Two-factor authentication is off', 'Two-factor authentication was turned off for your BytesFX dashboard. Your sign-ins will no longer ask for a code.');
+    return c.json({ success: true });
+});
+
+// Work done after the reply (emails): Hono's executionCtx throws when there is no context, so then it is
+// done before replying instead
+async function afterReply(c, p) { try { c.executionCtx.waitUntil(p); } catch { await p; } }
+
+// The owners of a client, as { userId, email }: every address whose email_client key names the client. A KV
+// list can lag a key written moments ago, so users created in the last day are also checked key by key.
+// Admin addresses are never a client's owners. Users are only looked up here, never created.
+async function clientOwnerIds(env, clientId) {
+    const found = new Map();
+    const add = async (email) => {
+        email = String(email || '').trim().toLowerCase();
+        if (!email || isAdminEmail(env, email)) return;
+        const row = await env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(email).first();
+        if (row && !found.has(row.id)) found.set(row.id, { userId: row.id, email });
+    };
+    let cursor;
+    do {
+        const page = await env.OAUTH_TOKENS.list({ prefix: 'email_client:', cursor, limit: 1000 });
+        for (const k of page.keys) if (await env.OAUTH_TOKENS.get(k.name) === clientId) await add(k.name.slice('email_client:'.length));
+        cursor = page.list_complete ? null : page.cursor;
+    } while (cursor);
+    const recent = await env.DB.prepare('SELECT id, email FROM users WHERE created_at > ? AND email IS NOT NULL').bind(Date.now() - DAY_MS).all();
+    for (const r of recent.results || []) {
+        const email = String(r.email).trim().toLowerCase();
+        if (!found.has(r.id) && await env.OAUTH_TOKENS.get(`email_client:${email}`) === clientId) await add(email);
+    }
+    return [...found.values()];
+}
+
+// ─── An admin's reset of a client's 2FA, which the client approves or declines ───────────────
+// The admin asks (with their own current code); nothing is reset yet. Each owner of the client with 2FA is
+// emailed a single-use link, valid 24 hours. Opening it changes nothing (mail scanners open links); the
+// owner's button press decides. The token is kept only as an HMAC hash; spending it is a conditional
+// update, so it works once. Asking again replaces a waiting link. At most 3 requests a client a day.
+const RESET_TTL = 24 * 3600 * 1000; // (DAY_MS is declared later in this file)
+const RESET_LINK_GONE = 'This link has expired or was already used.';
+const resetHash = (env, token) => signHmac(token, `${env.JWT_SECRET}|2fa-reset`);
+const companyOf = async (env, clientId) => { try { return JSON.parse(await env.CLIENT_SETTINGS.get(`client:${clientId}`) || '{}').companyName || ''; } catch { return ''; } };
+app.post('/api/admin/clients/:id/2fa-reset', requireAuth, async (c) => {
+    const admin = c.get('user') || {};
+    if (admin.role !== 'admin') return c.json({ error: 'Admins only' }, 403);
+    if (!admin.userId) return c.json({ error: 'Sign in with your Google account to reset 2FA.' }, 403);
+    const clientId = c.req.param('id');
+    await ensureAccountSchema(c.env);
+    // Refusals come before the admin's code is checked, so they do not use up an in-app attempt
+    const owners = [];
+    for (const o of await clientOwnerIds(c.env, clientId)) if ((await readTwoFactor(c.env, o.userId)).enabled) owners.push(o);
+    if (!owners.length) return c.json({ error: 'This client has no two-factor authentication to reset.' }, 409);
+    const today = await c.env.DB.prepare('SELECT COUNT(DISTINCT created_at) AS n FROM twofa_resets WHERE client_id = ? AND created_at > ?').bind(clientId, Date.now() - DAY_MS).first();
+    if ((today?.n || 0) >= 3) return c.json({ error: 'Three reset requests were sent for this client today. Try again tomorrow.' }, 429);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const refused = await inAppCheck(c, admin.userId, body?.code);
+    if (refused) return refused;
+
+    const now = Date.now();
+    const adminRow = await c.env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(admin.userId).first();
+    const company = await companyOf(c.env, clientId);
+    const page = c.env.FRONTEND_DASHBOARD_URL || '/dashboard/';
+    for (const o of owners) {
+        const token = crypto.randomUUID();
+        await c.env.DB.prepare("UPDATE twofa_resets SET status = 'replaced', decided_at = ? WHERE client_id = ? AND user_id = ? AND status = 'pending'").bind(now, clientId, o.userId).run();
+        try {
+            await c.env.DB.prepare('INSERT INTO twofa_resets (token_hash, client_id, user_id, admin_email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
+                .bind(await resetHash(c.env, token), clientId, o.userId, adminRow?.email || '', now, now + RESET_TTL).run();
+        } catch { return c.json({ error: 'A reset was just requested.' }, 409); } // another request at the same moment
+        const link = `${page}?twofa_reset=${token}`;
+        const html = emailShell(`<p>The BytesFX team${adminRow?.name ? ` (${escapeHtml(adminRow.name)})` : ''} asked to reset two-factor authentication for ${escapeHtml(company || 'your account')} on ${escapeHtml(new Date(now).toUTCString())}.</p>
+            <p>Nothing has changed yet. If you asked for this, open the link and approve it. If you didn't, open it and choose "I didn't ask for this".</p>
+            <p><a href="${escapeHtml(link)}">Review the reset request</a></p>
+            <p style="font-size:0.85rem;color:#6b7280;">The link works once and lasts 24 hours.</p>`);
+        await afterReply(c, (async () => {
+            try { const r = await sendMail(await getMailSettings(c.env, HOUSE_CLIENT_ID), o.email, 'Approve or decline a 2FA reset', html); if (!r?.ok) console.error('[2FA reset] link not sent:', r?.error); }
+            catch (err) { console.error('[2FA reset] link not sent:', err?.message || err); }
+        })());
+    }
+    return c.json({ success: true, status: 'pending', owners: owners.length });
+});
+// What a link asks: no change of any kind
+app.post('/api/2fa-reset/check', async (c) => {
+    if (await overIpLimit(c, '2fa-reset', 20, 3600)) return c.json({ error: 'Too many tries. Please try again later.' }, 429);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const token = typeof body?.token === 'string' ? body.token : '';
+    if (!LINK_TOKEN_RE.test(token)) return c.json({ error: RESET_LINK_GONE }, 404);
+    await ensureAccountSchema(c.env);
+    const row = await c.env.DB.prepare('SELECT * FROM twofa_resets WHERE token_hash = ?').bind(await resetHash(c.env, token)).first();
+    if (!row || row.status !== 'pending' || row.expires_at <= Date.now()) return c.json({ error: RESET_LINK_GONE }, 404);
+    return c.json({ status: 'pending', requestedAt: row.created_at, expiresAt: row.expires_at, companyName: await companyOf(c.env, row.client_id) });
+});
+// The owner's decision: works once, while the request is waiting and in date
+app.post('/api/2fa-reset/decide', async (c) => {
+    if (await overIpLimit(c, '2fa-reset', 20, 3600)) return c.json({ error: 'Too many tries. Please try again later.' }, 429);
+    let body = {};
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const decision = body?.decision;
+    if (decision !== 'approve' && decision !== 'decline') return c.json({ error: 'Choose approve or decline.' }, 400);
+    const token = typeof body?.token === 'string' ? body.token : '';
+    if (!LINK_TOKEN_RE.test(token)) return c.json({ error: RESET_LINK_GONE }, 404);
+    await ensureAccountSchema(c.env);
+    const hash = await resetHash(c.env, token), now = Date.now();
+    const spent = await c.env.DB.prepare("UPDATE twofa_resets SET status = ?, decided_at = ? WHERE token_hash = ? AND status = 'pending' AND expires_at > ?")
+        .bind(decision === 'approve' ? 'approved' : 'declined', now, hash, now).run();
+    if (spent.meta?.changes !== 1) return c.json({ error: RESET_LINK_GONE }, 404);
+    const row = await c.env.DB.prepare('SELECT * FROM twofa_resets WHERE token_hash = ?').bind(hash).first();
+    if (decision === 'approve') {
+        // 2FA off for this owner, every remembered device ended (the epoch), and the live session ended:
+        // anyone who took the account over is thrown out
+        await c.env.DB.prepare(`UPDATE user_2fa SET secret = NULL, enabled = 0, recovery_json = '[]', epoch = ?, last_step = 0,
+            signin_fails = 0, signin_paused_until = 0, pause_level = 0, inapp_fails = 0, inapp_paused_until = 0 WHERE user_id = ?`).bind(now, row.user_id).run();
+        await c.env.OAUTH_TOKENS.delete(`totp:secret:${row.user_id}`);
+        await c.env.OAUTH_TOKENS.delete(`active_session:${row.user_id}`);
+        await notify(c, row.user_id, 'Your two-factor authentication was reset', 'You approved the reset of two-factor authentication for your BytesFX dashboard. You can sign in without a code now; turn it on again from Account settings.', 'If you did not approve this, contact us right away.');
+        return c.json({ success: true, status: 'approved' });
+    }
+    const admins = (c.env.ADMIN_EMAILS || '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
+    const html = emailShell(`<p>The owner of ${escapeHtml(row.client_id)} declined the request to reset their two-factor authentication${row.admin_email ? ` (asked by ${escapeHtml(row.admin_email)})` : ''}. Nothing was changed.</p>
+        <p>They said they did not ask for it: whoever asked for the reset may not be the client.</p>`);
+    await afterReply(c, (async () => {
+        const s = await getMailSettings(c.env, HOUSE_CLIENT_ID);
+        for (const a of admins) { try { await sendMail(s, a, `The client declined the 2FA reset for ${row.client_id}`, html); } catch (err) { console.error('[2FA reset] admin notice not sent:', err?.message || err); } }
+    })());
+    return c.json({ success: true, status: 'declined' });
 });
 
 // ─── Account settings: your own name and photo ───────────────────────────────
@@ -2104,8 +2351,18 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 }
                 // The session is for the user the client's own address has (one per address: see userForEmail)
                 const clientUserId = await userForEmail(c.env, email);
-                const grant = await issueSessionGrant(c, { role: 'client', clientId, provider, userId: clientUserId, nonce }, thirtyDays);
-                return c.redirect(`${dashUrl}?session_grant=${grant}`);
+                // A remembered device: the one-time bypass the dashboard fetched with its stored trust token,
+                // used up here, and counted only for this client's own user (see clientSignInStep)
+                let trustToken = '';
+                if (bypass) {
+                    let rec = null;
+                    try { rec = JSON.parse(await c.env.OAUTH_TOKENS.get(`device_bypass:${bypass}`) || 'null'); } catch { rec = null; }
+                    await c.env.OAUTH_TOKENS.delete(`device_bypass:${bypass}`);
+                    if (rec && typeof rec === 'object' && String(rec.userId) === String(clientUserId) && typeof rec.trust === 'string') trustToken = rec.trust;
+                }
+                const next = await clientSignInStep(c, { userId: clientUserId, clientId, provider, email, nonce, trustToken });
+                if (next.pid) return c.redirect(`${dashUrl}?step=verify-2fa&pid=${next.pid}`);
+                return c.redirect(`${dashUrl}?session_grant=${next.grant}`);
             }
 
             // Check if this user has 2FA set up (kept in D1; a secret from before then is still in KV)
@@ -2183,8 +2440,15 @@ async function pendingTwoFactor(c, pid, nonce, purpose) {
     // The session a pending sign-in ends in comes from its own record, never a default: a record without
     // a role (one written before roles were) is refused, and an admin session only for an address that
     // is still an admin's
-    if (data.role !== 'admin' || !isAdminEmail(c.env, String(data.email || '').trim().toLowerCase())) return { error: c.json({ error: 'Session expired. Please log in again.' }, 401) };
-    return { data };
+    // A client record: verify only, and only while its address still signs in to that very client
+    const email = String(data.email || '').trim().toLowerCase();
+    const expired = { error: c.json({ error: 'Session expired. Please log in again.' }, 401) };
+    if (data.role === 'admin') return isAdminEmail(c.env, email) ? { data } : expired;
+    if (data.role === 'client') {
+        if (purpose !== 'verify' || typeof data.clientId !== 'string' || !data.clientId) return expired;
+        return (await clientForEmail(c.env, email)) === data.clientId ? { data } : expired;
+    }
+    return expired;
 }
 
 // 2FA setup — return the secret for a new user (pending setup session required)
@@ -2242,6 +2506,37 @@ app.post('/api/auth/totp/user-enable', async (c) => {
     return c.json({ success: true, role: 'admin', clientId: 'agency_demo', deviceTrustToken, sessionToken, recoveryCodes });
 });
 
+// A client's wrong codes at sign-in: 5 in a row pause code entry for 15 minutes, then 1 hour, 4 hours and
+// 24 hours for each further pause without a success between. The pause blocks code entry only: a remembered
+// device, or a sign-in with 2FA off, never comes here, so someone with only the first factor cannot keep
+// the owner out. Admins keep their own rules (3 wrong, then a 24-hour lock).
+const CLIENT_CODE_TRIES = 5;
+const CLIENT_PAUSES = [15 * 60000, 3600000, 4 * 3600000, 24 * 3600000];
+const tryAgainIn = (until) => {
+    const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
+    if (mins < 60) return `Try again in ${mins} minute${mins !== 1 ? 's' : ''}.`;
+    const hours = Math.ceil(mins / 60);
+    return `Try again in ${hours} hour${hours !== 1 ? 's' : ''}.`;
+};
+// The attempt is reserved before the code is checked, in one statement: refused while paused, or when the
+// tries are used up (codes sent at the same moment), else { fails, level } for this attempt
+async function clientCodeSlot(c, userId) {
+    const now = Date.now();
+    const slot = await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = signin_fails + 1 WHERE user_id = ? AND signin_paused_until <= ? RETURNING signin_fails, pause_level').bind(userId, now).first();
+    if (slot && slot.signin_fails <= CLIENT_CODE_TRIES) return { fails: slot.signin_fails, level: slot.pause_level || 0 };
+    if (slot) {
+        // Past the limit with no pause running: codes sent at the same moment, or a fault between the count
+        // and the pause. It becomes a pause at the current level (once: the update is conditional), so the
+        // client is never stopped with no end
+        const until = now + CLIENT_PAUSES[Math.min(slot.pause_level || 0, CLIENT_PAUSES.length - 1)];
+        await c.env.DB.prepare('UPDATE user_2fa SET signin_paused_until = ?, signin_fails = 0 WHERE user_id = ? AND signin_paused_until <= ? AND signin_fails > ?')
+            .bind(until, userId, now, CLIENT_CODE_TRIES).run();
+    }
+    const row = await c.env.DB.prepare('SELECT signin_paused_until FROM user_2fa WHERE user_id = ?').bind(userId).first();
+    const until = row?.signin_paused_until || 0;
+    return { refused: c.json({ error: until > now ? `Too many wrong codes. ${tryAgainIn(until)}` : 'Too many wrong codes. Try again later.', locked: true, pausedUntil: until }, 429) };
+}
+
 // 2FA verify — check code, enforce lockout, issue session
 app.post('/api/auth/totp/user-verify', async (c) => {
     let body;
@@ -2251,6 +2546,39 @@ app.post('/api/auth/totp/user-verify', async (c) => {
     const { data, error } = await pendingTwoFactor(c, pid, nonce, 'verify');
     if (error) return error;
     const { userId, provider } = data;
+    const thirtyDays = 30 * 24 * 3600;
+
+    // A client: no admin 24-hour lock (the client's own pauses follow); the session is the record's client
+    if (data.role === 'client') {
+        if (!(await readTwoFactor(c.env, userId)).secret) return c.json({ error: 'Session expired. Please log in again.' }, 401);
+        if (!(await clientLive(c.env, data.clientId))) return c.json({ error: 'Session expired. Please log in again.' }, 401);
+        // Wrong codes pause code entry: the attempt takes its place in the count before the code is checked,
+        // so codes sent at once cannot get past the limit (see clientCodeSlot)
+        const slot = await clientCodeSlot(c, userId);
+        if (slot.refused) return slot.refused;
+        const accepted = await acceptCode(c.env, userId, String(code));
+        if (accepted === 'used') {
+            await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = MAX(signin_fails - 1, 0) WHERE user_id = ?').bind(userId).run();
+            return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
+        }
+        if (!accepted) {
+            if (slot.fails < CLIENT_CODE_TRIES) return c.json({ error: 'Invalid code.' }, 401);
+            // The fifth wrong code in a row: code entry pauses, longer each time without a success between
+            const until = Date.now() + CLIENT_PAUSES[Math.min(slot.level, CLIENT_PAUSES.length - 1)];
+            await c.env.DB.prepare('UPDATE user_2fa SET signin_paused_until = ?, pause_level = pause_level + 1, signin_fails = 0 WHERE user_id = ?').bind(until, userId).run();
+            await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
+            await notify(c, userId, 'Sign-in paused',
+                `Someone entered wrong two-factor codes for your BytesFX sign-in, so code entry is paused until ${new Date(until).toUTCString()}.`,
+                'If this was not you, someone may know your Google or LinkedIn password: change it.');
+            return c.json({ error: `Too many wrong codes. ${tryAgainIn(until)}`, locked: true, pausedUntil: until }, 429);
+        }
+        await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = 0, pause_level = 0, signin_paused_until = 0 WHERE user_id = ?').bind(userId).run();
+        await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
+        if (accepted === 'recovery') await notify(c, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
+        const sessionToken = await issueSession(c, { role: 'client', clientId: data.clientId, provider, userId }, thirtyDays);
+        const deviceTrustToken = rememberDevice ? await issueDeviceToken(c, userId) : null;
+        return c.json({ success: true, role: 'client', clientId: data.clientId, deviceTrustToken, sessionToken });
+    }
 
     // Check lockout
     const lockRaw = await c.env.OAUTH_TOKENS.get(`totp:locked:${userId}`);
@@ -2290,9 +2618,8 @@ app.post('/api/auth/totp/user-verify', async (c) => {
     // Success — clear attempts, issue 30-day session
     await c.env.OAUTH_TOKENS.delete(`totp:attempts:${userId}`);
     await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
-    if (accepted === 'recovery') await sendAccountNotice(c.env, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
+    if (accepted === 'recovery') await notify(c, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
 
-    const thirtyDays = 30 * 24 * 3600;
     const sessionToken = await issueSession(c, { role: 'admin', clientId: 'agency_demo', provider, userId }, thirtyDays);
     let deviceTrustToken = null;
     if (rememberDevice) deviceTrustToken = await issueDeviceToken(c, userId);
@@ -2843,14 +3170,22 @@ async function acceptCode(env, userId, code) {
         if (step === null) return null;
         if (step <= tf.lastStep) return 'used';
         if (tf.fromKv) {
-            // The first code since this change: the secret moves to D1
-            await env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, last_step) VALUES (?, ?, 1, ?)
-                ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, last_step = excluded.last_step`).bind(userId, tf.secret, step).run();
+            // The first code since this change: the secret moves to D1, unless a reset or turn-off landed
+            // since it was read (it moved the epoch), which this must not undo
+            const moved = await env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, last_step) VALUES (?, ?, 1, ?)
+                ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, last_step = excluded.last_step
+                WHERE user_2fa.secret IS NULL AND user_2fa.epoch = ?`).bind(userId, tf.secret, step, tf.epoch).run();
+            if (moved.meta.changes !== 1) return null;
             await env.OAUTH_TOKENS.delete(`totp:secret:${userId}`);
             return 'totp';
         }
-        const r = await env.DB.prepare('UPDATE user_2fa SET last_step = ? WHERE user_id = ? AND last_step < ?').bind(step, userId, step).run();
-        return r.meta.changes === 1 ? 'totp' : 'used';
+        // Taken only from the authenticator that was read: a reset, turn-off or replacement landing while the
+        // code was checked changes the secret or epoch, and a code from the revoked one must not get through
+        const r = await env.DB.prepare('UPDATE user_2fa SET last_step = ? WHERE user_id = ? AND last_step < ? AND enabled = 1 AND secret = ? AND epoch = ?')
+            .bind(step, userId, step, tf.secret, tf.epoch).run();
+        if (r.meta.changes === 1) return 'totp';
+        const now = await env.DB.prepare('SELECT secret, enabled, epoch FROM user_2fa WHERE user_id = ?').bind(userId).first();
+        return now?.enabled && now.secret === tf.secret && now.epoch === tf.epoch ? 'used' : null;
     }
     const norm = normaliseRecovery(raw);
     if (!norm || !tf.row) return null;
@@ -2878,7 +3213,12 @@ async function inAppCheck(c, userId, code) {
     // each take their own place in the count, so a burst cannot get past the limit
     const slot = await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = inapp_fails + 1 WHERE user_id = ? AND inapp_paused_until <= ? RETURNING inapp_fails').bind(userId, now).first();
     if (!slot) return paused();
-    if (slot.inapp_fails > 5) return paused();
+    if (slot.inapp_fails > 5) {
+        // Past the limit with no pause running (see clientCodeSlot): it becomes a 15-minute pause, once
+        await c.env.DB.prepare('UPDATE user_2fa SET inapp_paused_until = ?, inapp_fails = 0 WHERE user_id = ? AND inapp_paused_until <= ? AND inapp_fails > 5')
+            .bind(now + 15 * 60000, userId, now).run();
+        return paused();
+    }
     const result = await acceptCode(c.env, userId, code);
     if (result === 'totp' || result === 'recovery') {
         await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = 0 WHERE user_id = ?').bind(userId).run();
@@ -2901,13 +3241,19 @@ const recentSignIn = (user) => Date.now() / 1000 - (user?.iat || 0) <= 900;
 
 // A plain notice to the account's own address about a change to its 2FA. It carries no code and no link
 // that does anything. A send that fails is only logged.
-async function sendAccountNotice(env, userId, subject, text) {
+// The account emails go out after the reply, never holding it up. Hono's executionCtx is a getter that
+// throws when there is no context (a test, a direct call), so that case sends before replying.
+async function notify(c, userId, subject, text, footer) {
+    const p = sendAccountNotice(c.env, userId, subject, text, footer);
+    try { c.executionCtx.waitUntil(p); } catch { await p; }
+}
+async function sendAccountNotice(env, userId, subject, text, footer = 'If this was not you, sign in and replace your authenticator, or contact us.') {
     try {
         const row = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(userId).first();
         if (!row?.email) return;
         const when = new Date().toUTCString();
         const html = emailShell(`<p>${escapeHtml(text)}</p><p style="font-size:0.85rem;color:#6b7280;">When: ${escapeHtml(when)}.</p>
-            <p style="font-size:0.85rem;color:#6b7280;">If this was not you, sign in and replace your authenticator, or contact us.</p>`);
+            <p style="font-size:0.85rem;color:#6b7280;">${escapeHtml(footer)}</p>`);
         const r = await sendMail(await getMailSettings(env, HOUSE_CLIENT_ID), row.email, subject, html);
         if (!r?.ok) console.error('[Account notice] not sent:', r?.error);
     } catch (err) { console.error('[Account notice] not sent:', err?.message || err); }
@@ -2922,6 +3268,11 @@ async function ensureAccountSchema(env) {
         recovery_json TEXT NOT NULL DEFAULT '[]', epoch INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0,
         signin_fails INTEGER NOT NULL DEFAULT 0, signin_paused_until INTEGER NOT NULL DEFAULT 0, pause_level INTEGER NOT NULL DEFAULT 0,
         inapp_fails INTEGER NOT NULL DEFAULT 0, inapp_paused_until INTEGER NOT NULL DEFAULT 0)`).run();
+    // An admin's request to reset a client's 2FA (migration 0005 makes the same)
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS twofa_resets (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, user_id INTEGER NOT NULL,
+        admin_email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', decided_at INTEGER)`).run();
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS twofa_resets_client ON twofa_resets (client_id, created_at)').run();
+    await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS twofa_resets_one_pending ON twofa_resets (client_id, user_id) WHERE status = 'pending'").run();
     accountSchemaReady = true;
 }
 async function ensureSignupColumns(env) {

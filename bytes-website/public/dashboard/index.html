@@ -62,6 +62,15 @@
                 <button id="email-signin-confirm" class="btn btn-primary" type="button">Sign in to my dashboard</button>
             </div>
 
+            <!-- Opened from the email asking the client to approve a reset of their 2FA -->
+            <div id="twofa-reset-section" style="display:none">
+                <h2>Reset two-factor authentication?</h2>
+                <p id="twofa-reset-text" style="font-size:0.9rem;opacity:0.8;margin:0 0 1.5rem;overflow-wrap:anywhere;"></p>
+                <button id="twofa-reset-approve" class="btn btn-primary" type="button" hidden>Approve the reset</button>
+                <button id="twofa-reset-decline" class="login-forget-device" type="button" hidden>I didn't ask for this</button>
+                <p id="twofa-reset-result" role="status" style="font-size:0.9rem;margin:1rem 0 0;"></p>
+            </div>
+
             <!-- Section 2: Verify 2FA (returning member) -->
             <div id="verify-2fa-section" style="display:none">
                 <h2>Two-Factor Authentication</h2>
@@ -629,6 +638,21 @@
                             <p id="sim-status" role="status" style="margin-top:0.75rem;font-size:0.8rem;font-weight:500;"></p>
                         </details>
 
+                        <div class="mc-2fa" id="mc-2fa" hidden>
+                            <h4>Two-factor auth</h4>
+                            <p id="mc-2fa-state"></p>
+                            <p class="cb-hint">A reset is sent to the client to approve; nothing changes until they do. Confirm this request with the client first, using details already on file.</p>
+                            <button type="button" class="cl-btn" id="mc-2fa-reset" hidden>Reset 2FA</button>
+                            <div id="mc-2fa-form" hidden>
+                                <label for="mc-2fa-code">Your own 6-digit code, or one of your recovery codes</label>
+                                <div class="ld-row-inline">
+                                    <input type="text" id="mc-2fa-code" maxlength="11" autocomplete="one-time-code" spellcheck="false" aria-describedby="mc-2fa-msg">
+                                    <button type="button" class="cl-btn" id="mc-2fa-send">Send reset request</button>
+                                </div>
+                            </div>
+                            <p class="cb-hint" id="mc-2fa-msg" role="status"></p>
+                        </div>
+
                         <div class="mc-danger" id="mc-danger" hidden>
                             <h4>Delete client</h4>
                             <p class="cb-hint">Permanently removes this client: their chatbot settings, email sender, leads, conversations, files, chat logs and owner sign-in. This can't be undone.</p>
@@ -976,6 +1000,7 @@
                             <div class="acc-value">
                                 <p id="acc-2fa-state"></p>
                                 <div class="acc-actions">
+                                    <button type="button" id="acc-2fa-on" class="cl-btn" hidden>Turn on</button>
                                     <button type="button" id="acc-2fa-create" class="cl-btn" hidden>Create recovery codes</button>
                                     <button type="button" id="acc-2fa-new" class="cl-btn" hidden>New recovery codes</button>
                                     <button type="button" id="acc-2fa-replace" class="cl-btn" hidden>Replace authenticator</button>
@@ -990,6 +1015,20 @@
                                     </div>
                                 </div>
                                 <p id="acc-2fa-error" class="error acc-error" role="alert"></p>
+                                <p id="acc-2fa-status" class="acc-status" role="status"></p>
+                                <div id="acc-enable" class="acc-sub" hidden>
+                                    <p>Scan this with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password or similar), or enter the key.</p>
+                                    <img id="acc-enable-qr" alt="QR code for your authenticator app" width="160" height="160" class="acc-qr">
+                                    <code id="acc-enable-secret" class="acc-key"></code>
+                                    <a id="acc-enable-link" class="acc-link" href="#">On this phone? Open it in your authenticator app</a>
+                                    <label for="acc-enable-code">The 6-digit code your app now shows</label>
+                                    <input type="text" id="acc-enable-code" maxlength="6" inputmode="numeric" autocomplete="one-time-code" aria-describedby="acc-enable-error">
+                                    <p id="acc-enable-error" class="error acc-error" role="alert"></p>
+                                    <div class="acc-actions">
+                                        <button type="button" id="acc-enable-confirm" class="btn btn-primary">Turn on</button>
+                                        <button type="button" id="acc-enable-cancel" class="cl-btn">Cancel</button>
+                                    </div>
+                                </div>
                                 <div id="acc-replace" class="acc-sub" hidden>
                                     <p>Scan this with the authenticator app on your new phone, or enter the key.</p>
                                     <img id="acc-replace-qr" alt="QR code for your new authenticator" width="160" height="160" class="acc-qr">

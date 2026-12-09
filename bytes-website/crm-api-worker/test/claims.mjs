@@ -142,7 +142,9 @@ OT.mp.set('session_grant:00000000-0000-4000-8000-000000000001', JSON.stringify({
 const [stAdm, jAdm] = await redeem('00000000-0000-4000-8000-000000000001');
 ok('an admin grant is not affected', stAdm === 200 && !!jAdm.sessionToken, String(stAdm));
 ok('a live client\'s session works', (await get('/api/leads', jLive.sessionToken))[0] === 200);
-// The delete's KV list misses the owner (a list that lags), so its session is not ended there
+// The delete's KV list misses the owner (a list that lags), so its session is not ended there. The delete also
+// checks users created in the last day key by key (clientOwnerIds), so this owner is made older than that.
+db.prepare('UPDATE users SET created_at = 0 WHERE lower(email) = ?').run('ses2@x.com');
 const realList = OT.list; OT.list = async (o = {}) => (o.prefix === 'email_client:' ? { keys: [], list_complete: true } : realList(o));
 await call('DELETE', '/api/admin/clients/ses-bbbb', { confirm: 'ses-bbbb' }, admin); OT.list = realList;
 ok('(the delete missed this session)', OT.mp.has(`active_session:${userIdOf('ses2@x.com')}`));
