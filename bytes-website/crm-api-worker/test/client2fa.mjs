@@ -425,3 +425,24 @@ const [p1w, p1wj] = await verifyCode(kvOnly, '000000');
 ok('P1:   a wrong code is refused as wrong (401), not as too many (429)', p1w === 401, `${p1w} ${JSON.stringify(p1wj)}`);
 const [p1r, p1rj] = await verifyCode(kvOnly, await nextCode(KV_SECRET));
 ok('P1:   the right code signs in and the secret moves to D1', p1r === 200 && !!(p1rj.token || p1rj.sessionGrant || p1rj.success) && twofa(9).secret === KV_SECRET && !kv.has('totp:secret:9'), `${p1r} ${JSON.stringify(p1rj).slice(0, 120)}`);
+
+// M3: the same first code used twice at once while a KV secret moves to D1: the one that loses the move is
+// told the code was used, not counted as a wrong one
+db.prepare('UPDATE user_2fa SET secret = NULL, enabled = 0 WHERE user_id = 9').run();
+kv.set('totp:secret:9', { value: KV_SECRET });
+const m3Code = await nextCode(KV_SECRET);
+const m3Step = Math.floor(Date.now() / 30000);
+interpose = { match: /INSERT INTO user_2fa \(user_id, secret, enabled, last_step\)/, fn: () => { db.prepare('UPDATE user_2fa SET secret = ?, enabled = 1, last_step = ? WHERE user_id = 9').run(KV_SECRET, m3Step); kv.delete('totp:secret:9'); } };
+const m3 = await I.acceptCode(env, 9, m3Code);
+ok('M3: the loser of a double first use is told "used", not "wrong"', m3 === 'used' && interpose === null, String(m3));
+
+// M3b: two different recovery codes at once: both are good, so both work
+const m3bCodes = await I.newRecoveryCodes(env, 9);
+const hashA = await I.recoveryHash(env, I.normaliseRecovery(m3bCodes[0])), hashB = await I.recoveryHash(env, I.normaliseRecovery(m3bCodes[1]));
+interpose = { match: /SET recovery_json = \? WHERE user_id = \? AND recovery_json = \?/, fn: () => {
+    const list = JSON.parse(twofa(9).recovery_json).filter(h => h !== hashA);
+    db.prepare('UPDATE user_2fa SET recovery_json = ? WHERE user_id = 9').run(JSON.stringify(list));
+} };
+const m3b = await I.acceptCode(env, 9, m3bCodes[1]);
+const left = JSON.parse(twofa(9).recovery_json);
+ok('M3b: a recovery code used while another is being spent still works, and both are spent', m3b === 'recovery' && left.length === 8 && !left.includes(hashA) && !left.includes(hashB), `${m3b} ${left.length}`);

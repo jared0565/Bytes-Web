@@ -3220,7 +3220,12 @@ async function acceptCode(env, userId, code) {
             const moved = await env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, last_step) VALUES (?, ?, 1, ?)
                 ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, last_step = excluded.last_step
                 WHERE user_2fa.secret IS NULL AND user_2fa.epoch = ?`).bind(userId, tf.secret, step, tf.epoch).run();
-            if (moved.meta.changes !== 1) return null;
+            if (moved.meta.changes !== 1) {
+                // Not moved: either the same code moved it a moment ago (then this is a replay, not a wrong
+                // guess), or a reset or turn-off landed (then the code no longer counts)
+                const now = await env.DB.prepare('SELECT secret, enabled, epoch, last_step FROM user_2fa WHERE user_id = ?').bind(userId).first();
+                return now?.enabled && now.secret === tf.secret && now.epoch === tf.epoch && now.last_step >= step ? 'used' : null;
+            }
             await env.OAUTH_TOKENS.delete(`totp:secret:${userId}`);
             return 'totp';
         }
@@ -3236,9 +3241,21 @@ async function acceptCode(env, userId, code) {
     if (!norm || !tf.row) return null;
     const h = await recoveryHash(env, norm);
     if (!tf.recovery.includes(h)) return null;
-    const r = await env.DB.prepare('UPDATE user_2fa SET recovery_json = ? WHERE user_id = ? AND recovery_json = ?')
-        .bind(JSON.stringify(tf.recovery.filter(x => x !== h)), userId, tf.row.recovery_json).run();
-    return r.meta.changes === 1 ? 'recovery' : null;
+    // Spent by a conditional update on the list that was read. When another code was spent meanwhile the list
+    // changed under it: read it again and try once more while this code is still in it
+    let list = tf.row.recovery_json;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        let hashes = [];
+        try { hashes = JSON.parse(list || '[]'); } catch { hashes = []; }
+        if (!hashes.includes(h)) return null;
+        const r = await env.DB.prepare('UPDATE user_2fa SET recovery_json = ? WHERE user_id = ? AND recovery_json = ? AND enabled = 1 AND epoch = ?')
+            .bind(JSON.stringify(hashes.filter(x => x !== h)), userId, list, tf.epoch).run();
+        if (r.meta.changes === 1) return 'recovery';
+        const again = await env.DB.prepare('SELECT recovery_json, enabled, epoch FROM user_2fa WHERE user_id = ?').bind(userId).first();
+        if (!again?.enabled || again.epoch !== tf.epoch) return null;
+        list = again.recovery_json;
+    }
+    return null;
 }
 
 // A code typed while signed in (new recovery codes, replace the authenticator): 5 wrong ones disable these
