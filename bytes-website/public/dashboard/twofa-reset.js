@@ -49,12 +49,16 @@ export function makeResetRequest(page) {
         if (!client) return;
         const button = el('mc-2fa-send');
         if (button.disabled) return; // one request per press: a second one would spend another code
+        // The client this request is for: the admin may open another one while it is out (it waits for the
+        // email), and its reply must not land there
+        const target = client;
         el('mc-2fa-msg').textContent = '';
         button.disabled = true;
         try {
-            const r = await reply(page.apiFetch, `${page.API_BASE}/api/admin/clients/${encodeURIComponent(client.clientId)}/2fa-reset`, { code: el('mc-2fa-code').value.trim() });
+            const r = await reply(page.apiFetch, `${page.API_BASE}/api/admin/clients/${encodeURIComponent(target.clientId)}/2fa-reset`, { code: el('mc-2fa-code').value.trim() });
+            if (client !== target) return;
             if (!r.ok) { el('mc-2fa-msg').textContent = r.data.error || OFFLINE; return; }
-            client.reset = { status: 'pending', at: Date.now() };
+            target.reset = { status: 'pending', at: Date.now() };
             el('mc-2fa-form').hidden = true;
             el('mc-2fa-code').value = '';
             render();
@@ -64,9 +68,9 @@ export function makeResetRequest(page) {
                 ? `Sent to ${sent} of ${owners} owners. The other email could not be sent; try again later.`
                 : 'Sent. The client was emailed a link and has 24 hours to approve or decline.';
         } catch {
-            el('mc-2fa-msg').textContent = OFFLINE;
+            if (client === target) el('mc-2fa-msg').textContent = OFFLINE;
         } finally {
-            button.disabled = false;
+            if (client === target) button.disabled = false;
         }
     }
 
@@ -78,6 +82,7 @@ export function makeResetRequest(page) {
         el('mc-2fa-form').hidden = true;
         el('mc-2fa-code').value = '';
         el('mc-2fa-msg').textContent = '';
+        el('mc-2fa-send').disabled = false; // a request still out for another client does not block this one
         if (client) render();
     }
     return { show };

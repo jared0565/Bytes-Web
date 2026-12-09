@@ -296,3 +296,17 @@ ok('P6:   both approved: the list shows it approved and 2FA off', e6?.reset?.sta
 turnOn(21, C_SECRET);
 e6 = await multiEntry();
 ok('P6: once the client turns 2FA on again, "Reset approved" is no longer shown', e6?.twoFactorOn === true && e6?.reset === undefined, JSON.stringify(e6 && { reset: e6.reset, on: e6.twoFactorOn }));
+
+// ── Final review: a fault after the links were saved leaves no link stuck half-made ('sending') ──
+later(25 * 3600 * 1000);
+await freshBoss();
+turnOn(22, C_SECRET); // P6 left owner 22 with 2FA off (their reset was approved): two owners again
+const realKvGet = KV.get;
+KV.get = async (k) => { if (String(k).startsWith('mail:')) throw new Error('KV fault'); return realKvGet(k); };
+[mst, mj] = await askMulti();
+KV.get = realKvGet;
+ok('Final: mail settings that cannot be read: the admin is told, and no link is left half-made', mst === 502 && multi().every(r => r.status !== 'sending'), `${mst} ${JSON.stringify(mj)} ${JSON.stringify(multi().slice(-2))}`);
+interpose = { match: /SET status = 'pending' WHERE token_hash/, fn: () => { throw new Error('D1 fault'); } };
+[mst, mj] = await askMulti();
+interpose = null;
+ok('Final: a fault making one owner\'s link live leaves nothing half-made, and the other owner still gets theirs', mst === 200 && mj.sent === 1 && multi().every(r => r.status !== 'sending') && multi().filter(r => r.status === 'pending').length === 1, `${mst} ${JSON.stringify(mj)} ${JSON.stringify(multi().slice(-2))}`);

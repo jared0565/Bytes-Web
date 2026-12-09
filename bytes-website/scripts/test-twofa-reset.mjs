@@ -211,3 +211,24 @@ for (const [how, press] of [['Enter in the code', async (t) => { for (const f of
     assert.equal(t.calls.filter(c => c.url.endsWith('/2fa-reset')).length, 1);
   });
 }
+
+// Final review: the admin opens another client while a reset request is out: its reply does not land there,
+// and the other client's Send works
+test('Final: a reset reply for one client does not land on another opened meanwhile', async () => {
+  const waiting = [];
+  const t = page({ '/api/admin/clients/c_shop/2fa-reset': () => new Promise(r => waiting.push(() => r(answer(200, { success: true, status: 'pending', owners: 1, sent: 1 })()))) });
+  const r = makeResetRequest(t.p);
+  r.show(client());
+  await t.byId('mc-2fa-reset').click();
+  t.byId('mc-2fa-code').value = '123456';
+  const sending = t.byId('mc-2fa-send').click();
+  await new Promise(res => setTimeout(res, 0));
+  const other = client({ clientId: 'c_other' });
+  r.show(other);
+  assert.equal(t.byId('mc-2fa-send').disabled, false, 'the other client\'s Send is not left disabled');
+  waiting.splice(0).forEach(f => f());
+  await sending;
+  assert.equal(other.reset, null);
+  assert.equal(t.byId('mc-2fa-state').textContent, 'On');
+  assert.equal(t.byId('mc-2fa-msg').textContent, '');
+});

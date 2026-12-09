@@ -2031,8 +2031,14 @@ app.post('/api/admin/clients/:id/2fa-reset', requireAuth, async (c) => {
     }
     if (saved?.[0]?.meta?.changes !== 1) return c.json({ error: 'Three reset requests were sent for this client today. Try again tomorrow.' }, 429);
     // The emails, before replying (the email is the request). A link goes live, replacing that owner's
-    // earlier one, only once its email was sent; one whose email failed is 'unsent' and the earlier stays.
-    const mail = await getMailSettings(c.env, HOUSE_CLIENT_ID);
+    // earlier one, only once its email was sent; one whose email, mail settings or update failed is 'unsent'
+    // and the earlier stays. Every fault is caught and the work is kept alive past a closed tab (waitUntil),
+    // so no link is left half-made ('sending')
+    const unsend = (hash) => c.env.DB.prepare("UPDATE twofa_resets SET status = 'unsent', decided_at = ? WHERE token_hash = ? AND status = 'sending'")
+        .bind(now, hash).run().catch(err => console.error('[2FA reset] not marked unsent:', err?.message || err));
+    const work = (async () => {
+    let mail = null;
+    try { mail = await getMailSettings(c.env, HOUSE_CLIENT_ID); } catch (err) { console.error('[2FA reset] mail settings:', err?.message || err); }
     let sent = 0;
     for (const { o, token, hash } of links) {
         const link = `${page}?twofa_reset=${token}`;
@@ -2040,19 +2046,27 @@ app.post('/api/admin/clients/:id/2fa-reset', requireAuth, async (c) => {
             <p>Nothing has changed yet. If you asked for this, open the link and approve it. If you didn't, open it and choose "I didn't ask for this".</p>
             <p><a href="${escapeHtml(link)}">Review the reset request</a></p>
             <p style="font-size:0.85rem;color:#6b7280;">The link works once and lasts 24 hours.</p>`);
-        let delivered = false;
-        try { const r = await sendMail(mail, o.email, 'Approve or decline a 2FA reset', html); delivered = !!r?.ok; if (!delivered) console.error('[2FA reset] link not sent:', r?.error); }
-        catch (err) { console.error('[2FA reset] link not sent:', err?.message || err); }
-        if (delivered) {
-            await c.env.DB.batch([
-                c.env.DB.prepare("UPDATE twofa_resets SET status = 'replaced', decided_at = ? WHERE client_id = ? AND user_id = ? AND status = 'pending'").bind(now, clientId, o.userId),
-                c.env.DB.prepare("UPDATE twofa_resets SET status = 'pending' WHERE token_hash = ? AND status = 'sending'").bind(hash),
-            ]);
-            sent++;
-        } else {
-            await c.env.DB.prepare("UPDATE twofa_resets SET status = 'unsent', decided_at = ? WHERE token_hash = ? AND status = 'sending'").bind(now, hash).run();
+        let live = false;
+        if (mail) {
+            let delivered = false;
+            try { const r = await sendMail(mail, o.email, 'Approve or decline a 2FA reset', html); delivered = !!r?.ok; if (!delivered) console.error('[2FA reset] link not sent:', r?.error); }
+            catch (err) { console.error('[2FA reset] link not sent:', err?.message || err); }
+            if (delivered) {
+                try {
+                    await c.env.DB.batch([
+                        c.env.DB.prepare("UPDATE twofa_resets SET status = 'replaced', decided_at = ? WHERE client_id = ? AND user_id = ? AND status = 'pending'").bind(now, clientId, o.userId),
+                        c.env.DB.prepare("UPDATE twofa_resets SET status = 'pending' WHERE token_hash = ? AND status = 'sending'").bind(hash),
+                    ]);
+                    live = true;
+                } catch (err) { console.error('[2FA reset] link not made live:', err?.message || err); }
+            }
         }
+        if (live) sent++; else await unsend(hash);
     }
+    return sent;
+    })();
+    await afterReply(c, work);
+    const sent = await work;
     if (!sent) return c.json({ error: 'The email could not be sent. Nothing was changed. Try again.' }, 502);
     return c.json({ success: true, status: 'pending', owners: links.length, sent });
 });
