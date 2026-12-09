@@ -171,19 +171,27 @@ r = await ask('boss+x@bytesfx.com');
 ok('nothing above made a client it should not have', [...CS.mp.keys()].sort().join() === 'client:amy-5678,client:bob-1234,client:gus-1234,client:old-1', [...CS.mp.keys()].sort().join());
 
 // ── Which spellings are one mailbox: only where the provider says so ────────
-// A tag (name+tag@) reaches name@ at Gmail, Proton, Fastmail and Yandex: their own help pages say so.
-// Anywhere else name+tag@ may be another person's mailbox, so the address is kept whole: dropping the
-// tag would let one person use up another's one sign-up.
+// A tag (name+tag@) reaches name@ at Gmail, Proton, Fastmail, Yandex and Outlook.com: their own help
+// pages say so. Anywhere else name+tag@ may be another person's mailbox, so the address is kept whole:
+// dropping the tag would let one person use up another's one sign-up.
 r = await signUp('pat@corp.test', 'pat-1234');
 ok('(a sign-up on a business domain worked)', r.st === 200, `${r.st} ${JSON.stringify(r.j)}`);
 r = await ask('pat+shop@corp.test');
 ok('on any other domain, a tag makes another mailbox, which may sign up', r.st === 200 && r.mails === 1 && /create your BytesFX chatbot/i.test(sent.at(-1).subject), `${r.st} ${JSON.stringify(r.j)}`);
 r = await signUp('quin+team@corp.test', 'quin-1234');
 ok('and a tagged sign-up does not use up the address without the tag', r.st === 200 && fresh(await ask('quin@corp.test')) && marks().includes('quin+team@corp.test'), `${r.st} ${marks()}`);
-r = await signUp('ray@outlook.com', 'ray-1234');
-ok('a provider that does not document it is treated like any other domain', r.st === 200 && fresh(await ask('ray+shop@outlook.com')), `${r.st}`);
+// Microsoft's Outlook.com page names outlook.com only, so its other domains are kept whole
+r = await signUp('ray@hotmail.com', 'ray-1234');
+ok('a provider that does not document it is treated like any other domain', r.st === 200 && fresh(await ask('ray+shop@hotmail.com')), `${r.st}`);
+// A tagged Outlook.com sign-up uses up the mailbox: another tag, or none, is the same inbox
+r = await signUp('val+1@outlook.com', 'val-1234');
+ok('(a tagged Outlook.com sign-up worked, marked under the untagged form)', r.st === 200 && marks().includes('val@outlook.com') && !marks().includes('val+1@outlook.com'), `${r.st} ${marks()}`);
+for (const email of ['val+2@outlook.com', 'val@outlook.com']) {
+  const again = await ask(email);
+  ok(`after val+1@outlook.com signed up, ${email} is the same mailbox and is refused`, toldByEmail(again, email), `${reply(again)} ${sent.at(-1)?.subject}`);
+}
 let n = 0;
-for (const domain of ['gmail.com', 'googlemail.com', 'proton.me', 'protonmail.com', 'protonmail.ch', 'pm.me', 'fastmail.com', 'fastmail.fm', 'yandex.com', 'yandex.ru']) {
+for (const domain of ['gmail.com', 'googlemail.com', 'proton.me', 'protonmail.com', 'protonmail.ch', 'pm.me', 'fastmail.com', 'fastmail.fm', 'yandex.com', 'yandex.ru', 'outlook.com']) {
   const name = `tess${++n}`;
   r = await signUp(`${name}@${domain}`, `tess-${1000 + n}`);
   const tagged = await ask(`${name}+shop@${domain}`);
