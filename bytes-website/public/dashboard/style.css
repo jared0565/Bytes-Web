@@ -2021,3 +2021,71 @@ body.light-mode .mail-banner { --mb-bad: #b02e2e; }
 .cb-mail-guide a:hover { text-decoration-thickness: 2px; }
 .cb-mail-guide a:active { opacity: 0.75; }
 .cb-mail-guide a:focus-visible { outline: 2px solid var(--cb-1); outline-offset: 2px; border-radius: 2px; }
+
+/* ── Account settings (account.js): your own profile, security and preferences ──
+   Built from the dashboard's own cards, buttons and colours (owner ruling 2026-12-09). */
+#account-view, #setup-2fa-codes { --cl-1: #3987e5; --cl-line: var(--glass-border); --cl-soft: rgba(255, 255, 255, 0.04); }
+body.light-mode #account-view, body.light-mode #setup-2fa-codes { --cl-1: #2a78d6; --cl-soft: rgba(15, 23, 42, 0.05); }
+.acc-wrap { display: flex; flex-direction: column; gap: 1.25rem; max-width: 760px; }
+.acc-card { padding: 1.75rem; }
+.acc-card[hidden], .acc-row[hidden], .acc-sub[hidden], #setup-2fa-codes[hidden] { display: none; }
+.acc-title { margin: 0 0 1.25rem; }
+.acc-note { color: var(--text-secondary); margin: 0; }
+.acc-label { display: block; font-size: 0.82rem; font-weight: 600; color: var(--text-primary); margin-bottom: 0.35rem; }
+.acc-label .acc-hint { display: block; font-weight: 400; margin: 0.15rem 0 0; }
+.acc-value { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
+.acc-value p { margin: 0 0 0.6rem; }
+.acc-hint { font-size: 0.76rem; color: var(--text-secondary); margin: 0.35rem 0 0; line-height: 1.5; }
+.acc-status { font-size: 0.8rem; color: var(--success); margin: 0.4rem 0 0; min-height: 0; }
+.acc-status:empty, .acc-error:empty { display: none; }
+.acc-error { margin: 0.4rem 0 0; }
+.acc-row { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 0.5rem 1.25rem; padding: 1rem 0; border-top: 1px solid var(--glass-border); }
+.acc-row:first-of-type { border-top: 0; padding-top: 0; }
+.acc-row .acc-label { margin: 0; }
+.acc-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.acc-inline { display: flex; gap: 0.5rem; align-items: stretch; }
+.acc-inline input { flex: 1 1 auto; min-width: 0; }
+.acc-inline .btn { width: auto; flex: 0 0 auto; padding-inline: 1.25rem; }
+.acc-sub { margin-top: 0.9rem; padding: 1rem 1.1rem; border: 1px solid var(--glass-border); border-radius: 12px; background: var(--cl-soft); display: flex; flex-direction: column; gap: 0.6rem; }
+.acc-sub p { margin: 0; font-size: 0.85rem; line-height: 1.55; }
+.acc-sub label { font-size: 0.8rem; color: var(--text-secondary); }
+.acc-sub .btn { width: auto; }
+
+/* The photo: a circle, the initials when there is none */
+.acc-photo-row { display: flex; gap: 1.25rem; align-items: center; margin-bottom: 1.25rem; }
+.acc-photo { width: 72px; height: 72px; border-radius: 50%; flex: 0 0 auto; overflow: hidden; display: grid; place-items: center;
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.35), rgba(57, 135, 229, 0.25)); border: 1px solid var(--glass-border); }
+.acc-photo img { width: 100%; height: 100%; object-fit: cover; }
+.acc-photo img[hidden], .acc-photo span[hidden] { display: none; }
+.acc-photo span { font-size: 1.4rem; font-weight: 600; color: var(--text-primary); }
+.acc-photo-actions { display: flex; flex-direction: column; gap: 0.4rem; align-items: flex-start; }
+
+/* Quiet text buttons ("Use my Google or LinkedIn photo") */
+.acc-link { font: inherit; font-size: 0.78rem; background: none; border: 0; padding: 0.15rem 0; color: var(--text-secondary); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; align-self: flex-start; transition: color 0.15s ease; }
+.acc-link:hover { color: var(--text-primary); }
+.acc-link:active { opacity: 0.7; }
+.acc-link:focus-visible { outline: 2px solid var(--cl-1); outline-offset: 2px; border-radius: 2px; }
+
+/* Recovery codes: two columns of monospace codes */
+.acc-codes-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.35rem 1.5rem; margin: 0.25rem 0 0.5rem; padding-left: 1.5rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.95rem; letter-spacing: 0.06em; }
+.acc-qr { border: 6px solid #fff; border-radius: 8px; background: #fff; align-self: flex-start; }
+.acc-key { display: block; background: var(--cl-soft); border: 1px solid var(--glass-border); padding: 0.45rem 0.6rem; border-radius: 6px; font-size: 0.78rem; word-break: break-all; }
+
+/* Theme: a two-way switch */
+.acc-segment { display: inline-flex; border: 1px solid var(--glass-border); border-radius: 999px; padding: 3px; gap: 3px; justify-self: start; }
+.acc-segment button { font: inherit; font-size: 0.8rem; padding: 0.4rem 1rem; border-radius: 999px; border: 0; background: none; color: var(--text-secondary); cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; }
+.acc-segment button:hover { color: var(--text-primary); }
+.acc-segment button:active { transform: scale(0.97); }
+.acc-segment button[aria-pressed="true"] { background: var(--cl-soft); color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--glass-border); }
+.acc-segment button:focus-visible { outline: 2px solid var(--cl-1); outline-offset: 2px; }
+
+@media (max-width: 640px) {
+    .acc-card { padding: 1.25rem; }
+    .acc-row { grid-template-columns: minmax(0, 1fr); }
+    .acc-inline { flex-wrap: wrap; }
+    .acc-inline .btn { flex: 1 1 auto; }
+    .acc-codes-list { grid-template-columns: minmax(0, 1fr); }
+}
+/* The profile's labels read as the form's labels; a disabled Save looks disabled */
+.acc-card .form-group .acc-label { color: var(--text-secondary); font-size: 0.9rem; font-weight: 400; margin-bottom: 0.5rem; }
+#account-view .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; transform: none; }
