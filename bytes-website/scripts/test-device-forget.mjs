@@ -17,7 +17,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const dash = (f) => readFileSync(join(here, '..', 'public', 'dashboard', f), 'utf8');
 
 const NOTICE_TITLE = 'Device forgotten';
-const NOTICE_TEXT = 'This device was forgotten. Your next sign-in will ask for your 2FA code.';
+const NOTICE_TEXT = 'This device was forgotten. If two-factor authentication is on, your next sign-in will ask for your code.'; // true whether 2FA is on or off (a client can turn it off)
 const FAILED = 'This device could not be forgotten. Check your connection and try again.';
 const TOKEN = '11111111-2222-4333-8444-555555555555';
 

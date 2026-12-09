@@ -47,7 +47,7 @@ const loginBtn = document.getElementById('login-btn');
 const adminKeyInput = document.getElementById('admin-key-input');
 const loginError = document.getElementById('login-error');
 // The sign-in link screen is built in signin-link.js (see modules.js) from this page's own pieces
-const { showLoginNotice, wireLoginNotice, wireSigninLinkForm, showEmailSignin } = makeSigninLink({ document, window, fetch, setTimeout, API_BASE, loginError, loginNonce });
+const { showLoginNotice, wireLoginNotice, wireSigninLinkForm, showEmailSignin } = makeSigninLink({ document, window, fetch, setTimeout, API_BASE, loginError, loginNonce, localStorage, showVerify: show2faVerify });
 // "Forget this device" (the admin's 30-day 2FA trust), from the avatar menu and the login screen: device-forget.js
 const deviceForget = makeDeviceForget({
     document, localStorage, sessionStorage, location, apiFetch, API_BASE, showLoginNotice, loginError,
@@ -315,6 +315,7 @@ wireSigninLinkForm();
 // --- 2FA: Verify existing TOTP (returning member) ---
 function show2faVerify(pid) {
     document.getElementById('social-login-section').style.display = 'none';
+    document.getElementById('email-signin-section').style.display = 'none'; // an emailed link can lead here
     document.getElementById('verify-2fa-section').style.display = 'block';
 
     const counterEl = document.getElementById('attempt-counter');

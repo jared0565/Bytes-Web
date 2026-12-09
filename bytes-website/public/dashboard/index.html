@@ -976,6 +976,7 @@
                             <div class="acc-value">
                                 <p id="acc-2fa-state"></p>
                                 <div class="acc-actions">
+                                    <button type="button" id="acc-2fa-on" class="cl-btn" hidden>Turn on</button>
                                     <button type="button" id="acc-2fa-create" class="cl-btn" hidden>Create recovery codes</button>
                                     <button type="button" id="acc-2fa-new" class="cl-btn" hidden>New recovery codes</button>
                                     <button type="button" id="acc-2fa-replace" class="cl-btn" hidden>Replace authenticator</button>
@@ -990,6 +991,20 @@
                                     </div>
                                 </div>
                                 <p id="acc-2fa-error" class="error acc-error" role="alert"></p>
+                                <p id="acc-2fa-status" class="acc-status" role="status"></p>
+                                <div id="acc-enable" class="acc-sub" hidden>
+                                    <p>Scan this with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password or similar), or enter the key.</p>
+                                    <img id="acc-enable-qr" alt="QR code for your authenticator app" width="160" height="160" class="acc-qr">
+                                    <code id="acc-enable-secret" class="acc-key"></code>
+                                    <a id="acc-enable-link" class="acc-link" href="#">On this phone? Open it in your authenticator app</a>
+                                    <label for="acc-enable-code">The 6-digit code your app now shows</label>
+                                    <input type="text" id="acc-enable-code" maxlength="6" inputmode="numeric" autocomplete="one-time-code" aria-describedby="acc-enable-error">
+                                    <p id="acc-enable-error" class="error acc-error" role="alert"></p>
+                                    <div class="acc-actions">
+                                        <button type="button" id="acc-enable-confirm" class="btn btn-primary">Turn on</button>
+                                        <button type="button" id="acc-enable-cancel" class="cl-btn">Cancel</button>
+                                    </div>
+                                </div>
                                 <div id="acc-replace" class="acc-sub" hidden>
                                     <p>Scan this with the authenticator app on your new phone, or enter the key.</p>
                                     <img id="acc-replace-qr" alt="QR code for your new authenticator" width="160" height="160" class="acc-qr">

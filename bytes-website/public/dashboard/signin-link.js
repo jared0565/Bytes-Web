@@ -89,8 +89,17 @@ export function makeSigninLink(page) {
             btn.disabled = true;
             btn.textContent = 'Signing in…';
             try {
-                const res = await fetch(`${API_BASE}/api/auth/email-signin`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, nonce: loginNonce(true) }) });
+                // A remembered device skips the 2FA code, as it does for Google and LinkedIn (read with care:
+                // a page without storage still signs in)
+                const trustToken = page.localStorage?.getItem('bytes_device_trust') || '';
+                const res = await fetch(`${API_BASE}/api/auth/email-signin`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, nonce: loginNonce(true), trustToken }) });
                 const data = await res.json().catch(() => ({}));
+                // With 2FA on, the code screen comes next (the link is spent; the code finishes the sign-in)
+                if (res.ok && data.step === 'verify-2fa' && data.pid && typeof page.showVerify === 'function') {
+                    section.style.display = 'none';
+                    page.showVerify(data.pid);
+                    return;
+                }
                 // 401: the link was used up or its owner has no chatbot any more
                 if (res.status === 401 || (!data.sessionGrant && !data.error)) return expired();
                 if (!res.ok || !data.sessionGrant) return back('Could not sign in', data.error);

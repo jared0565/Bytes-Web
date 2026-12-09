@@ -358,9 +358,9 @@ const EXPIRED_TITLE = 'This link has expired';
 const EXPIRED_TEXT = 'Sign-in links work once and last 15 minutes. Enter your email address below and choose "Email me a sign-in link" to get a new one.';
 const EXPIRED_LINE = 'This sign-in link has expired or was already used. Ask for a new one below.';
 const TOKEN = '00000000-0000-4000-8000-000000000000';
-function openedLink({ check, signin = answer(200, { success: true, sessionGrant: 'g' }), dialogs = true }) {
-  const calls = [];
-  const fetch = async (url) => { calls.push(url); return (url.endsWith('/api/email-link/check') ? check : signin)(); };
+function openedLink({ check, signin = answer(200, { success: true, sessionGrant: 'g' }), dialogs = true, localStorage, showVerify }) {
+  const calls = [], bodies = [];
+  const fetch = async (url, opts = {}) => { calls.push(url); bodies.push(opts.body ? JSON.parse(opts.body) : null); return (url.endsWith('/api/email-link/check') ? check : signin)(); };
   const loginError = element();
   const els = new Map();
   const byId = (id) => {
@@ -375,11 +375,12 @@ function openedLink({ check, signin = answer(200, { success: true, sessionGrant:
   const screen = makeSigninLink({
     document: { getElementById: byId }, fetch, setTimeout: () => {}, API_BASE: 'API', loginError, loginNonce: () => 'n',
     window: { location: { pathname: '/dashboard/', replace: (u) => replaced.push(u) } },
+    ...(localStorage && { localStorage }), ...(showVerify && { showVerify }),
   });
   screen.wireLoginNotice();
   const open = () => screen.showEmailSignin(TOKEN);
   const press = () => byId('email-signin-confirm').listeners.click();
-  return { byId, loginError, calls, replaced, open, press };
+  return { byId, loginError, calls, bodies, replaced, open, press };
 }
 const shut = () => () => { throw new TypeError('Failed to fetch'); };
 
@@ -480,7 +481,7 @@ test('the page hands the Bot Mode notes and the sign-in link screen to main.js',
 });
 
 test('main.js builds the sign-in link screen from the module, before the code that opens a link runs', () => {
-  const made = source.search(/^const \{ showLoginNotice, wireLoginNotice, wireSigninLinkForm, showEmailSignin \} = makeSigninLink\(\{ document, window, fetch, setTimeout, API_BASE, loginError, loginNonce \}\);\r?$/m);
+  const made = source.search(/^const \{ showLoginNotice, wireLoginNotice, wireSigninLinkForm, showEmailSignin \} = makeSigninLink\(\{ document, window, fetch, setTimeout, API_BASE, loginError, loginNonce, localStorage, showVerify: show2faVerify \}\);\r?$/m);
   assert.ok(made !== -1, 'main.js does not build the screen from makeSigninLink');
   assert.ok(made < source.indexOf('showEmailSignin(emailSignin)'), 'the screen must exist before a link is opened');
   assert.match(source, /^wireLoginNotice\(\);\r?$/m);
@@ -565,4 +566,39 @@ test('Default models: nothing is saved while the model list has not loaded', () 
   const handler = source.slice(start, source.indexOf("apiFetch(`${API_BASE}/api/admin/models`, { method: 'POST'", start));
   assert.match(handler, /Object\.values\(PM_SELECTS\)\.some\(id => !PM\(id\)\.dataset\.filled\)/, 'the save checks that every picker was filled from the list');
   assert.match(handler, /return;/, 'and stops before posting');
+});
+
+// ── PR 2: with 2FA on, an emailed link leads to the code screen ──
+const linkStore = (v) => ({ getItem: (k) => (k === 'bytes_device_trust' ? v : null) });
+test('Opened link: "Sign in" sends this browser\'s remembered-device token, so a remembered device skips the code', async () => {
+  const f = openedLink({ check: answer(200, { kind: 'signin', email: 'o***@example.com' }), localStorage: linkStore(TOKEN) });
+  await f.open(); await f.press();
+  assert.equal(f.bodies.at(-1).trustToken, TOKEN);
+  assert.equal(f.replaced.length, 1, 'a grant still signs in');
+});
+
+test('Opened link: with 2FA on, the reply leads to the code screen, not to "expired"', async () => {
+  const opened = [];
+  const f = openedLink({ check: answer(200, { kind: 'signin', email: 'o***@example.com' }), signin: answer(200, { success: true, step: 'verify-2fa', pid: 'p-1' }), showVerify: (pid) => opened.push(pid) });
+  await f.open(); await f.press();
+  assert.deepEqual(opened, ['p-1']);
+  assert.equal(f.byId('link-sent').open, false, 'no "expired" notice');
+  assert.equal(f.replaced.length, 0, 'no grant to redeem');
+  assert.equal(f.byId('email-signin-section').style.display, 'none');
+});
+
+test('Opened link: a page with no stored token still says "expired" on a used link, and a reply with nothing in it is "expired"', async () => {
+  let f = openedLink({ check: answer(200, { kind: 'signin', email: 'o***@example.com' }), signin: answer(401, { error: 'x' }) });
+  await f.open(); await f.press();
+  assert.equal(f.byId('link-sent-title').textContent, EXPIRED_TITLE);
+  assert.equal(f.bodies.at(-1).trustToken, '');
+  f = openedLink({ check: answer(200, { kind: 'signin', email: 'o***@example.com' }), signin: answer(200, {}) });
+  await f.open(); await f.press();
+  assert.equal(f.byId('link-sent-title').textContent, EXPIRED_TITLE);
+});
+
+test('the code screen hides the emailed-link section too when it opens', () => {
+  const at = source.indexOf('function show2faVerify(pid) {');
+  assert.ok(at > 0);
+  assert.match(source.slice(at, at + 400), /getElementById\('email-signin-section'\)/);
 });

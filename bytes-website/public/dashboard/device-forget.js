@@ -11,7 +11,7 @@
 const TRUST_KEY = 'bytes_device_trust';
 const FLAG_KEY = 'device_forgotten';
 const NOTICE_TITLE = 'Device forgotten';
-const NOTICE_TEXT = 'This device was forgotten. Your next sign-in will ask for your 2FA code.';
+const NOTICE_TEXT = 'This device was forgotten. If two-factor authentication is on, your next sign-in will ask for your code.'; // true whether 2FA is on or off
 const FAILED = 'This device could not be forgotten. Check your connection and try again.';
 
 export function makeDeviceForget(page) {

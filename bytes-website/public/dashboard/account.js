@@ -179,6 +179,12 @@ export function makeAccountPage(page) {
     function render2fa() {
         const tf = me.twoFactor || {};
         const admin = me.role === 'admin';
+        // The server could not read it (see /api/auth/me): say so rather than guess "Off"
+        if (tf.unknown) {
+            el('acc-2fa-state').textContent = "Couldn't load your two-factor status. Reload the page.";
+            for (const id of ['acc-2fa-on', 'acc-2fa-create', 'acc-2fa-new', 'acc-2fa-replace', 'acc-2fa-off']) el(id).hidden = true;
+            return;
+        }
         let state;
         if (!tf.enabled) state = admin ? 'Not set up yet' : 'Off';
         else {
@@ -189,7 +195,9 @@ export function makeAccountPage(page) {
         el('acc-2fa-create').hidden = !(tf.enabled && !tf.recoveryLeft);
         el('acc-2fa-new').hidden = !(tf.enabled && tf.recoveryLeft > 0);
         el('acc-2fa-replace').hidden = !tf.enabled;
-        el('acc-2fa-off').hidden = true; // turning 2FA off is for clients, in the next release; never for admins
+        // A client turns it on and off here; an admin's is required, and set up at sign-in
+        el('acc-2fa-on').hidden = admin || !!tf.enabled;
+        el('acc-2fa-off').hidden = admin || !tf.enabled;
     }
 
     const codesPanel = makeCodesPanel(page, { panel: 'acc-codes', list: 'acc-codes-list', copy: 'acc-codes-copy', download: 'acc-codes-download', done: 'acc-codes-done' });
@@ -199,7 +207,11 @@ export function makeAccountPage(page) {
         codesPanel.show(codes);
     }
 
-    function askCode() {
+    // The one code box serves "new recovery codes" and "turn off": what it does is set when it opens
+    let codeFor = 'codes';
+    function askCode(purpose = 'codes') {
+        codeFor = purpose;
+        el('acc-2fa-status').textContent = '';
         el('acc-2fa-error').textContent = '';
         el('acc-2fa-code').value = '';
         el('acc-2fa-code-form').hidden = false;
@@ -212,6 +224,55 @@ export function makeAccountPage(page) {
             if (!r.ok) { el('acc-2fa-error').textContent = r.data.error || OFFLINE; return; }
             el('acc-2fa-code-form').hidden = true;
             showCodes(r.data.codes || []);
+        } catch { el('acc-2fa-error').textContent = OFFLINE; }
+    }
+
+    // ── A client turns 2FA on (a recent sign-in, then a code from the new app) and off (a current code) ──
+    async function enableStart() {
+        el('acc-2fa-error').textContent = ''; el('acc-2fa-status').textContent = '';
+        try {
+            const r = await send('POST', '/api/account/2fa/enable/start', {});
+            if (r.status === 403 && r.data.reauth) { askReauth(r.data.error); return; }
+            if (!r.ok) { el('acc-2fa-error').textContent = r.data.error || OFFLINE; return; }
+            el('acc-enable-qr').src = (await page.renderQr(r.data.uri)) || '';
+            el('acc-enable-secret').textContent = r.data.secret || '';
+            el('acc-enable-link').href = r.data.uri || '';
+            el('acc-enable-code').value = ''; el('acc-enable-error').textContent = '';
+            el('acc-enable').hidden = false;
+            el('acc-enable-code').focus();
+        } catch { el('acc-2fa-error').textContent = OFFLINE; }
+    }
+    function closeEnable() {
+        el('acc-enable').hidden = true;
+        el('acc-enable-secret').textContent = ''; el('acc-enable-qr').src = ''; el('acc-enable-link').href = '#';
+    }
+    async function enableConfirm(code) {
+        el('acc-enable-error').textContent = '';
+        try {
+            const r = await send('POST', '/api/account/2fa/enable/confirm', { code });
+            if (r.status === 403 && r.data.reauth) { closeEnable(); askReauth(r.data.error); return; }
+            if (!r.ok) { el('acc-enable-error').textContent = r.data.error || OFFLINE; return; }
+            closeEnable();
+            me.twoFactor = { ...me.twoFactor, enabled: true };
+            showCodes(r.data.codes || []);
+            // Turning it on ends every remembered device: ask again, and let the avatar menu follow
+            await refreshDevice();
+            page.onDeviceChanged?.();
+        } catch { el('acc-enable-error').textContent = OFFLINE; }
+    }
+    async function disable(code) {
+        el('acc-2fa-error').textContent = '';
+        try {
+            const r = await send('POST', '/api/account/2fa/disable', { code });
+            if (!r.ok) { el('acc-2fa-error').textContent = r.data.error || OFFLINE; return; }
+            el('acc-2fa-code-form').hidden = true;
+            me.twoFactor = { ...me.twoFactor, enabled: false, recoveryLeft: 0 };
+            render2fa();
+            el('acc-2fa-status').textContent = 'Two-factor auth is off.';
+            // Nothing is remembered any more: this browser's trust is ended too, so no notice claims otherwise
+            localStorage.removeItem('bytes_device_trust');
+            await refreshDevice();
+            page.onDeviceChanged?.();
         } catch { el('acc-2fa-error').textContent = OFFLINE; }
     }
 
@@ -275,9 +336,16 @@ export function makeAccountPage(page) {
     el('acc-photo-input').addEventListener('change', (e) => { const f = e.target.files?.[0]; e.target.value = ''; return uploadPhoto(f); });
     el('acc-photo-remove').addEventListener('click', removePhoto);
     el('acc-photo-reset').addEventListener('click', () => resetFromProvider('photo'));
-    el('acc-2fa-create').addEventListener('click', askCode);
-    el('acc-2fa-new').addEventListener('click', askCode);
-    el('acc-2fa-code-submit').addEventListener('click', () => newRecoveryCodes(el('acc-2fa-code').value.trim()));
+    el('acc-2fa-create').addEventListener('click', () => askCode('codes'));
+    el('acc-2fa-new').addEventListener('click', () => askCode('codes'));
+    el('acc-2fa-off').addEventListener('click', () => askCode('off'));
+    el('acc-2fa-code-submit').addEventListener('click', () => {
+        const code = el('acc-2fa-code').value.trim();
+        return codeFor === 'off' ? disable(code) : newRecoveryCodes(code);
+    });
+    el('acc-2fa-on').addEventListener('click', enableStart);
+    el('acc-enable-confirm').addEventListener('click', () => enableConfirm(el('acc-enable-code').value.trim()));
+    el('acc-enable-cancel').addEventListener('click', closeEnable);
     el('acc-2fa-code-cancel').addEventListener('click', () => { el('acc-2fa-code-form').hidden = true; });
     el('acc-2fa-replace').addEventListener('click', replaceStart);
     el('acc-replace-confirm').addEventListener('click', () => replaceConfirm(el('acc-replace-old').value.trim(), el('acc-replace-new').value.trim()));
@@ -304,7 +372,8 @@ export function makeAccountPage(page) {
             : 'Google or LinkedIn with this email, or a sign-in link sent to it.';
         showPhoto(me.picture);
         render2fa();
-        for (const id of ['acc-2fa-code-form', 'acc-replace', 'acc-reauth']) el(id).hidden = true;
+        for (const id of ['acc-2fa-code-form', 'acc-replace', 'acc-reauth', 'acc-enable']) el(id).hidden = true;
+        el('acc-2fa-status').textContent = '';
         codesPanel.hide();
     }
 
@@ -317,5 +386,5 @@ export function makeAccountPage(page) {
         await refreshDevice();
     }
 
-    return { open, render, saveName, uploadPhoto, removePhoto, newRecoveryCodes, replaceStart, replaceConfirm, refreshDevice };
+    return { open, render, saveName, uploadPhoto, removePhoto, newRecoveryCodes, replaceStart, replaceConfirm, refreshDevice, enableStart, enableConfirm, disable };
 }
