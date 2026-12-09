@@ -379,3 +379,63 @@ let raced;
 try { raced = await signIn(); } catch (err) { raced = { threw: String(err?.message || err) }; }
 const raceRow = db.prepare("SELECT id FROM users WHERE email = 'race@shop.test'").get();
 ok('M8: a Google sign-in racing another sign-up for its address uses that record', !!raced.grant && grantOf(raced.grant)?.userId === raceRow?.id && interpose === null, `${JSON.stringify(raced)} ${JSON.stringify(raceRow)}`);
+
+// ── M5: photo uploads: an exact hourly limit, and no photo left in the store that nothing names ──
+{
+db.exec("INSERT INTO users (id, social_id, provider, email, name, picture) VALUES (40, 'burst@shop.test', 'email', 'burst@shop.test', 'Bo', '')");
+const bo = await session({ role: 'client', clientId: 'c_shop', userId: 40 }, 'sid-bo');
+const avatarKeyOfTest = (p) => { const m = /\/api\/avatar\/([0-9a-f-]{36})$/.exec(p || ''); return m ? `avatars/${m[1]}` : null; };
+// 19 uploads this hour; two more arrive at once and both read the count before either writes it
+kv.set('avatar-up:40', { value: '19' });
+db.exec(`CREATE TABLE IF NOT EXISTS avatar_uploads (user_id INTEGER PRIMARY KEY, window_start INTEGER NOT NULL, n INTEGER NOT NULL);
+    INSERT OR REPLACE INTO avatar_uploads (user_id, window_start, n) VALUES (40, ${Date.now()}, 19)`);
+const realGet = KV.get, gate = [];
+KV.get = async (k) => { const v = await realGet(k); if (String(k).startsWith('avatar-up:')) await new Promise(r => { gate.push(r); if (gate.length === 2) gate.forEach(f => f()); }); return v; };
+const pair = await Promise.race([Promise.all([0, 1].map(i => upload(png(i), 'image/png', String(png(i).length), bo))), new Promise(r => setTimeout(() => r(null), 3000))]);
+KV.get = realGet; gate.forEach(f => f());
+const pairCodes = (pair || []).map(([x]) => x);
+ok('M5: two uploads at once at 19 this hour: one goes through, one is refused by the limit', pairCodes.sort().join() === '200,429', pairCodes.join());
+
+// An upload lands between this upload reading the photo and replacing it: the landed one is not left behind
+const landed1 = '00000000-0000-4000-8000-0000000000cc';
+const keysBefore = new Set(files.keys());
+interpose = { match: /UPDATE users SET picture = \?, picture_locked = 1/, fn: () => {
+    const was = avatarKeyOfTest(userRow(40).picture); if (was) files.delete(was);
+    files.set(`avatars/${landed1}`, { body: png(5), type: 'image/png' });
+    db.prepare('UPDATE users SET picture = ? WHERE id = 40').run(`https://api.test/api/avatar/${landed1}`);
+} };
+db.exec('DELETE FROM avatar_uploads WHERE user_id = 40'); kv.delete('avatar-up:40');
+let [fst] = await upload(png(6), 'image/png', String(png(6).length), bo);
+interpose = null;
+const newKeys = [...files.keys()].filter(k => !keysBefore.has(k));
+ok('M5: an upload landing at the same moment is not left in the store; the later one is the photo', fst === 200 && !files.has(`avatars/${landed1}`) && newKeys.length === 1 && newKeys[0] === avatarKeyOfTest(userRow(40).picture), `${fst} ${newKeys} ${userRow(40).picture}`);
+
+// The database fails after the photo was stored: the photo is not left behind
+const before500 = files.size;
+const cleo40 = await session({ role: 'client', clientId: 'c_shop', userId: 9 }, 'sid-cleo-m5');
+failNext = /UPDATE users SET picture = \?/;
+let fj;
+[fst, fj] = await upload(png(1), 'image/png', String(png(1).length), cleo40);
+failNext = null;
+ok('M5: a database fault after storing the photo removes it again', fst === 500 && files.size === before500, `${fst} ${JSON.stringify(fj)} ${files.size} vs ${before500}`);
+
+// Remove photo while an upload lands: the uploaded one is not left behind either
+[fst] = await upload(png(2), 'image/png', String(png(2).length), cleo40);
+const oldKey = avatarKeyOfTest(userRow(9).picture);
+const landedId = '00000000-0000-4000-8000-0000000000bb';
+interpose = { match: /UPDATE users SET picture = ''/, fn: () => {
+    files.delete(oldKey); files.set(`avatars/${landedId}`, { body: png(3), type: 'image/png' });
+    db.prepare('UPDATE users SET picture = ? WHERE id = 9').run(`https://api.test/api/avatar/${landedId}`);
+} };
+[fst] = await call('DELETE', '/api/account/photo', null, cleo40);
+interpose = null;
+ok('M5: Remove photo while an upload lands clears it and leaves neither photo in the store', fst === 200 && userRow(9).picture === '' && !files.has(`avatars/${landedId}`) && !files.has(oldKey), `${fst} ${JSON.stringify(userRow(9).picture)} ${files.has(`avatars/${landedId}`)}`);
+
+// "Use my Google photo", then a Google sign-in: the uploaded photo it replaces is deleted
+[fst] = await upload(png(4), 'image/png', String(png(4).length), cleo40);
+const uploadedKey = avatarKeyOfTest(userRow(9).picture);
+await call('PUT', '/api/account/profile', { resetPhoto: true }, cleo40);
+google = { id: 'g-client', email: 'client@shop.test', verified_email: true, name: 'Cleo Client', picture: 'https://g/fresh' };
+await signIn();
+ok('M5: the Google photo replacing an uploaded one deletes the uploaded one', userRow(9).picture === 'https://g/fresh' && !!uploadedKey && !files.has(uploadedKey), `${userRow(9).picture} ${uploadedKey} ${files.has(uploadedKey)}`);
+}

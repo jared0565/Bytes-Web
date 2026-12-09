@@ -2125,6 +2125,17 @@ function cleanName(v) {
     if (BAD_NAME_CHARS.test(name)) return { error: 'Your name has a character that cannot be used.' };
     return { name };
 }
+// Sets a user's photo (locked: chosen in Account settings) only from the one just read, so two changes at once
+// cannot both think they replaced the same photo. Returns the photo it replaced ('' for none), or null when
+// it kept changing (three tries)
+async function setPicture(env, userId, picture) {
+    for (let i = 0; i < 3; i++) {
+        const before = (await env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(userId).first())?.picture ?? null;
+        const r = await env.DB.prepare('UPDATE users SET picture = ?, picture_locked = 1 WHERE id = ? AND picture IS ?').bind(picture, userId, before).run();
+        if (r.meta.changes === 1) return before || '';
+    }
+    return null;
+}
 const avatarKeyOf = (picture) => { const m = /\/api\/avatar\/([0-9a-f-]{36})$/.exec(picture || ''); return m && AVATAR_RE.test(m[1]) ? `avatars/${m[1]}` : null; };
 const accountUser = (c) => { const u = c.get('user') || {}; return u.userId ? u : null; };
 
@@ -2155,22 +2166,35 @@ app.put('/api/account/photo', requireAuth, async (c) => {
     const len = c.req.header('Content-Length');
     if (!len || !/^\d+$/.test(len)) return c.json({ error: 'Choose a photo to upload.' }, 411);
     if (Number(len) > AVATAR_MAX) return c.json({ error: 'That photo is too large. Choose one under 2 MB.' }, 413);
-    // R2 writes cost money: at most 20 uploads an hour for one account
-    const rl = `avatar-up:${user.userId}`;
-    const count = parseInt(await c.env.OAUTH_TOKENS.get(rl) || '0', 10);
-    if (count >= 20) return c.json({ error: 'Too many photo uploads. Try again in an hour.' }, 429);
-    await c.env.OAUTH_TOKENS.put(rl, String(count + 1), { expirationTtl: 3600 });
+    await ensureAccountSchema(c.env);
+    // R2 writes cost money: at most 20 uploads an hour for one account, reserved in one statement so uploads
+    // sent at once cannot get past it (no row back: the hour's 20 are used)
+    const now = Date.now(), hourAgo = now - 3600 * 1000;
+    const slot = await c.env.DB.prepare(`INSERT INTO avatar_uploads (user_id, window_start, n) VALUES (?, ?, 1)
+        ON CONFLICT(user_id) DO UPDATE SET n = CASE WHEN window_start <= ? THEN 1 ELSE n + 1 END,
+            window_start = CASE WHEN window_start <= ? THEN ? ELSE window_start END
+        WHERE window_start <= ? OR n < 20 RETURNING n`).bind(user.userId, now, hourAgo, hourAgo, now, hourAgo).first();
+    if (!slot) return c.json({ error: 'Too many photo uploads. Try again in an hour.' }, 429);
     const bytes = new Uint8Array(await c.req.arrayBuffer());
     if (bytes.length > AVATAR_MAX) return c.json({ error: 'That photo is too large. Choose one under 2 MB.' }, 413);
     const type = sniffImage(bytes);
     if (!type) return c.json({ error: 'Use a JPG, PNG or WebP photo.' }, 400);
-    await ensureAccountSchema(c.env);
-    const before = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(user.userId).first();
-    const id = crypto.randomUUID();
-    await c.env.FILES.put(`avatars/${id}`, bytes, { httpMetadata: { contentType: type } });
+    const id = crypto.randomUUID(), key = `avatars/${id}`;
+    await c.env.FILES.put(key, bytes, { httpMetadata: { contentType: type } });
     const picture = `${new URL(c.req.url).origin}/api/avatar/${id}`;
-    await c.env.DB.prepare('UPDATE users SET picture = ?, picture_locked = 1 WHERE id = ?').bind(picture, user.userId).run();
-    const old = avatarKeyOf(before?.picture);
+    // The photo is replaced only from the one that was read, so a photo another upload put there meanwhile
+    // is deleted rather than left in the store; the upload that writes last wins. If it cannot be saved, the
+    // new photo is deleted again
+    let replaced;
+    try { replaced = await setPicture(c.env, user.userId, picture); }
+    catch (err) { console.error('[Account] Photo not saved:', err?.message || err); }
+    if (replaced === undefined || replaced === null) {
+        await c.env.FILES.delete(key).catch(() => {});
+        return replaced === null
+            ? c.json({ error: 'Your photo changed at the same moment. Try again.' }, 409)
+            : c.json({ error: 'Could not save your photo. Try again.' }, 500);
+    }
+    const old = avatarKeyOf(replaced);
     if (old) await c.env.FILES.delete(old).catch(() => {});
     return c.json({ success: true, picture });
 });
@@ -2179,10 +2203,11 @@ app.delete('/api/account/photo', requireAuth, async (c) => {
     const user = accountUser(c);
     if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
     await ensureAccountSchema(c.env);
-    const before = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(user.userId).first();
-    // Locked too: "Remove photo" means initials, not the Google photo back at the next sign-in
-    await c.env.DB.prepare("UPDATE users SET picture = '', picture_locked = 1 WHERE id = ?").bind(user.userId).run();
-    const old = avatarKeyOf(before?.picture);
+    // Locked too: "Remove photo" means initials, not the Google photo back at the next sign-in. Cleared from
+    // the photo that was read, so one an upload put there meanwhile is the one deleted
+    const removed = await setPicture(c.env, user.userId, '');
+    if (removed === null) return c.json({ error: 'Your photo changed at the same moment. Try again.' }, 409);
+    const old = avatarKeyOf(removed);
     if (old && c.env.FILES) await c.env.FILES.delete(old).catch(() => {});
     return c.json({ success: true });
 });
@@ -2353,10 +2378,17 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 // fatal: a schema problem here must not end a sign-in.
                 try {
                     await ensureAccountSchema(c.env);
+                    const was = (await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(userRecord.id).first())?.picture || '';
                     await c.env.DB.prepare(`UPDATE users SET
                         picture = CASE WHEN picture_locked = 0 THEN COALESCE(NULLIF(?, ''), picture) ELSE picture END,
                         name = CASE WHEN name_locked = 0 THEN COALESCE(NULLIF(?, ''), name) ELSE name END WHERE id = ?`)
                         .bind(userData.picture || '', userData.name || '', userRecord.id).run();
+                    // An uploaded photo the provider's photo just replaced ("use my Google photo") is deleted
+                    const gone = avatarKeyOf(was);
+                    if (gone && c.env.FILES) {
+                        const now = (await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(userRecord.id).first())?.picture || '';
+                        if (now !== was) await c.env.FILES.delete(gone).catch(() => {});
+                    }
                 } catch (err) { accountSchemaReady = false; console.error('[OAuth] Profile refresh skipped:', err?.message || err); }
             }
         }
@@ -3348,6 +3380,8 @@ async function ensureAccountSchema(env) {
         recovery_json TEXT NOT NULL DEFAULT '[]', epoch INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0,
         signin_fails INTEGER NOT NULL DEFAULT 0, signin_paused_until INTEGER NOT NULL DEFAULT 0, pause_level INTEGER NOT NULL DEFAULT 0,
         inapp_fails INTEGER NOT NULL DEFAULT 0, inapp_paused_until INTEGER NOT NULL DEFAULT 0)`).run();
+    // The hourly photo-upload limit (migration 0006 makes the same)
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS avatar_uploads (user_id INTEGER PRIMARY KEY, window_start INTEGER NOT NULL, n INTEGER NOT NULL)').run();
     // An admin's request to reset a client's 2FA (migration 0005 makes the same)
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS twofa_resets (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, user_id INTEGER NOT NULL,
         admin_email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', decided_at INTEGER)`).run();
