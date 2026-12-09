@@ -800,10 +800,13 @@ const maskEmail = (email) => { const at = email.lastIndexOf('@'), name = email.s
 //   Proton    https://proton.me/support/addresses-and-aliases
 //   Fastmail  https://www.fastmail.help/hc/en-us/articles/360060591053
 //   Yandex    https://yandex.com/support/yandex-360/customers/mail/en/reg
+//   Outlook   https://support.microsoft.com/en-us/outlook/send-email-from-a-different-address-in-outlook-com
+//             ("+site": "The email will still come to your own inbox"). The page names outlook.com only,
+//             so hotmail.com, live.com and msn.com are not listed.
 // For Gmail the dots are dropped as well. The form is its own form (canonicalEmail of its result
 // gives the same result): a release works from the key, so it relies on that.
 const USED_EMAIL_ERROR = 'This email address, or another form of it, has already been used to create a BytesFX chatbot. It cannot be used to create another.';
-const TAG_DROPPING_DOMAINS = new Set(['gmail.com', 'proton.me', 'protonmail.com', 'protonmail.ch', 'pm.me', 'fastmail.com', 'fastmail.fm', 'yandex.com', 'yandex.ru']);
+const TAG_DROPPING_DOMAINS = new Set(['gmail.com', 'proton.me', 'protonmail.com', 'protonmail.ch', 'pm.me', 'fastmail.com', 'fastmail.fm', 'yandex.com', 'yandex.ru', 'outlook.com']);
 function canonicalEmail(email) {
     const e = String(email || '').trim().toLowerCase(), at = e.lastIndexOf('@');
     if (at < 1) return e;
