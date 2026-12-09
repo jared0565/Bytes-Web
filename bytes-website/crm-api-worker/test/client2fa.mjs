@@ -456,3 +456,27 @@ const newCodes = await I.newRecoveryCodes(withKey, 9);
 const rotated = { ...withKey, JWT_SECRET: 'rotated' };
 ok('M7: codes made with RECOVERY_KEY still work after JWT_SECRET changes', (await I.acceptCode(rotated, 9, newCodes[0])) === 'recovery');
 ok('M7:   and each still works once', (await I.acceptCode(rotated, 9, newCodes[0])) === null);
+
+// M8: userForEmail racing another sign-up for the same address returns that record instead of throwing
+db.prepare("INSERT OR IGNORE INTO users (id, social_id, provider, email, name) VALUES (30, 'g-other', 'google', 'other@shop.test', '')").run();
+interpose = { match: /INSERT INTO users \(social_id/, fn: () => db.prepare("INSERT INTO users (id, social_id, provider, email, name) VALUES (31, 'g-race', 'google', 'race@shop.test', '')").run() };
+let m8;
+try { m8 = await I.userForEmail(env, 'Race@Shop.test'); } catch (err) { m8 = `threw: ${err?.message || err}`; }
+ok('M8: userForEmail racing another sign-up returns the record that won', m8 === 31 && interpose === null, String(m8));
+
+// M8: migration 0006 makes one user per address whatever its case, and can run twice
+{
+    const { readFileSync } = await import('node:fs');
+    let sql = '';
+    try { sql = readFileSync(new URL('../../migrations/0006_minors.sql', import.meta.url), 'utf8'); } catch { sql = ''; }
+    const m = new DatabaseSync(':memory:');
+    m.exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, social_id TEXT UNIQUE, provider TEXT, email TEXT UNIQUE, name TEXT, picture TEXT, created_at INTEGER)');
+    let applied = !!sql;
+    try { m.exec(sql); m.exec(sql); } catch { applied = false; }
+    m.exec("INSERT INTO users (social_id, email) VALUES ('a', 'Mixed@Case.test')");
+    let dupRefused = false;
+    try { m.exec("INSERT INTO users (social_id, email) VALUES ('b', 'mixed@case.test')"); } catch { dupRefused = true; }
+    m.exec("INSERT INTO users (social_id, email) VALUES ('c', NULL)"); m.exec("INSERT INTO users (social_id, email) VALUES ('d', NULL)");
+    const hasUploads = !!m.prepare("SELECT 1 FROM sqlite_master WHERE name = 'avatar_uploads'").get();
+    ok('M8: 0006 applies twice, refuses a second user for one address in another case, allows several without one, and makes avatar_uploads', applied && dupRefused && hasUploads, `${applied} ${dupRefused} ${hasUploads}`);
+}

@@ -14,6 +14,7 @@ INSERT INTO crm_settings (client_id) VALUES ('c_shop');
 INSERT INTO users (id, social_id, provider, email, name) VALUES (7, 'g-boss', 'google', 'boss@bytesfx.test', 'Bea Boss');
 INSERT INTO users (id, social_id, provider, email, name) VALUES (9, 'client@shop.test', 'email', 'client@shop.test', '');`);
 let failNext = null; // a regex: the next statement matching it throws once (a schema fault)
+let interpose = null; // { match, fn }: fn runs once just before the next statement matching it (another request landing)
 const prep = (sql) => {
     let a = [];
     const fault = () => { if (failNext && failNext.test(sql)) { failNext = null; throw new Error('no such column (test fault)'); } };
@@ -21,7 +22,7 @@ const prep = (sql) => {
         bind: (...x) => { a = x; return o; },
         all: async () => { fault(); return { results: db.prepare(sql).all(...a) }; },
         first: async () => { fault(); return db.prepare(sql).get(...a) ?? null; },
-        run: async () => { fault(); const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
+        run: async () => { fault(); if (interpose?.match.test(sql)) { const f = interpose.fn; interpose = null; f(); } const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
     };
     return o;
 };
@@ -368,3 +369,13 @@ failNext = /FROM user_2fa/;
 failNext = null;
 ok('/me still answers when 2FA cannot be read, saying the state is unknown', st === 200 && j.twoFactor?.unknown === true && j.hasProfile === true, `${st} ${JSON.stringify(j.twoFactor)}`);
 Date.now = realNowF;
+
+// M8: two sign-ins for one new address at the same moment: the second finds the first's record instead of
+// failing on users.email being unique
+kv.set('email_client:race@shop.test', { value: 'c_shop' });
+google = { id: 'g-race', email: 'race@shop.test', verified_email: true, name: 'Rae', picture: '' };
+interpose = { match: /INSERT INTO users \(social_id/, fn: () => db.prepare("INSERT INTO users (social_id, provider, email, name, created_at) VALUES ('race@shop.test', 'email', 'race@shop.test', '', 0)").run() };
+let raced;
+try { raced = await signIn(); } catch (err) { raced = { threw: String(err?.message || err) }; }
+const raceRow = db.prepare("SELECT id FROM users WHERE email = 'race@shop.test'").get();
+ok('M8: a Google sign-in racing another sign-up for its address uses that record', !!raced.grant && grantOf(raced.grant)?.userId === raceRow?.id && interpose === null, `${JSON.stringify(raced)} ${JSON.stringify(raceRow)}`);

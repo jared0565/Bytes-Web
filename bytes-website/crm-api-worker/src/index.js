@@ -1058,8 +1058,15 @@ async function userForEmail(env, email) {
     const addr = String(email || '').trim().toLowerCase();
     const found = await env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first();
     if (found) return found.id;
-    const made = await env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(addr, 'email', addr, '', '', Date.now()).run();
-    return made.meta.last_row_id;
+    try {
+        const made = await env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(addr, 'email', addr, '', '', Date.now()).run();
+        return made.meta.last_row_id;
+    } catch (err) {
+        // Another sign-in for this address made its record a moment ago (users.email is unique): use that one
+        const won = await env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first();
+        if (won) return won.id;
+        throw err;
+    }
 }
 
 // What both "send me a link" routes check first. Returns { email } or { refuse: Response }.
@@ -2330,9 +2337,16 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first();
             }
             if (!userRecord) {
-                const result = await c.env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-                    .bind(userData.id, provider, addr || null, userData.name || '', userData.picture || '', Date.now()).run();
-                userRecord = { id: result.meta.last_row_id };
+                try {
+                    const result = await c.env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+                        .bind(userData.id, provider, addr || null, userData.name || '', userData.picture || '', Date.now()).run();
+                    userRecord = { id: result.meta.last_row_id };
+                } catch (err) {
+                    // Another sign-in made this record a moment ago (social_id and email are unique): use that one
+                    userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE social_id = ? AND provider = ?').bind(userData.id, provider).first()
+                        || (addr ? await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first() : null);
+                    if (!userRecord) throw err;
+                }
             } else if (userData.picture || userData.name) {
                 // Keep the profile fresh (provider picture URLs, e.g. LinkedIn's, are signed and expire),
                 // except what the owner edited in Account settings (name_locked / picture_locked). Never
