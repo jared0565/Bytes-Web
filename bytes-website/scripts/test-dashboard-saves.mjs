@@ -126,6 +126,70 @@ test('Chatbot settings (client): nothing is saved when the settings did not load
   assert.deepEqual(p.posts, [], 'empty follow-up settings are not posted');
 });
 
+// The save is merged into what is stored, so a field left out keeps its old value. A custom branding
+// field the owner empties must be sent empty, or the old name, colour or avatar stays on the widget
+// while the page says it saved.
+test('Chatbot settings (client): an emptied custom branding field is saved empty', async () => {
+  const p = clientForms();
+  await p.out.loadChatbotView();
+  p.byId('settings-wl-section').style.display = 'block'; // shown on Business and Enterprise
+  p.byId('settings-wl-name').value = '';
+  p.byId('settings-wl-color').value = '';
+  p.byId('settings-wl-avatar').value = '';
+  await p.byId('settings-save-chatbot-btn').listeners.click();
+  const sent = p.posts.find(x => x.url === '/api/config').body.settings;
+  assert.deepEqual([sent.widgetName, sent.widgetAccentColor, sent.widgetAvatar], ['', '', '']);
+});
+
+test('Chatbot settings (client): custom branding is not sent when the plan does not show it', async () => {
+  const p = clientForms();
+  await p.out.loadChatbotView();
+  p.byId('settings-wl-section').style.display = 'none';
+  await p.byId('settings-save-chatbot-btn').listeners.click();
+  const sent = p.posts.find(x => x.url === '/api/config').body.settings;
+  assert.ok(!('widgetName' in sent) && !('widgetAccentColor' in sent) && !('widgetAvatar' in sent));
+});
+
+// The company name in the sidebar comes from the signed-in account. A save that changes it reads it again.
+test('Chatbot settings (client): a save that worked tells the page, and one that failed does not', async () => {
+  let told = 0;
+  const p = clientForms({ chatbotSaved: () => { told++; } });
+  await p.out.loadChatbotView();
+  await p.byId('settings-save-chatbot-btn').listeners.click();
+  assert.equal(told, 1);
+  let toldAfterBadLoad = 0;
+  const q = clientForms({ chatbotSaved: () => { toldAfterBadLoad++; } });
+  q.state.fail = ['/api/config'];
+  await q.out.loadChatbotView();
+  await q.byId('settings-save-chatbot-btn').listeners.click();
+  assert.equal(toldAfterBadLoad, 0, 'a save that never ran does not reload the account');
+});
+
+test('the page reloads the account after a chatbot save, so the sidebar shows the new company name', () => {
+  assert.match(source, /^    chatbotSaved: \(\) => loadUserProfile\(\),\r?$/m);
+});
+
+// Profile Settings scrolls to the Chatbot Behavior card. The page above it is still loading at that point
+// and pushes it down, so the scroll waits for the load (or 3 seconds, whichever is first).
+test('Profile Settings scrolls to the card once the Chatbot page has loaded', () => {
+  const start = source.indexOf('async function openChatbotSettings()');
+  assert.ok(start > 0, 'openChatbotSettings waits for something');
+  const body = source.slice(start, source.indexOf('\n}', start));
+  const wait = body.indexOf('await Promise.race([chatbotViewLoad');
+  assert.ok(wait > 0, 'it waits for the Chatbot page load');
+  assert.ok(wait < body.indexOf('scrollIntoView'), 'before it scrolls');
+});
+
+// The Dark Mode item is a switch: pressed while the dark theme is on, on load as well as after a click
+test('the Dark Mode item says whether dark mode is on, from the moment the page loads', () => {
+  assert.match(source, /^function syncDarkModeBtn\(\) \{\r?$/m);
+  assert.match(source, /btn\.setAttribute\('aria-pressed', String\(dark\)\);/);
+  const listener = source.indexOf("getElementById('dd-dark-mode').addEventListener('click'");
+  assert.ok(listener > 0);
+  assert.match(source.slice(listener, source.indexOf('});', listener)), /syncDarkModeBtn\(\);/, 'a click updates it');
+  assert.match(source, /^syncDarkModeBtn\(\);\r?$/m, 'and so does the page load');
+});
+
 test('Campaign settings (client): nothing is saved when the campaign settings did not load', async () => {
   const p = clientForms();
   p.state.fail = ['/api/crm-settings'];

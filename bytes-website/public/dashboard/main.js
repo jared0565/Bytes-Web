@@ -713,10 +713,12 @@ function openSettings() {
     else openChatbotSettings();
 }
 
-// Your own account's chatbot settings live on the Chatbot page — jump there and flash the card
-
-function openChatbotSettings() {
+// Your own account's chatbot settings live on the Chatbot page — jump there and flash the card.
+// The cards above it are still filling in when the page opens and would push it down after a scroll,
+// so the scroll waits for the page to load (or 3 seconds, whichever is first).
+async function openChatbotSettings() {
     switchView('chatbot');
+    await Promise.race([chatbotViewLoad?.catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
     const card = document.getElementById('chatbot-settings-card');
     if (!card) return;
     card.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -729,11 +731,19 @@ document.getElementById('dd-profile-settings').addEventListener('click', () => {
     openChatbotSettings(); // your own account's chatbot, for admins too
     document.getElementById('user-dropdown-menu').classList.remove('open');
 });
+// Dark Mode is a switch: pressed (and its icon full) while the dark theme is on
+function syncDarkModeBtn() {
+    const btn = document.getElementById('dd-dark-mode');
+    const dark = !document.body.classList.contains('light-mode');
+    btn.setAttribute('aria-pressed', String(dark));
+    btn.querySelector('svg').style.opacity = dark ? '1' : '0.5';
+}
 document.getElementById('dd-dark-mode').addEventListener('click', () => {
     const isLight = document.body.classList.toggle('light-mode');
-    document.getElementById('dd-dark-mode').querySelector('svg').style.opacity = isLight ? '0.5' : '1';
     localStorage.setItem('dashboard_light_mode', isLight ? '1' : '0');
+    syncDarkModeBtn();
 });
+syncDarkModeBtn();
 
 // Settings cog → chatbot/settings view
 document.getElementById('settings-cog-btn').addEventListener('click', () => {
@@ -1835,6 +1845,8 @@ const clientForms = makeClientForms({
     document, API_BASE, apiFetch, cbAdminNote, loadChatbotStatus, loadModelCatalog, populateCampaignSettings, populateChatbotSettings,
     populateMailSettings, renderChatbotView, salesCollect, salesFill, servicesOf: (id) => servicesOf(id),
     get installationData() { return installationData; }, set installationData(d) { installationData = d; },
+    // The sidebar's company name comes from the signed-in account: read it again after a save
+    chatbotSaved: () => loadUserProfile(),
 });
 function loadChatbotView() { return clientForms.loadChatbotView(); }
 

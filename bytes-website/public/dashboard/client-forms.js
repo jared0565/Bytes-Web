@@ -6,7 +6,7 @@ export function makeClientForms(page) {
     // The signed-in client (`installationData`) is not among these: main.js holds it and other code there
     // reads it, so it is read and replaced through `page`
     const {
-        document, API_BASE, apiFetch, cbAdminNote, loadChatbotStatus, loadModelCatalog, populateCampaignSettings, populateChatbotSettings,
+        document, API_BASE, apiFetch, cbAdminNote, chatbotSaved, loadChatbotStatus, loadModelCatalog, populateCampaignSettings, populateChatbotSettings,
         populateMailSettings, renderChatbotView, salesCollect, salesFill, servicesOf,
     } = page;
 
@@ -72,14 +72,13 @@ export function makeClientForms(page) {
             // The AI model is never sent from here: admins assign it in Manage Clients
             // Model and effort are never sent from here: admins assign them in Manage Clients
 
+            // Custom branding, on the plans that show it. Every field is sent, an emptied one as '': the save
+            // is merged into what is stored, so a field left out would keep its old value on the widget.
             const wlSection = document.getElementById('settings-wl-section');
             if (wlSection && wlSection.style.display !== 'none') {
-                const name   = document.getElementById('settings-wl-name')?.value.trim();
-                const color  = document.getElementById('settings-wl-color')?.value.trim();
-                const avatar = document.getElementById('settings-wl-avatar')?.value.trim();
-                if (name)   settings.widgetName         = name;
-                if (color)  settings.widgetAccentColor  = color;
-                if (avatar) settings.widgetAvatar       = avatar;
+                settings.widgetName        = document.getElementById('settings-wl-name')?.value.trim() || '';
+                settings.widgetAccentColor = document.getElementById('settings-wl-color')?.value.trim() || '';
+                settings.widgetAvatar      = document.getElementById('settings-wl-avatar')?.value.trim() || '';
             }
 
             statusEl.textContent = 'Saving…'; statusEl.style.color = 'var(--text-secondary)';
@@ -92,6 +91,7 @@ export function makeClientForms(page) {
                 if (res.ok) {
                     statusEl.textContent = '✓ Saved!'; statusEl.style.color = 'var(--success)';
                     setTimeout(() => { if (statusEl.textContent.startsWith('✓')) statusEl.textContent = ''; }, 3000);
+                    chatbotSaved(); // the company name shown in the sidebar may have changed
                 } else {
                     const err = await res.json().catch(() => ({}));
                     statusEl.textContent = err.error || 'Save failed.'; statusEl.style.color = 'var(--error)';
