@@ -547,20 +547,15 @@ async function issueSession(c, payload, maxAge) {
     return token;
 }
 
-// Check whether the current request carries a valid device trust token for userId
-async function checkDeviceToken(c, userId) {
-    const deviceToken = getCookie(c, 'device_token');
-    if (!deviceToken) return false;
-    const stored = await c.env.OAUTH_TOKENS.get(`device:${deviceToken}`);
-    return stored === String(userId);
-}
-
-// Write a 30-day device trust cookie + KV entry. Returns token for localStorage storage.
+// A device's 30-day 2FA trust ("Don't ask for 2FA on this device for 30 days"): a KV entry, and the token
+// that names it, which the dashboard stores and sends before a sign-in (/api/auth/device-bypass). The
+// token is the only carrier. A device_token cookie used to carry it as well, but a browser can hold a
+// cookie that differs from its stored token, and the page can neither see nor delete that cookie, so
+// "Forget this device" could not be proven. The cookie is no longer set or read (only deleted on a forget).
 async function issueDeviceToken(c, userId) {
     const deviceToken = crypto.randomUUID();
     const thirtyDays = 30 * 24 * 3600;
     await c.env.OAUTH_TOKENS.put(`device:${deviceToken}`, String(userId), { expirationTtl: thirtyDays });
-    setCookie(c, 'device_token', deviceToken, { httpOnly: true, secure: true, sameSite: 'None', maxAge: thirtyDays, path: '/' });
     return deviceToken;
 }
 
@@ -1650,8 +1645,26 @@ app.post('/api/auth/totp', async (c) => {
     return c.json({ success: true, role, clientId, sessionToken });
 });
 
-// Logout — invalidate active session in KV and clear cookies
+// Logout — invalidate active session in KV and clear cookies.
+// A plain logout (no body) keeps the device's 2FA trust: it ends the session, not the trust (#173).
+// "Forget this device" sends { forgetDevice: true, trustToken } and the trust is deleted FIRST: if that
+// fails, nothing else changes and the reply says so, so the page never claims a forget that did not
+// happen, nor ends a session over a trust that is still alive. It needs no session: the token is a
+// random secret, and holding it only ever lets its holder end a trust.
 app.post('/api/auth/logout', async (c) => {
+    let forgot = false;
+    if ((c.req.header('Content-Type') || '').includes('application/json')) {
+        const raw = await c.req.text();
+        let body = {};
+        if (raw.trim()) { try { body = JSON.parse(raw); } catch { return c.json({ error: 'Invalid JSON' }, 400); } }
+        if (body && body.forgetDevice === true) {
+            const trustToken = typeof body.trustToken === 'string' ? body.trustToken : '';
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(trustToken)) return c.json({ error: 'Missing device token' }, 400);
+            try { await c.env.OAUTH_TOKENS.delete(`device:${trustToken}`); }
+            catch (err) { console.error('[Auth] Forget device failed:', err); return c.json({ error: 'Could not forget this device.' }, 500); }
+            forgot = true;
+        }
+    }
     try {
         let token = getCookie(c, 'session');
         if (!token) {
@@ -1668,12 +1681,11 @@ app.post('/api/auth/logout', async (c) => {
                 if (!payload.sessionId || activeId === payload.sessionId) await c.env.OAUTH_TOKENS.delete(sessionKey);
             } catch { /* ignore expired/invalid tokens */ }
         }
-        // The device's 2FA trust ("Don't ask for 2FA on this device for 30 days") is kept: logging out
-        // ends the session, not the trust. Deleting it here made the code be asked at every sign-in
-        // after a logout, whatever the box said. It still ends after its 30 days.
     } catch { /* ignore cleanup errors */ }
     deleteCookie(c, 'session', { httpOnly: true, secure: true, sameSite: 'None', path: '/' });
-    return c.json({ success: true });
+    // A device cookie left by an older version carries no trust any more (see issueDeviceToken): a forget clears it too
+    if (forgot) deleteCookie(c, 'device_token', { httpOnly: true, secure: true, sameSite: 'None', path: '/' });
+    return c.json(forgot ? { success: true, forgotten: true } : { success: true });
 });
 
 // Session probe — returns JWT claims + user profile (name, picture, email, companyName)
@@ -1721,27 +1733,17 @@ app.get('/api/auth/exchange', async (c) => {
         ...(data.source && { source: data.source }), ...(data.campaign && { campaign: data.campaign }) });
 });
 
-// Pre-OAuth device trust check — called via fetch before the OAuth redirect.
-// Checks localStorage trust_token param first (avoids cross-site cookie blocking),
-// then falls back to httpOnly device_token cookie.
+// Pre-OAuth device trust check — called via fetch before the OAuth redirect, with the trust token the
+// dashboard stores (the only carrier of the trust: see issueDeviceToken). Hands back a one-time bypass that
+// names the trust it came from, so the callback can check the trust still exists ("Forget this device"
+// may have run since the bypass was made).
 app.get('/api/auth/device-bypass', async (c) => {
-    // Primary: localStorage-based trust token passed as query param
     const trustToken = c.req.query('trust_token');
-    if (trustToken) {
-        const userId = await c.env.OAUTH_TOKENS.get(`device:${trustToken}`);
-        if (userId) {
-            const bypassToken = crypto.randomUUID();
-            await c.env.OAUTH_TOKENS.put(`device_bypass:${bypassToken}`, userId, { expirationTtl: 600 });
-            return c.json({ token: bypassToken });
-        }
-    }
-    // Fallback: httpOnly cookie (may be blocked by browser cookie partitioning)
-    const deviceToken = getCookie(c, 'device_token');
-    if (!deviceToken) return c.json({ token: null });
-    const userId = await c.env.OAUTH_TOKENS.get(`device:${deviceToken}`);
+    if (!trustToken || !/^[0-9a-f-]{36}$/.test(trustToken)) return c.json({ token: null });
+    const userId = await c.env.OAUTH_TOKENS.get(`device:${trustToken}`);
     if (!userId) return c.json({ token: null });
     const bypassToken = crypto.randomUUID();
-    await c.env.OAUTH_TOKENS.put(`device_bypass:${bypassToken}`, userId, { expirationTtl: 600 });
+    await c.env.OAUTH_TOKENS.put(`device_bypass:${bypassToken}`, JSON.stringify({ userId, trust: trustToken }), { expirationTtl: 600 });
     return c.json({ token: bypassToken });
 });
 
@@ -1909,18 +1911,18 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 return c.redirect(`${dashUrl}?step=setup-2fa&pid=${pendingId}`);
             }
 
-            // 2FA is enabled — check device trust before requiring code.
-            // Bypass token is pre-fetched before OAuth redirect to avoid cross-site cookie blocking.
-            // Fallback to direct cookie check in case bypass fetch wasn't used.
+            // 2FA is enabled — check device trust before requiring code. The trust comes only from the
+            // one-time bypass the dashboard fetched with its stored token (see /api/auth/device-bypass),
+            // and counts only while the trust it names still exists: a forget since then ends it.
             let trusted = false;
             if (bypass) {
-                const bypassUserId = await c.env.OAUTH_TOKENS.get(`device_bypass:${bypass}`);
-                if (bypassUserId === String(userId)) {
-                    trusted = true;
-                    await c.env.OAUTH_TOKENS.delete(`device_bypass:${bypass}`);
+                let rec = null;
+                try { rec = JSON.parse(await c.env.OAUTH_TOKENS.get(`device_bypass:${bypass}`) || 'null'); } catch { rec = null; }
+                await c.env.OAUTH_TOKENS.delete(`device_bypass:${bypass}`);
+                if (rec && typeof rec === 'object' && String(rec.userId) === String(userId) && typeof rec.trust === 'string') {
+                    trusted = (await c.env.OAUTH_TOKENS.get(`device:${rec.trust}`)) === String(userId);
                 }
             }
-            if (!trusted) trusted = await checkDeviceToken(c, userId);
 
             if (trusted) {
                 const grant = await issueSessionGrant(c, { role: 'admin', clientId: 'agency_demo', provider, userId, nonce }, thirtyDays);

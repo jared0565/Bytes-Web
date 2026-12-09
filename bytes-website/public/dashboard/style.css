@@ -520,6 +520,47 @@ body.login-page::before {
     background: rgba(99, 102, 241, 0.12);
     color: var(--text-primary);
 }
+/* display:flex above would beat the hidden attribute */
+.dropdown-item[hidden] { display: none; }
+
+/* "Forget this device and log out": set apart from the everyday items, warm red on hover */
+.dropdown-item-forget {
+    margin-top: 0.35rem;
+    border-top: 1px solid var(--glass-border);
+    border-radius: 0 0 8px 8px;
+    padding-top: 0.75rem;
+}
+.dropdown-item-forget svg { flex-shrink: 0; } /* the label wraps to two lines; the icon keeps its size */
+.dropdown-item-forget:hover { background: rgba(239, 68, 68, 0.1); color: #fca5a5; }
+.dropdown-item-forget:focus-visible { outline: 2px solid #f87171; outline-offset: -2px; }
+.dropdown-item-forget:active { background: rgba(239, 68, 68, 0.18); }
+.dropdown-item-forget[aria-busy="true"] { opacity: 0.6; cursor: progress; }
+body.light-mode .dropdown-item-forget:hover { color: #b91c1c; }
+
+/* Its failure line, under the page header */
+.device-forget-status { margin: 0 0 1rem; }
+
+/* Login screen: "Forget this device", quiet, under the sign-in buttons */
+.login-forget-device {
+    display: block;
+    margin: 0.85rem auto 0;
+    padding: 0.35rem 0.6rem;
+    background: none;
+    border: none;
+    border-radius: 6px;
+    color: rgba(255, 255, 255, 0.6);
+    font: inherit;
+    font-size: 0.82rem;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+    transition: color 0.15s, background 0.15s;
+}
+.login-forget-device[hidden] { display: none; }
+.login-forget-device:hover { color: #fca5a5; }
+.login-forget-device:focus-visible { outline: 2px solid #f87171; outline-offset: 2px; }
+.login-forget-device:active { background: rgba(239, 68, 68, 0.12); }
+.login-forget-device:disabled { opacity: 0.6; cursor: progress; }
 
 /* Light mode */
 body.light-mode {

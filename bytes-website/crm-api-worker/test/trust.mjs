@@ -27,7 +27,8 @@ const jar = new Map();
 const keepCookies = (r) => { for (const sc of r.headers.getSetCookie?.() || []) { const [pair, ...attrs] = sc.split(';'); const [k, v] = pair.split('='); if (attrs.some(a => /max-age=0\b/i.test(a)) || v === '') jar.delete(k.trim()); else jar.set(k.trim(), v); } };
 let ip = 0;
 const call = async (m, path, body, bearer) => {
-    const h = { 'Content-Type': 'application/json', 'CF-Connecting-IP': `10.9.0.${++ip}` };
+    // A request with no body has no Content-Type, as the dashboard's plain Logout sends it
+    const h = { 'CF-Connecting-IP': `10.9.0.${++ip}`, ...(body !== undefined && body !== null && { 'Content-Type': 'application/json' }) };
     if (jar.size) h.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
     if (bearer) h.Authorization = 'Bearer ' + bearer;
     const r = await mod.__app.fetch(new Request('http://x' + path, { method: m, headers: h, body: body && JSON.stringify(body), redirect: 'manual' }), env, { waitUntil() {} });
@@ -88,3 +89,91 @@ ok('so the next sign-in on a device never remembered asks for the code', s.step 
 // A trust token is only as good as its record: one that has run out (or never was) skips nothing
 s = await signIn('00000000-0000-4000-8000-000000000000');
 ok('an unknown trust token skips nothing', s.step === 'verify-2fa' && !s.grant, JSON.stringify(s));
+
+// ── "Forget this device": Logout with { forgetDevice: true, trustToken } ─────────
+// The device's trust is carried by the token the dashboard stores, and only by it: the device_token cookie
+// no longer trusts on its own (a browser can hold a cookie that differs from its stored token, and the page
+// can neither see nor delete that cookie, so a forget could not be proven).
+const remember = async () => {
+    const first = await signIn('');
+    const [code, body] = await call('POST', '/api/auth/totp/user-verify', { pid: first.pid, code: await totp(SECRET), rememberDevice: true, nonce: first.nonce });
+    return { trust: body.deviceTrustToken, session: body.sessionToken, ok: code === 200 && !!body.deviceTrustToken };
+};
+const forget = (trust, session) => call('POST', '/api/auth/logout', { forgetDevice: true, trustToken: trust }, session);
+
+// (a) Forgetting: the next sign-in asks for the code
+jar.clear();
+let d = await remember();
+[st, j] = await forget(d.trust, d.session);
+const endedSession = !kv.get('active_session:7');
+s = await signIn(d.trust);
+ok('a forgetting logout says so, and the next sign-in on this device asks for the code', d.ok && st === 200 && j.forgotten === true && s.step === 'verify-2fa' && !s.grant, `${st} ${JSON.stringify(j)} ${JSON.stringify(s)}`);
+ok('  and it ends the session', endedSession);
+
+// (b) A browser that blocks the cookie sends only the token: the forget still works
+jar.clear();
+d = await remember();
+jar.clear();
+[st, j] = await forget(d.trust, d.session);
+s = await signIn(d.trust);
+ok('with no cookie at all, the token alone forgets the device', d.ok && st === 200 && j.forgotten === true && s.step === 'verify-2fa', `${st} ${JSON.stringify(j)} ${JSON.stringify(s)}`);
+
+// (c) A plain logout still keeps the trust: checked above, before these
+
+// (d) A delete that fails changes nothing: the session lives on and the device stays remembered
+jar.clear();
+d = await remember();
+const realDelete = KV.delete;
+KV.delete = async (k) => { if (k.startsWith('device:')) throw new Error('KV down'); return realDelete(k); };
+[st, j] = await forget(d.trust, d.session);
+KV.delete = realDelete;
+const sessionKept = !!kv.get('active_session:7');
+s = await signIn(d.trust);
+ok('a forget whose delete fails is not told forgotten, and keeps the session and the trust', d.ok && st >= 500 && !j.forgotten && sessionKept && !!s.grant, `${st} ${JSON.stringify(j)} session ${sessionKept} ${JSON.stringify(s)}`);
+
+// (e) A token that is not a UUID is refused, and deletes nothing
+kv.set('device:not-a-uuid', '7');
+[st, j] = await call('POST', '/api/auth/logout', { forgetDevice: true, trustToken: 'not-a-uuid' });
+ok('a trust token that is not a UUID is refused and deletes nothing', st === 400 && !j.forgotten && kv.get('device:not-a-uuid') === '7', `${st} ${JSON.stringify(j)}`);
+kv.delete('device:not-a-uuid');
+// and a body that is not JSON is refused before anything changes
+{
+    jar.clear();
+    const live = await remember();
+    const r = await mod.__app.fetch(new Request('http://x/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + live.session }, body: '{not json' }), env, { waitUntil() {} });
+    ok('a body that is not JSON is refused, and the session lives on', r.status === 400 && !!kv.get('active_session:7'), `${r.status}`);
+}
+
+// (f) A session already replaced by a newer sign-in can still forget the device, and does not end the newer one
+jar.clear();
+d = await remember();
+const older = d.session;
+s = await signIn(d.trust);                                   // a newer session, by a sign-in that skipped the code
+const [, newer] = await call('GET', `/api/auth/redeem-grant?token=${s.grant}&nonce=${s.nonce}`);
+jar.delete('session');                                       // that newer session is another device's, not this browser's
+const activeNow = kv.get('active_session:7');
+[st, j] = await forget(d.trust, older);
+s = await signIn(d.trust);
+ok('a replaced session can forget the device, and the newer session stays', st === 200 && j.forgotten === true && s.step === 'verify-2fa' && !!newer.sessionToken && kv.get('active_session:7') === activeNow, `${st} ${JSON.stringify(j)} ${activeNow} -> ${kv.get('active_session:7')}`);
+
+// (g) A one-time bypass minted before the forget skips nothing after it
+jar.clear();
+d = await remember();
+const [, minted] = await call('GET', `/api/auth/device-bypass?trust_token=${d.trust}`);
+await forget(d.trust, d.session);
+{
+    const nonce = 'f'.repeat(32);
+    const [, , start] = await call('GET', `/api/auth/google?redirect=dashboard&bypass=${minted.token}&n=${nonce}`);
+    const state = new URL(start.headers.get('location')).searchParams.get('state');
+    const [, , back] = await call('GET', `/api/auth/google/callback?code=c&state=${encodeURIComponent(state)}`);
+    const to = new URL(back.headers.get('location'));
+    ok('a bypass minted before the forget does not skip the code after it', !!minted.token && to.searchParams.get('step') === 'verify-2fa' && !to.searchParams.get('session_grant'), to.search);
+}
+
+// (h) The cookie alone trusts nothing, and remembering a device sets none
+jar.clear();
+d = await remember();
+ok('remembering a device sets no device cookie', d.ok && !jar.has('device_token'), [...jar.keys()].join());
+jar.set('device_token', d.trust);
+s = await signIn('');
+ok('a device cookie with no stored token does not skip the code', d.ok && s.step === 'verify-2fa' && !s.grant, JSON.stringify(s));
