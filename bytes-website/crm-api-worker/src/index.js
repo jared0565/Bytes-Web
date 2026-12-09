@@ -44,7 +44,8 @@ const app = new Hono();
 // It is an empty 204, so it shows nothing.
 const strictHeaders = secureHeaders();
 const beaconHeaders = secureHeaders({ crossOriginResourcePolicy: 'cross-origin' });
-app.use('*', (c, next) => (c.req.path === '/api/public/pageview' ? beaconHeaders : strictHeaders)(c, next));
+// Account photos are shown by the dashboard, another site, in an <img>: same-origin would block them
+app.use('*', (c, next) => (c.req.path === '/api/public/pageview' || c.req.path.startsWith('/api/avatar/') ? beaconHeaders : strictHeaders)(c, next));
 
 // ─── CORS (reads ALLOWED_ORIGINS from env) ──────────────────────────────────
 app.use('*', async (c, next) => {
@@ -1709,7 +1710,113 @@ app.get('/api/auth/me', requireAuth, async (c) => {
             if (kv) { const cfg = JSON.parse(kv); companyName = cfg.companyName || ''; }
         } catch {}
     }
-    return c.json({ ...user, name, picture, email, companyName });
+    // Account settings: whether this sign-in has a profile at all (a legacy admin-key session has none),
+    // the address it signs in with, and its 2FA state
+    const hasProfile = !!user.userId;
+    const twoFactor = hasProfile ? await twoFactorSummary(c.env, user) : { enabled: false, required: user.role === 'admin', recoveryLeft: 0 };
+    return c.json({ ...user, name, picture, email, companyName, hasProfile, signInEmail: email, twoFactor });
+});
+
+// ─── Account settings: your own name and photo ───────────────────────────────
+// Only the signed-in person's own information (see docs/superpowers/specs/2026-12-09-account-settings-design.md).
+// A legacy admin-key session has no user record, so no profile.
+const AVATAR_MAX = 2 * 1024 * 1024;
+const AVATAR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// The image types a photo may be, told from the file's first bytes, never from what the upload claims
+function sniffImage(b) {
+    if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) return 'image/png';
+    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+    if (b.length >= 12 && String.fromCharCode(...b.slice(0, 4)) === 'RIFF' && String.fromCharCode(...b.slice(8, 12)) === 'WEBP') return 'image/webp';
+    return null;
+}
+// A name: 1 to 80 characters, with no control, zero-width or direction-changing characters
+const BAD_NAME_CHARS = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
+function cleanName(v) {
+    if (typeof v !== 'string') return { error: 'Enter your name.' };
+    const name = v.trim();
+    if (!name) return { error: 'Enter your name.' };
+    if (name.length > 80) return { error: 'Your name can be at most 80 characters.' };
+    if (BAD_NAME_CHARS.test(name)) return { error: 'Your name has a character that cannot be used.' };
+    return { name };
+}
+const avatarKeyOf = (picture) => { const m = /\/api\/avatar\/([0-9a-f-]{36})$/.exec(picture || ''); return m && AVATAR_RE.test(m[1]) ? `avatars/${m[1]}` : null; };
+const accountUser = (c) => { const u = c.get('user') || {}; return u.userId ? u : null; };
+
+app.put('/api/account/profile', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    let body;
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    await ensureAccountSchema(c.env);
+    if (body?.resetName === true || body?.resetPhoto === true) {
+        // "Use my name/photo from Google or LinkedIn": the next sign-in with them fills it in again
+        if (body.resetName === true) await c.env.DB.prepare('UPDATE users SET name_locked = 0 WHERE id = ?').bind(user.userId).run();
+        if (body.resetPhoto === true) await c.env.DB.prepare('UPDATE users SET picture_locked = 0 WHERE id = ?').bind(user.userId).run();
+    } else {
+        const { name, error } = cleanName(body?.name);
+        if (error) return c.json({ error, field: 'name' }, 400);
+        await c.env.DB.prepare('UPDATE users SET name = ?, name_locked = 1 WHERE id = ?').bind(name, user.userId).run();
+    }
+    const row = await c.env.DB.prepare('SELECT name, picture FROM users WHERE id = ?').bind(user.userId).first();
+    return c.json({ success: true, name: row?.name || '', picture: row?.picture || '' });
+});
+
+app.put('/api/account/photo', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    if (!c.env.FILES) return c.json({ error: 'Photo upload is not available right now.' }, 503);
+    // The size is known before the body is read: no length, or too long, and it is not read at all
+    const len = c.req.header('Content-Length');
+    if (!len || !/^\d+$/.test(len)) return c.json({ error: 'Choose a photo to upload.' }, 411);
+    if (Number(len) > AVATAR_MAX) return c.json({ error: 'That photo is too large. Choose one under 2 MB.' }, 413);
+    // R2 writes cost money: at most 20 uploads an hour for one account
+    const rl = `avatar-up:${user.userId}`;
+    const count = parseInt(await c.env.OAUTH_TOKENS.get(rl) || '0', 10);
+    if (count >= 20) return c.json({ error: 'Too many photo uploads. Try again in an hour.' }, 429);
+    await c.env.OAUTH_TOKENS.put(rl, String(count + 1), { expirationTtl: 3600 });
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (bytes.length > AVATAR_MAX) return c.json({ error: 'That photo is too large. Choose one under 2 MB.' }, 413);
+    const type = sniffImage(bytes);
+    if (!type) return c.json({ error: 'Use a JPG, PNG or WebP photo.' }, 400);
+    await ensureAccountSchema(c.env);
+    const before = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(user.userId).first();
+    const id = crypto.randomUUID();
+    await c.env.FILES.put(`avatars/${id}`, bytes, { httpMetadata: { contentType: type } });
+    const picture = `${new URL(c.req.url).origin}/api/avatar/${id}`;
+    await c.env.DB.prepare('UPDATE users SET picture = ?, picture_locked = 1 WHERE id = ?').bind(picture, user.userId).run();
+    const old = avatarKeyOf(before?.picture);
+    if (old) await c.env.FILES.delete(old).catch(() => {});
+    return c.json({ success: true, picture });
+});
+
+app.delete('/api/account/photo', requireAuth, async (c) => {
+    const user = accountUser(c);
+    if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
+    await ensureAccountSchema(c.env);
+    const before = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(user.userId).first();
+    // Locked too: "Remove photo" means initials, not the Google photo back at the next sign-in
+    await c.env.DB.prepare("UPDATE users SET picture = '', picture_locked = 1 WHERE id = ?").bind(user.userId).run();
+    const old = avatarKeyOf(before?.picture);
+    if (old && c.env.FILES) await c.env.FILES.delete(old).catch(() => {});
+    return c.json({ success: true });
+});
+
+// An account photo. Public, because an <img> cannot send the dashboard's Bearer header and iOS drops the
+// cross-site cookie; the address is an unguessable id. Only avatars/ objects, served as the type their
+// bytes were checked to be, and sandboxed so a file could never run as a page. An hour's cache, so a
+// removed or deleted photo stops being served within the hour.
+app.get('/api/avatar/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!AVATAR_RE.test(id || '') || !c.env.FILES) return c.json({ error: 'Not found' }, 404);
+    const obj = await c.env.FILES.get(`avatars/${id}`);
+    if (!obj) return c.json({ error: 'Not found' }, 404);
+    const type = obj.httpMetadata?.contentType;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(type)) return c.json({ error: 'Not found' }, 404);
+    return new Response(obj.body, { headers: {
+        ...Object.fromEntries(c.res.headers),
+        'Content-Type': type, 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'public, max-age=3600',
+    } });
 });
 
 // Exchange opaque token for user info (single use, consumed from KV)
@@ -2573,6 +2680,10 @@ let signupColumnsReady = false;
 // stale read for about a minute at another edge). Made on first use, as migration 0004 also does: the
 // deploy applies no migrations.
 let accountSchemaReady = false;
+// The 2FA state Account settings shows (Task 3 reads it from user_2fa)
+async function twoFactorSummary(env, user) {
+    return { enabled: false, required: user.role === 'admin', recoveryLeft: 0 };
+}
 async function ensureAccountSchema(env) {
     if (accountSchemaReady) return;
     for (const col of ['name_locked INTEGER NOT NULL DEFAULT 0', 'picture_locked INTEGER NOT NULL DEFAULT 0']) {

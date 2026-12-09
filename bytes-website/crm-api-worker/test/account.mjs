@@ -141,3 +141,60 @@ failNext = null;
     try { db.exec(sql); db.exec(sql); } catch (e) { applied = false; console.log('   ', e.message); }
     ok('migration 0004 applies cleanly after the worker made the schema, and twice', applied);
 }
+
+// ── Task 2: the profile routes and the avatar ──
+// Sessions made directly: the admin (user 7), a client (user 9), and a legacy admin-key session (no user)
+const session = async (payload, sid) => { kv.set(payload.userId ? `active_session:${payload.userId}` : 'active_session:admin', { value: sid }); return mod.signJWT({ ...payload, sessionId: sid }, env.JWT_SECRET, 3600); };
+const boss = await session({ role: 'admin', clientId: 'agency_demo', userId: 7 }, 'sid-boss');
+const keyAdmin = await session({ role: 'admin', clientId: 'agency_demo' }, 'sid-key');
+jar.clear();
+const png = (extra = 0) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...new Array(32 + extra).fill(7)]);
+const upload = (bytes, type = 'image/png', len = String(bytes.length), who = boss) => call('PUT', '/api/account/photo', bytes, who, { 'Content-Type': type, ...(len !== null && { 'Content-Length': len }) });
+
+let [st, j] = await call('PUT', '/api/account/profile', { name: '  Bea B.  ' }, boss);
+ok('a name is saved, trimmed and locked', st === 200 && userRow(7).name === 'Bea B.' && userRow(7).name_locked === 1, `${st} ${JSON.stringify(j)} ${JSON.stringify(userRow(7))}`);
+[st, j] = await call('PUT', '/api/account/profile', { name: '   ' }, boss);
+ok('an empty name is refused, naming the field', st === 400 && j.field === 'name', `${st} ${JSON.stringify(j)}`);
+[st] = await call('PUT', '/api/account/profile', { name: 'x'.repeat(81) }, boss);
+ok('an 81-character name is refused', st === 400, String(st));
+[st] = await call('PUT', '/api/account/profile', { name: 'Bea\u202eB' }, boss);
+ok('a bidi-override in a name is refused', st === 400, String(st));
+[st] = await call('PUT', '/api/account/profile', { name: 'Bea\u200bB' }, boss);
+ok('a zero-width character in a name is refused', st === 400, String(st));
+const [, , pre] = await call('OPTIONS', '/api/account/profile', null, null, { 'Access-Control-Request-Method': 'PUT' });
+ok('the dashboard may send PUT (CORS)', (pre.headers.get('Access-Control-Allow-Methods') || '').includes('PUT'));
+
+[st, j] = await upload(png());
+const firstKey = [...files.keys()][0];
+ok('a PNG is stored under avatars/ and the picture points to it', st === 200 && /\/api\/avatar\/[0-9a-f-]{36}$/.test(j.picture || '') && files.size === 1 && /^avatars\/[0-9a-f-]{36}$/.test(firstKey || '') && userRow(7).picture_locked === 1, `${st} ${JSON.stringify(j)} ${[...files.keys()]}`);
+[st] = await upload(new TextEncoder().encode('<html><script>alert(1)</script></html>'));
+ok('an HTML file sent as image/png is refused, and nothing is stored', st === 400 && files.size === 1, `${st} ${files.size}`);
+[st] = await upload(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'image/svg+xml');
+ok('an SVG is refused', st === 400 && files.size === 1, `${st}`);
+[st] = await upload(png(), 'image/png', null);
+ok('an upload without Content-Length is refused', st === 411, String(st));
+[st] = await upload(png(), 'image/png', String(3 * 1024 * 1024));
+ok('an upload over 2 MB is refused before it is read', st === 413, String(st));
+[st, j] = await upload(png(5));
+ok('a second upload deletes the first object', st === 200 && files.size === 1 && !files.has(firstKey), `${st} ${[...files.keys()]}`);
+const avatarId = (j.picture || '').split('/').pop();
+let [ast, , ar] = await call('GET', `/api/avatar/${avatarId}`);
+ok('the avatar is served as the sniffed type, with CORP cross-origin, nosniff and a sandbox CSP', ast === 200
+    && ar.headers.get('Cross-Origin-Resource-Policy') === 'cross-origin' && /sandbox/.test(ar.headers.get('Content-Security-Policy') || '')
+    && ar.headers.get('X-Content-Type-Options') === 'nosniff' && ar.headers.get('Content-Type') === 'image/png' && /max-age=3600/.test(ar.headers.get('Cache-Control') || ''),
+    `${ast} ${[...ar.headers].map(h => h.join('=')).join(' | ')}`);
+[ast] = await call('GET', '/api/avatar/not-a-uuid');
+const [ast2] = await call('GET', '/api/avatar/00000000-0000-4000-8000-000000000000');
+ok('an unknown or malformed avatar id is a 404', ast === 404 && ast2 === 404, `${ast} ${ast2}`);
+[st] = await call('DELETE', '/api/account/photo', null, boss);
+ok('removing the photo clears it, keeps it locked and deletes the object', st === 200 && userRow(7).picture === '' && userRow(7).picture_locked === 1 && files.size === 0, `${st} ${JSON.stringify(userRow(7))}`);
+[st] = await call('PUT', '/api/account/profile', { resetName: true, resetPhoto: true }, boss);
+ok('"use my Google name and photo" clears both locks', st === 200 && userRow(7).name_locked === 0 && userRow(7).picture_locked === 0, `${st} ${JSON.stringify(userRow(7))}`);
+let last = 0;
+for (let i = 0; i < 20; i++) [last] = await upload(png(i));
+ok('the 21st upload in an hour is refused', last === 429, String(last));
+const [, me] = await call('GET', '/api/auth/me', null, boss);
+ok('/me reports hasProfile, the sign-in email and twoFactor', me.hasProfile === true && me.signInEmail === 'boss@bytesfx.test' && typeof me.twoFactor === 'object', JSON.stringify(me));
+const [, meKey] = await call('GET', '/api/auth/me', null, keyAdmin);
+[st] = await call('PUT', '/api/account/profile', { name: 'Key' }, keyAdmin);
+ok('a key session has no profile, and the profile route refuses it', meKey.hasProfile === false && st === 403, `${JSON.stringify(meKey)} ${st}`);
