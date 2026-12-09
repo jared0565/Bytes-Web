@@ -43,19 +43,21 @@ export function makeDeviceForget(page) {
     // Avatar menu: forget, and log out. The reload lands on the login screen, which shows the notice.
     function wireMenuItem() {
         const item = el('dd-forget-device');
+        const loggedOut = () => {
+            for (const k of [TRUST_KEY, 'bytes_session_jwt', 'agency_user_role']) localStorage.removeItem(k);
+            sessionStorage.setItem(FLAG_KEY, '1');
+            location.reload();
+        };
         item.addEventListener('click', async () => {
             if (pending) return;
+            // No token: another tab has already forgotten this device (and ended the session). Nothing to ask.
+            if (!hasTrust()) return loggedOut();
             const status = el('device-forget-status');
             status.hidden = true;
             item.disabled = true;
             item.setAttribute('aria-busy', 'true');
             const ok = await forget();
-            if (ok) {
-                for (const k of [TRUST_KEY, 'bytes_session_jwt', 'agency_user_role']) localStorage.removeItem(k);
-                sessionStorage.setItem(FLAG_KEY, '1');
-                location.reload();
-                return;
-            }
+            if (ok) return loggedOut();
             item.disabled = false;
             item.removeAttribute('aria-busy');
             // Under the page header: the menu closes on any click, so a message in it would not be seen
@@ -69,20 +71,22 @@ export function makeDeviceForget(page) {
     function wireLoginButton() {
         const btn = el('login-forget-device');
         btn.hidden = !hasTrust();
+        const forgotten = () => {
+            localStorage.removeItem(TRUST_KEY);
+            btn.hidden = true;
+            loginError.innerText = '';
+            showLoginNotice(NOTICE_TITLE, NOTICE_TEXT);
+        };
         btn.addEventListener('click', async () => {
             if (pending) return;
+            // No token: another tab has already forgotten this device. Nothing to ask.
+            if (!hasTrust()) return forgotten();
             btn.disabled = true;
             btn.setAttribute('aria-busy', 'true');
             const ok = await forget();
             btn.disabled = false;
             btn.removeAttribute('aria-busy');
-            if (ok) {
-                localStorage.removeItem(TRUST_KEY);
-                btn.hidden = true;
-                loginError.innerText = '';
-                showLoginNotice(NOTICE_TITLE, NOTICE_TEXT);
-                return;
-            }
+            if (ok) return forgotten();
             loginError.innerText = FAILED;
         });
     }

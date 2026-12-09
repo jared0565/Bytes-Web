@@ -126,6 +126,32 @@ test('menu: the item is busy while it waits, and a second click sends nothing mo
   assert.equal(t.reloads.length, 1);
 });
 
+// Two tabs: tab A forgets and reloads; tab B still shows the item, but the shared token is gone. B must not
+// say "Check your connection" about a device that is already forgotten.
+test('menu: a tab whose token another tab already forgot logs out and says forgotten, asking nothing', async () => {
+  const t = page();
+  t.forgetter.wireMenuItem();
+  t.p.localStorage.removeItem('bytes_device_trust');           // the other tab forgot it
+  await click(t.byId('dd-forget-device'));
+  assert.equal(t.calls.length, 0, 'no request without a token');
+  assert.equal(t.p.localStorage.getItem('bytes_session_jwt'), null);
+  assert.equal(t.p.localStorage.getItem('agency_user_role'), null);
+  assert.equal(t.p.sessionStorage.getItem('device_forgotten'), '1');
+  assert.equal(t.reloads.length, 1);
+  assert.equal(t.byId('device-forget-status').textContent, '');
+});
+
+test('login screen: a button whose token another tab already forgot says forgotten, asking nothing', async () => {
+  const t = page();
+  t.forgetter.wireLoginButton();
+  t.p.localStorage.removeItem('bytes_device_trust');
+  await click(t.byId('login-forget-device'));
+  assert.equal(t.calls.length, 0);
+  assert.equal(t.byId('login-forget-device').hidden, true);
+  assert.deepEqual(t.notices, [{ title: NOTICE_TITLE, text: NOTICE_TEXT }]);
+  assert.notEqual(t.p.loginError.innerText, FAILED);
+});
+
 test('login screen: the button shows only when this browser is remembered', () => {
   const on = page();
   on.forgetter.wireLoginButton();
