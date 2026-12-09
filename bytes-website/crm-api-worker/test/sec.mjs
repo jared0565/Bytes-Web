@@ -3,6 +3,7 @@ const m = await import('./src/index.js');
 const db = new DatabaseSync(':memory:'); const now = Date.now();
 db.exec(`CREATE TABLE crm_settings (client_id TEXT PRIMARY KEY, default_campaign_mode TEXT, auto_approve_campaigns INTEGER, plan TEXT DEFAULT 'free', trial_started_at INTEGER DEFAULT 0, trial_ends_at INTEGER DEFAULT 0);
 CREATE TABLE users (id INTEGER PRIMARY KEY, social_id TEXT, provider TEXT, email TEXT UNIQUE, name TEXT, picture TEXT, created_at INTEGER);
+INSERT INTO users (id, social_id, provider, email) VALUES (1, 'g-admin', 'google', 'admin-one@bytesfx.com'); -- user 1 is the admin whose 2FA secret is totp:secret:1
 CREATE TABLE leads (id INTEGER PRIMARY KEY, client_id TEXT, name TEXT, email TEXT, budget TEXT, is_verified INTEGER, verification_token TEXT, pipeline_stage TEXT, timestamp INTEGER, updated_at INTEGER, session_id TEXT);
 INSERT INTO leads (id, client_id, name, email, timestamp, pipeline_stage, is_verified, verification_token) VALUES (1,'c1','Old','o@x.com',${now - 86400e3},'active',1,NULL),(2,'c1','New','n@x.com',${now - 60e3},NULL,NULL,NULL),(3,'c1','V','v@x.com',${now},'lead',0,'tok-abc');`);
 const prep = (sql) => { let a = []; const o = { bind: (...x) => { a = x; return o; }, all: async () => ({ results: db.prepare(sql).all(...a) }), first: async () => db.prepare(sql).get(...a) ?? null, run: async () => { const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } }; return o; };

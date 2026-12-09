@@ -167,3 +167,121 @@ later(20 * 60 * 1000);                                                          
 ok('confirming without a recent sign-in asks to sign in again', st === 403 && j.reauth === true && !twofa(9).enabled, `${st} ${JSON.stringify(j)}`);
 [st, j] = await call('POST', '/api/account/2fa/enable/start', {}, oldCleo);
 ok('starting without a recent sign-in asks to sign in again', st === 403 && j.reauth === true, `${st} ${JSON.stringify(j)}`);
+
+// ── Task 2: every client sign-in asks for the code when 2FA is on ──
+let n = 0;
+async function signIn(trustToken = '') {
+    const nonce = String(++n % 10).repeat(32);
+    let bypass = '';
+    const [, by] = await call('GET', `/api/auth/device-bypass${trustToken ? `?trust_token=${encodeURIComponent(trustToken)}` : ''}`);
+    if (by.token) bypass = `&bypass=${by.token}`;
+    const [, , start] = await call('GET', `/api/auth/google?redirect=dashboard${bypass}&n=${nonce}`);
+    const state = new URL(start.headers.get('location')).searchParams.get('state');
+    const [, , back] = await call('GET', `/api/auth/google/callback?code=c&state=${encodeURIComponent(state)}`);
+    const to = new URL(back.headers.get('location'));
+    return { nonce, grant: to.searchParams.get('session_grant'), step: to.searchParams.get('step'), pid: to.searchParams.get('pid'), err: to.searchParams.get('social_error') };
+}
+const grantOf = (g) => JSON.parse(kv.get(`session_grant:${g}`)?.value || 'null');
+const pendingOf = (pid) => JSON.parse(kv.get(`pending_2fa:${pid}`)?.value || 'null');
+const trustNow = (userId) => { const t = crypto.randomUUID(); kv.set(`device:${t}`, { value: String(userId), metadata: { at: Date.now() } }); return t; };
+const verifyCode = (s, code, extra = {}) => call('POST', '/api/auth/totp/user-verify', { pid: s.pid, code, nonce: s.nonce, ...extra });
+const emailLink = (email = 'client@shop.test') => { const t = crypto.randomUUID(); kv.set(`email_link:${t}`, { value: JSON.stringify({ kind: 'signin', email }) }); return t; };
+const turnOn = (userId, secret) => { later(5); db.prepare('UPDATE user_2fa SET secret = ?, enabled = 1, epoch = ?, last_step = 0, signin_fails = 0, signin_paused_until = 0, pause_level = 0 WHERE user_id = ?').run(secret, Date.now(), userId); };
+jar.clear();
+
+// 2FA off (Task 1 turned it off): a client signs in as before
+let s = await signIn();
+ok('a client with 2FA off signs in with Google as before', !!s.grant && grantOf(s.grant)?.role === 'client', JSON.stringify(s));
+let [lst, lj] = await call('POST', '/api/auth/email-signin', { token: emailLink(), nonce: 'a'.repeat(32) });
+ok('  and with an emailed link', lst === 200 && !!lj.sessionGrant, `${lst} ${JSON.stringify(lj)}`);
+
+// A browser remembered while 2FA was off, then 2FA on
+const BEFORE_ON = trustNow(9);
+const C_SECRET = 'CCCCCCCCDDDDDDDD'; // a made-up test secret, low-entropy on purpose (not a credential)
+turnOn(9, C_SECRET);
+jar.clear();
+s = await signIn();
+const rec = pendingOf(s.pid);
+ok('with 2FA on, Google sign-in asks for the code', s.step === 'verify-2fa' && !s.grant && rec?.role === 'client' && rec?.clientId === 'c_shop' && rec?.userId === 9 && rec?.purpose === 'verify', `${JSON.stringify(s)} ${JSON.stringify(rec)}`);
+jar.clear();
+s = await signIn(BEFORE_ON);
+ok('a browser remembered before 2FA was turned on is asked too', s.step === 'verify-2fa' && !s.grant, JSON.stringify(s));
+jar.clear();
+const CURRENT = trustNow(9);
+s = await signIn(CURRENT);
+ok('a browser remembered since 2FA was turned on skips the code', !!s.grant && grantOf(s.grant)?.role === 'client', JSON.stringify(s));
+
+// The provider's own record is not the email's record (Review Focus 7)
+db.prepare("INSERT INTO users (id, social_id, provider, email, name) VALUES (10, 'g-cleo-alt', 'google', 'cleo-alt@shop.test', 'Cleo')").run();
+google = { id: 'g-cleo-alt', email: 'client@shop.test', verified_email: true, name: 'Cleo', picture: '' };
+jar.clear();
+s = await signIn();
+ok('a Google account whose record differs from the email\'s still meets the email\'s 2FA', s.step === 'verify-2fa' && !s.grant && pendingOf(s.pid)?.userId === 9, `${JSON.stringify(s)} ${JSON.stringify(pendingOf(s.pid))}`);
+const trust10 = trustNow(10);
+jar.clear();
+s = await signIn(trust10);
+ok('  and a trust for that other record does not skip it', s.step === 'verify-2fa' && !s.grant, JSON.stringify(s));
+google = { id: 'g-client', email: 'client@shop.test', verified_email: true, name: 'Cleo', picture: '' };
+
+// The emailed link (Review Focus 1)
+let tok = emailLink();
+[lst, lj] = await call('POST', '/api/auth/email-signin', { token: tok, nonce: 'b'.repeat(32) });
+ok('with 2FA on, an emailed link asks for the code, gives no session, and is spent', lst === 200 && lj.step === 'verify-2fa' && !!lj.pid && !lj.sessionGrant && !kv.has(`email_link:${tok}`) && pendingOf(lj.pid)?.role === 'client', `${lst} ${JSON.stringify(lj)}`);
+const linkPid = lj.pid;
+[lst, lj] = await call('POST', '/api/auth/email-signin', { token: emailLink(), nonce: 'b'.repeat(32), trustToken: CURRENT });
+ok('  a current trust for this client skips the code', lst === 200 && !!lj.sessionGrant, `${lst} ${JSON.stringify(lj)}`);
+[lst, lj] = await call('POST', '/api/auth/email-signin', { token: emailLink(), nonce: 'b'.repeat(32), trustToken: trustNow(7) });
+ok('  another user\'s trust does not', lst === 200 && lj.step === 'verify-2fa' && !lj.sessionGrant, `${lst} ${JSON.stringify(lj)}`);
+
+// The end of a sign-up for a user who already has 2FA
+const setup = crypto.randomUUID();
+kv.set(`setup:${setup}`, { value: JSON.stringify({ clientId: 'c_shop', userId: 9, nonce: 'c'.repeat(32), provider: 'email' }) });
+[lst, lj] = await call('POST', '/api/register-session', { setupToken: setup });
+ok('the end of a sign-up gives no session to a user whose 2FA is on', lst === 200 && !lj.sessionGrant, `${lst} ${JSON.stringify(lj)}`);
+
+// The code screen, for a client
+let [vst, vj] = await call('POST', '/api/auth/totp/user-verify', { pid: linkPid, code: await nextCode(C_SECRET), nonce: 'b'.repeat(32), rememberDevice: true });
+ok('the right code signs the client in, as a client, and can remember the device', vst === 200 && vj.role === 'client' && vj.clientId === 'c_shop' && !!vj.sessionToken && !!vj.deviceTrustToken, `${vst} ${JSON.stringify(vj)}`);
+
+jar.clear();
+s = await signIn();
+const codes = await I.newRecoveryCodes(env, 9);
+sent.length = 0;
+[vst, vj] = await verifyCode(s, codes[0]);
+await settle();
+ok('a recovery code signs a client in, and the client is emailed', vst === 200 && vj.role === 'client' && sent.some(m => m.to === 'client@shop.test' && /recovery code/i.test(m.subject)), `${vst} ${JSON.stringify(vj)} ${JSON.stringify(sent.map(m => m.subject))}`);
+jar.clear();
+s = await signIn();
+[vst, vj] = await verifyCode(s, codes[0]);
+ok('  and that recovery code works once', vst === 401, `${vst} ${JSON.stringify(vj)}`);
+
+// Three wrong client codes: the admin's 24-hour lock is not for clients
+jar.clear();
+s = await signIn();
+for (let i = 0; i < 3; i++) await verifyCode(s, '000000');
+ok('three wrong client codes write no admin lock', !kv.has('totp:locked:9') && !kv.has('totp:attempts:9'), JSON.stringify([...kv.keys()].filter(k => k.startsWith('totp:'))));
+
+// A record that is not what it says (Review Focus 6)
+const forge = (data) => { const pid = crypto.randomUUID(); kv.set(`pending_2fa:${pid}`, { value: JSON.stringify({ provider: 'google', nonce: 'd'.repeat(32), ...data }) }); return { pid, nonce: 'd'.repeat(32) }; };
+[vst, vj] = await verifyCode(forge({ userId: 9, email: 'client@shop.test', purpose: 'verify', role: 'client', clientId: 'c_other' }), await nextCode(C_SECRET));
+ok('a client record whose client no longer matches its email is refused', vst === 401 && !vj.sessionToken, `${vst} ${JSON.stringify(vj)}`);
+[vst, vj] = await verifyCode(forge({ userId: 9, email: 'client@shop.test', purpose: 'setup', role: 'client', clientId: 'c_shop' }), await nextCode(C_SECRET));
+ok('a client record for setting 2FA up is refused', vst === 401 && !vj.sessionToken, `${vst} ${JSON.stringify(vj)}`);
+[vst, vj] = await verifyCode(forge({ userId: 9, email: 'client@shop.test', purpose: 'verify', role: 'admin', clientId: 'agency_demo' }), await nextCode(C_SECRET));
+ok('a client\'s address in an admin record never becomes an admin session', vst === 401 && !vj.sessionToken, `${vst} ${JSON.stringify(vj)}`);
+[vst, vj] = await verifyCode(forge({ userId: 7, email: 'boss@bytesfx.test', purpose: 'verify', role: 'client', clientId: 'c_shop' }), await nextCode(ADMIN_SECRET));
+ok('an admin\'s address in a client record never becomes a client session', vst === 401 && !vj.sessionToken, `${vst} ${JSON.stringify(vj)}`);
+
+// The client is deleted while the code screen is open; then a reset clears 2FA while it is open
+jar.clear();
+s = await signIn();
+db.prepare("DELETE FROM crm_settings WHERE client_id = 'c_shop'").run();
+[vst, vj] = await verifyCode(s, await nextCode(C_SECRET));
+ok('no session for a client deleted meanwhile', vst === 401 && !vj.sessionToken, `${vst} ${JSON.stringify(vj)}`);
+db.prepare("INSERT INTO crm_settings (client_id) VALUES ('c_shop')").run();
+jar.clear();
+s = await signIn();
+db.prepare('UPDATE user_2fa SET secret = NULL, enabled = 0 WHERE user_id = 9').run();
+[vst, vj] = await verifyCode(s, await nextCode(C_SECRET));
+ok('a code screen whose 2FA was cleared meanwhile says sign in again (not an error)', vst === 401 && /log in again|sign in again/i.test(vj.error || ''), `${vst} ${JSON.stringify(vj)}`);
+turnOn(9, C_SECRET);

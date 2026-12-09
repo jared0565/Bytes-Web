@@ -527,6 +527,24 @@ async function clientLive(env, clientId) {
     return !!clientId && !!(await env.DB.prepare('SELECT 1 AS live FROM crm_settings WHERE client_id = ?').bind(clientId).first());
 }
 
+// Every way a client session is issued comes through here (the Google/LinkedIn callback, the emailed link,
+// the end of a sign-up): with 2FA off it is a session grant; with 2FA on, a remembered device's current trust
+// for this user still gets one, and anything else gets a pending sign-in for the code screen. userId is
+// always the user of the client's own address (userForEmail), never a provider's record: the two can be
+// different rows, and only the email's carries the client's 2FA.
+async function clientSignInStep(c, { userId, clientId, provider, email, nonce, trustToken }) {
+    const thirtyDays = 30 * 24 * 3600;
+    const tf = await readTwoFactor(c.env, userId);
+    if (!tf.enabled || (trustToken && (await trustFor(c.env, trustToken)) === String(userId))) {
+        return { grant: await issueSessionGrant(c, { role: 'client', clientId, provider, userId, nonce }, thirtyDays) };
+    }
+    const pid = crypto.randomUUID();
+    await c.env.OAUTH_TOKENS.put(`pending_2fa:${pid}`, JSON.stringify({
+        userId, provider, name: '', email: String(email || '').trim().toLowerCase(), purpose: 'verify', nonce, role: 'client', clientId,
+    }), { expirationTtl: 600 });
+    return { pid };
+}
+
 // Create a short-lived grant token in KV — redeemed by client-side JS via fetch.
 // This avoids the iOS Safari ITP bug where cookies set in cross-site redirect
 // responses (OAuth callback → dashboard navigation) are silently discarded.
@@ -775,6 +793,9 @@ app.post('/api/register-session', async (c) => {
     if (!setup?.clientId || !(await clientLive(c.env, setup.clientId))) {
         return c.json({ error: 'Setup session expired.' }, 401);
     }
+    // A user who already has 2FA on (a reused record) signs in through the code screen instead: no grant,
+    // and the onboarding page then opens the sign-in screen
+    if (Number.isInteger(setup.userId) && (await readTwoFactor(c.env, setup.userId)).enabled) return c.json({ success: true });
     const sessionGrant = await signupSessionGrant(c, setup);
     return c.json({ success: true, ...(sessionGrant && { sessionGrant }) });
 });
@@ -1135,8 +1156,11 @@ app.post('/api/auth/email-signin', async (c) => {
     const clientId = await clientForEmail(c.env, entry.email);
     if (!clientId) return c.json({ error: 'This sign-in link has expired or was already used. Ask for a new one.' }, 401);
     const userId = await userForEmail(c.env, entry.email);
-    const sessionGrant = await issueSessionGrant(c, { role: 'client', clientId, provider: 'email', userId, nonce }, 30 * 24 * 3600);
-    return c.json({ success: true, sessionGrant });
+    // With 2FA on, the code screen comes next, unless this browser is remembered for this user
+    const trustToken = typeof body?.trustToken === 'string' ? body.trustToken : '';
+    const next = await clientSignInStep(c, { userId, clientId, provider: 'email', email: entry.email, nonce, trustToken });
+    if (next.pid) return c.json({ success: true, step: 'verify-2fa', pid: next.pid });
+    return c.json({ success: true, sessionGrant: next.grant });
 });
 
 // ─── Installation / Domain Gating ───────────────────────────────────────────
@@ -2159,8 +2183,18 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 }
                 // The session is for the user the client's own address has (one per address: see userForEmail)
                 const clientUserId = await userForEmail(c.env, email);
-                const grant = await issueSessionGrant(c, { role: 'client', clientId, provider, userId: clientUserId, nonce }, thirtyDays);
-                return c.redirect(`${dashUrl}?session_grant=${grant}`);
+                // A remembered device: the one-time bypass the dashboard fetched with its stored trust token,
+                // used up here, and counted only for this client's own user (see clientSignInStep)
+                let trustToken = '';
+                if (bypass) {
+                    let rec = null;
+                    try { rec = JSON.parse(await c.env.OAUTH_TOKENS.get(`device_bypass:${bypass}`) || 'null'); } catch { rec = null; }
+                    await c.env.OAUTH_TOKENS.delete(`device_bypass:${bypass}`);
+                    if (rec && typeof rec === 'object' && String(rec.userId) === String(clientUserId) && typeof rec.trust === 'string') trustToken = rec.trust;
+                }
+                const next = await clientSignInStep(c, { userId: clientUserId, clientId, provider, email, nonce, trustToken });
+                if (next.pid) return c.redirect(`${dashUrl}?step=verify-2fa&pid=${next.pid}`);
+                return c.redirect(`${dashUrl}?session_grant=${next.grant}`);
             }
 
             // Check if this user has 2FA set up (kept in D1; a secret from before then is still in KV)
@@ -2238,8 +2272,15 @@ async function pendingTwoFactor(c, pid, nonce, purpose) {
     // The session a pending sign-in ends in comes from its own record, never a default: a record without
     // a role (one written before roles were) is refused, and an admin session only for an address that
     // is still an admin's
-    if (data.role !== 'admin' || !isAdminEmail(c.env, String(data.email || '').trim().toLowerCase())) return { error: c.json({ error: 'Session expired. Please log in again.' }, 401) };
-    return { data };
+    // A client record: verify only, and only while its address still signs in to that very client
+    const email = String(data.email || '').trim().toLowerCase();
+    const expired = { error: c.json({ error: 'Session expired. Please log in again.' }, 401) };
+    if (data.role === 'admin') return isAdminEmail(c.env, email) ? { data } : expired;
+    if (data.role === 'client') {
+        if (purpose !== 'verify' || typeof data.clientId !== 'string' || !data.clientId) return expired;
+        return (await clientForEmail(c.env, email)) === data.clientId ? { data } : expired;
+    }
+    return expired;
 }
 
 // 2FA setup — return the secret for a new user (pending setup session required)
@@ -2306,6 +2347,21 @@ app.post('/api/auth/totp/user-verify', async (c) => {
     const { data, error } = await pendingTwoFactor(c, pid, nonce, 'verify');
     if (error) return error;
     const { userId, provider } = data;
+    const thirtyDays = 30 * 24 * 3600;
+
+    // A client: no admin 24-hour lock (the client's own pauses follow); the session is the record's client
+    if (data.role === 'client') {
+        if (!(await readTwoFactor(c.env, userId)).secret) return c.json({ error: 'Session expired. Please log in again.' }, 401);
+        if (!(await clientLive(c.env, data.clientId))) return c.json({ error: 'Session expired. Please log in again.' }, 401);
+        const accepted = await acceptCode(c.env, userId, String(code));
+        if (accepted === 'used') return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
+        if (!accepted) return c.json({ error: 'Invalid code.' }, 401);
+        await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
+        if (accepted === 'recovery') await notify(c, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
+        const sessionToken = await issueSession(c, { role: 'client', clientId: data.clientId, provider, userId }, thirtyDays);
+        const deviceTrustToken = rememberDevice ? await issueDeviceToken(c, userId) : null;
+        return c.json({ success: true, role: 'client', clientId: data.clientId, deviceTrustToken, sessionToken });
+    }
 
     // Check lockout
     const lockRaw = await c.env.OAUTH_TOKENS.get(`totp:locked:${userId}`);
@@ -2347,7 +2403,6 @@ app.post('/api/auth/totp/user-verify', async (c) => {
     await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
     if (accepted === 'recovery') await notify(c, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
 
-    const thirtyDays = 30 * 24 * 3600;
     const sessionToken = await issueSession(c, { role: 'admin', clientId: 'agency_demo', provider, userId }, thirtyDays);
     let deviceTrustToken = null;
     if (rememberDevice) deviceTrustToken = await issueDeviceToken(c, userId);
