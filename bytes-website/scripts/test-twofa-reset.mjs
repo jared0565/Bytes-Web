@@ -194,3 +194,20 @@ test('main.js opens the link page before any sign-in check, and fills the drawer
   const open = src.indexOf('function openClientDrawer(cid) {');
   assert.match(src.slice(open, src.indexOf('\n}', open)), /resetRequest\.show\(c \|\| null\)/);
 });
+
+// P7: Enter in the admin's code sends the request, and a second press while it is busy sends nothing more
+for (const [how, press] of [['Enter in the code', async (t) => { for (const f of t.byId('mc-2fa-code').listeners.keydown || []) await f({ key: 'Enter', preventDefault() {} }); }], ['Send', (t) => t.byId('mc-2fa-send').click()]]) {
+  test(`P7: ${how} pressed twice while busy sends the reset request once`, async () => {
+    const waiting = [];
+    const t = page({ '/api/admin/clients/c_shop/2fa-reset': () => new Promise(r => waiting.push(() => r(answer(200, { success: true, status: 'pending', owners: 1, sent: 1 })()))) });
+    const r = makeResetRequest(t.p);
+    r.show(client());
+    await t.byId('mc-2fa-reset').click();
+    t.byId('mc-2fa-code').value = '123456';
+    const presses = [press(t), press(t)];
+    await new Promise(res => setTimeout(res, 0));
+    waiting.splice(0).forEach(f => f());
+    await Promise.all(presses);
+    assert.equal(t.calls.filter(c => c.url.endsWith('/2fa-reset')).length, 1);
+  });
+}

@@ -42,10 +42,13 @@ export function makeResetRequest(page) {
             el('mc-2fa-code').focus();
         });
         el('mc-2fa-send').addEventListener('click', send);
+        // Enter in the code sends, as the button does
+        el('mc-2fa-code').addEventListener('keydown', (e) => { if (e.key !== 'Enter') return undefined; e.preventDefault(); return send(); });
     }
     async function send() {
         if (!client) return;
         const button = el('mc-2fa-send');
+        if (button.disabled) return; // one request per press: a second one would spend another code
         el('mc-2fa-msg').textContent = '';
         button.disabled = true;
         try {
