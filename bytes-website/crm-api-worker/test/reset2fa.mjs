@@ -193,10 +193,23 @@ kv.set('email_client:new@two.test', { value: 'c_two' });
 turnOn(11, C_SECRET);
 const realList = KV.list;
 KV.list = async (o) => { const r = await realList(o); return { ...r, keys: r.keys.filter(k => k.name !== 'email_client:new@two.test') }; };
+// P2: a device remembered while 2FA was on must not read as remembered after the deletion
+const p2Trust = crypto.randomUUID();
+later(1); kv.set(`device:${p2Trust}`, { value: '9', metadata: { at: Date.now() } });
+const cleared = (id, at) => { const r = db.prepare('SELECT * FROM user_2fa WHERE user_id = ?').get(id); return !!r && r.enabled === 0 && r.secret === null && r.recovery_json === '[]' && r.epoch >= at; };
+later(1);
+const delAt = Date.now();
 let [dst, dj] = await call('DELETE', '/api/admin/clients/c_shop', { confirm: 'c_shop' }, boss);
 const u9 = db.prepare('SELECT * FROM users WHERE id = 9').get();
-ok('deleting a client clears its owner\'s 2FA, 2FA keys, photo, name and resets', dst === 200 && !db.prepare('SELECT 1 FROM user_2fa WHERE user_id = 9').get() && !kv.has('totp:attempts:9') && !files.has('avatars/00000000-0000-4000-8000-0000000000aa') && u9.name === '' && u9.picture === '' && u9.name_locked === 0 && u9.picture_locked === 0 && !db.prepare("SELECT 1 FROM twofa_resets WHERE client_id = 'c_shop'").get(), `${dst} ${JSON.stringify(dj)} ${JSON.stringify(u9)}`);
+ok('deleting a client clears its owner\'s 2FA, 2FA keys, photo, name and resets', dst === 200 && cleared(9, delAt) && !kv.has('totp:attempts:9') && !files.has('avatars/00000000-0000-4000-8000-0000000000aa') && u9.name === '' && u9.picture === '' && u9.name_locked === 0 && u9.picture_locked === 0 && !db.prepare("SELECT 1 FROM twofa_resets WHERE client_id = 'c_shop'").get(), `${dst} ${JSON.stringify(dj)} ${JSON.stringify(u9)}`);
 ok('  and reports the counts', dj.deleted?.twoFactorCleared === 1 && dj.deleted?.photos === 1, JSON.stringify(dj.deleted));
+{
+    // The released address signed up again: a new client, the same user record
+    db.prepare("INSERT INTO crm_settings (client_id) VALUES ('c_again')").run();
+    const after = await session({ role: 'client', clientId: 'c_again', userId: 9 }, 'sid-p2');
+    const [tst, tj] = await call('POST', '/api/account/device-status', { trustToken: p2Trust }, after);
+    ok('P2: after the deletion a device remembered before it is not remembered', tst === 200 && tj.trustedForMe === false, `${tst} ${JSON.stringify(tj)}`);
+}
 [dst, dj] = await call('DELETE', '/api/admin/clients/c_two', { confirm: 'c_two' }, boss);
 KV.list = realList;
-ok('an owner a lagging list misses is still found through their user record', dst === 200 && !db.prepare('SELECT 1 FROM user_2fa WHERE user_id = 11').get() && !kv.has('email_client:new@two.test'), `${dst} ${JSON.stringify(dj)}`);
+ok('an owner a lagging list misses is still found through their user record', dst === 200 && cleared(11, delAt) && !kv.has('email_client:new@two.test'), `${dst} ${JSON.stringify(dj)}`);

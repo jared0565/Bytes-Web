@@ -1332,7 +1332,13 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
         // Each owner's own account data: 2FA (D1 and its KV keys), photo, name, and the reset requests
         let twoFactorCleared = 0, photos = 0;
         for (const o of owners) {
-            twoFactorCleared += (await c.env.DB.prepare('DELETE FROM user_2fa WHERE user_id = ?').bind(o.userId).run()).meta?.changes || 0;
+            // Cleared, not deleted: the row keeps a new epoch, so a device remembered before this is not
+            // remembered for the same user record if the address signs up again (see trustFor)
+            if ((await readTwoFactor(c.env, o.userId)).enabled) twoFactorCleared++;
+            const at = Date.now();
+            await c.env.DB.prepare(`INSERT INTO user_2fa (user_id, epoch) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET secret = NULL, enabled = 0,
+                recovery_json = '[]', epoch = excluded.epoch, last_step = 0, signin_fails = 0, signin_paused_until = 0, pause_level = 0,
+                inapp_fails = 0, inapp_paused_until = 0`).bind(o.userId, at).run();
             for (const k of ['secret', 'attempts', 'locked', 'pending-secret', 'replace-secret', 'enable-secret']) await c.env.OAUTH_TOKENS.delete(`totp:${k}:${o.userId}`);
             const u = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(o.userId).first();
             const key = avatarKeyOf(u?.picture);
