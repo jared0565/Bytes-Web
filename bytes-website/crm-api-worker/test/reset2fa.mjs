@@ -280,3 +280,19 @@ ok('P5: requests whose email failed do not use up the day\'s three', sentToday.j
     const live = multi().filter(r => r.status === 'pending'), last = Math.max(...live.map(r => r.created_at));
     ok('P4: the day\'s third request still reaches both owners (its own first row does not count against it)', live.filter(r => r.created_at === last).length === 2, JSON.stringify(live));
 }
+
+// ── P6: the client list shows the newest request, and not an approval the client has since undone ──
+later(25 * 3600 * 1000);
+await freshBoss();
+[mst, mj] = await askMulti();
+const link21 = linkIn(sent.find(m => m.to === 'one@multi.test')), link22 = linkIn(sent.find(m => m.to === 'two@multi.test'));
+await decide(link21, 'approve');
+const multiEntry = async () => { const [, lj] = await call('GET', '/api/admin/clients', null, boss); return (lj.clients || []).find(x => x.clientId === 'c_multi'); };
+let e6 = await multiEntry();
+ok('P6: one owner approved, one still waiting: the list shows the request waiting', e6?.reset?.status === 'pending', JSON.stringify(e6?.reset));
+await decide(link22, 'approve');
+e6 = await multiEntry();
+ok('P6:   both approved: the list shows it approved and 2FA off', e6?.reset?.status === 'approved' && e6?.twoFactorOn === false, JSON.stringify(e6 && { reset: e6.reset, on: e6.twoFactorOn }));
+turnOn(21, C_SECRET);
+e6 = await multiEntry();
+ok('P6: once the client turns 2FA on again, "Reset approved" is no longer shown', e6?.twoFactorOn === true && e6?.reset === undefined, JSON.stringify(e6 && { reset: e6.reset, on: e6.twoFactorOn }));

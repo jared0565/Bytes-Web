@@ -1441,10 +1441,24 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
             const on = new Set(((await c.env.DB.prepare('SELECT lower(u.email) AS email FROM user_2fa t JOIN users u ON u.id = t.user_id WHERE t.enabled = 1').all()).results || []).map(r => r.email));
             for (const [cid, email] of owners) if (cid && map.has(cid) && on.has(String(email).toLowerCase())) map.get(cid).twoFactorOn = true;
             const resets = (await c.env.DB.prepare('SELECT client_id, status, created_at, expires_at, decided_at FROM twofa_resets ORDER BY created_at').all()).results || [];
+            // The newest request per client (owners asked in one request share its time: the most telling of
+            // theirs wins). Replaced, unsent and still-sending links are never shown; an approval is not
+            // shown once 2FA is on again, since the client has turned it back on since
+            const RANK = { pending: 4, approved: 3, declined: 2, expired: 1 };
+            const newest = new Map();
             for (const r of resets) {
                 if (!map.has(r.client_id)) continue;
                 const status = r.status === 'pending' && r.expires_at <= now ? 'expired' : r.status;
-                map.get(r.client_id).reset = { status, at: r.decided_at || r.created_at };
+                if (!RANK[status]) continue;
+                const cur = newest.get(r.client_id);
+                if (!cur || r.created_at > cur.created_at || (r.created_at === cur.created_at && RANK[status] > RANK[cur.status])) {
+                    newest.set(r.client_id, { status, created_at: r.created_at, at: r.decided_at || r.created_at });
+                }
+            }
+            for (const [cid, r] of newest) {
+                const e = map.get(cid);
+                if (r.status === 'approved' && e.twoFactorOn) continue;
+                e.reset = { status: r.status, at: r.at };
             }
         } catch (err) { console.error('[Admin clients] 2FA state:', err?.message || err); }
         for (const e of map.values()) e.twoFactorOn = !!e.twoFactorOn;
