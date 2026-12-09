@@ -1898,7 +1898,14 @@ app.post('/api/account/2fa/enable/confirm', requireAuth, async (c) => {
         if (await overIpLimit(c, '2fa-enable', 10, 900)) return c.json({ error: 'Too many wrong codes. Start again later.' }, 429);
         return c.json({ error: 'That code is not right. Check the code in your app and try again.', field: 'code' }, 400);
     }
-    await setTwoFactorSecret(c.env, user.userId, pending, step); // on, a new epoch; this code cannot be used again
+    // On, with a new epoch (this code cannot be used again), only if it is still off: two presses of "Turn on"
+    // send the same code, and only one may make the recovery codes the page shows
+    await ensureAccountSchema(c.env);
+    const turnedOn = await c.env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, epoch, last_step) VALUES (?, ?, 1, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, epoch = excluded.epoch, last_step = excluded.last_step WHERE user_2fa.enabled = 0`)
+        .bind(user.userId, pending, Date.now(), step).run();
+    if (turnedOn.meta?.changes !== 1) return c.json({ error: 'Two-factor auth is already on.' }, 409);
+    await c.env.OAUTH_TOKENS.delete(`totp:secret:${user.userId}`);
     await c.env.OAUTH_TOKENS.delete(`totp:enable-secret:${user.userId}`);
     const codes = await newRecoveryCodes(c.env, user.userId);
     await notify(c, user.userId, 'Two-factor authentication is on', 'Two-factor authentication was turned on for your BytesFX dashboard. Your sign-ins will now ask for a code from your authenticator app.');
@@ -2517,6 +2524,14 @@ async function clientCodeSlot(c, userId) {
     const now = Date.now();
     const slot = await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = signin_fails + 1 WHERE user_id = ? AND signin_paused_until <= ? RETURNING signin_fails, pause_level').bind(userId, now).first();
     if (slot && slot.signin_fails <= CLIENT_CODE_TRIES) return { fails: slot.signin_fails, level: slot.pause_level || 0 };
+    if (slot) {
+        // Past the limit with no pause running: codes sent at the same moment, or a fault between the count
+        // and the pause. It becomes a pause at the current level (once: the update is conditional), so the
+        // client is never stopped with no end
+        const until = now + CLIENT_PAUSES[Math.min(slot.pause_level || 0, CLIENT_PAUSES.length - 1)];
+        await c.env.DB.prepare('UPDATE user_2fa SET signin_paused_until = ?, signin_fails = 0 WHERE user_id = ? AND signin_paused_until <= ? AND signin_fails > ?')
+            .bind(until, userId, now, CLIENT_CODE_TRIES).run();
+    }
     const row = await c.env.DB.prepare('SELECT signin_paused_until FROM user_2fa WHERE user_id = ?').bind(userId).first();
     const until = row?.signin_paused_until || 0;
     return { refused: c.json({ error: until > now ? `Too many wrong codes. ${tryAgainIn(until)}` : 'Too many wrong codes. Try again later.', locked: true, pausedUntil: until }, 429) };
@@ -2557,7 +2572,7 @@ app.post('/api/auth/totp/user-verify', async (c) => {
                 'If this was not you, someone may know your Google or LinkedIn password: change it.');
             return c.json({ error: `Too many wrong codes. ${tryAgainIn(until)}`, locked: true, pausedUntil: until }, 429);
         }
-        await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = 0, pause_level = 0 WHERE user_id = ?').bind(userId).run();
+        await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = 0, pause_level = 0, signin_paused_until = 0 WHERE user_id = ?').bind(userId).run();
         await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
         if (accepted === 'recovery') await notify(c, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
         const sessionToken = await issueSession(c, { role: 'client', clientId: data.clientId, provider, userId }, thirtyDays);
@@ -3190,7 +3205,12 @@ async function inAppCheck(c, userId, code) {
     // each take their own place in the count, so a burst cannot get past the limit
     const slot = await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = inapp_fails + 1 WHERE user_id = ? AND inapp_paused_until <= ? RETURNING inapp_fails').bind(userId, now).first();
     if (!slot) return paused();
-    if (slot.inapp_fails > 5) return paused();
+    if (slot.inapp_fails > 5) {
+        // Past the limit with no pause running (see clientCodeSlot): it becomes a 15-minute pause, once
+        await c.env.DB.prepare('UPDATE user_2fa SET inapp_paused_until = ?, inapp_fails = 0 WHERE user_id = ? AND inapp_paused_until <= ? AND inapp_fails > 5')
+            .bind(now + 15 * 60000, userId, now).run();
+        return paused();
+    }
     const result = await acceptCode(c.env, userId, code);
     if (result === 'totp' || result === 'recovery') {
         await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = 0 WHERE user_id = ?').bind(userId).run();

@@ -247,6 +247,10 @@ export function makeAccountPage(page) {
         el('acc-enable-secret').textContent = ''; el('acc-enable-qr').src = ''; el('acc-enable-link').href = '#';
     }
     async function enableConfirm(code) {
+        // One request at a time: a second press would send the same code again
+        const button = el('acc-enable-confirm');
+        if (button.disabled) return;
+        button.disabled = true;
         el('acc-enable-error').textContent = '';
         try {
             const r = await send('POST', '/api/account/2fa/enable/confirm', { code });
@@ -259,6 +263,7 @@ export function makeAccountPage(page) {
             await refreshDevice();
             page.onDeviceChanged?.();
         } catch { el('acc-enable-error').textContent = OFFLINE; }
+        finally { button.disabled = false; }
     }
     async function disable(code) {
         el('acc-2fa-error').textContent = '';

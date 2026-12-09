@@ -347,3 +347,40 @@ const burst = await Promise.all([...Array(9).fill('000000'), rightCode].map(code
 ok('ten codes at once check at most five: the right code sent tenth is not accepted', burst.every(([x]) => x !== 200) && burst.filter(([x]) => x === 401).length <= 5, burst.map(([x]) => x).join(','));
 later(30 * MIN);
 db.prepare('UPDATE user_2fa SET pause_level = 0, signin_fails = 0, signin_paused_until = 0 WHERE user_id = 9').run();
+
+// Review: a count left past the limit with no pause (two codes at once, or a fault between the count and the
+// pause) must not lock the client out for good: it becomes a pause, and the client can sign in after it
+jar.clear();
+s = await signIn();
+db.prepare('UPDATE user_2fa SET signin_fails = 5, signin_paused_until = 0 WHERE user_id = 9').run();
+const [stuckSt, stuckJ] = await verifyCode(s, '000000');
+ok('a sign-in count stuck past the limit turns into a pause with an end', stuckSt === 429 && stuckJ.pausedUntil > Date.now() && twofa(9).signin_fails === 0, `${stuckSt} ${JSON.stringify(stuckJ)} ${JSON.stringify(twofa(9))}`);
+later(15 * MIN + 1000);
+jar.clear();
+s = await signIn();
+const [afterSt] = await verifyCode(s, await nextCode(C_SECRET));
+ok('  and after the pause the right code signs in', afterSt === 200, String(afterSt));
+
+jar.clear(); // the sign-in above left its session cookie, which would stand in for this test session
+const fresh = await session({ role: 'client', clientId: 'c_shop', userId: 9 }, 'sid-fresh');
+db.prepare('UPDATE user_2fa SET inapp_fails = 5, inapp_paused_until = 0 WHERE user_id = 9').run();
+[st, j] = await call('POST', '/api/account/2fa/disable', { code: await nextCode(C_SECRET) }, fresh);
+ok('an in-app count stuck past the limit turns into a 15-minute pause', st === 429 && twofa(9).inapp_paused_until > Date.now() && twofa(9).inapp_fails === 0, `${st} ${JSON.stringify(j)} ${JSON.stringify(twofa(9))}`);
+later(15 * MIN + 1000);
+const fresh2 = await session({ role: 'client', clientId: 'c_shop', userId: 9 }, 'sid-fresh-2');
+[st, j] = await call('POST', '/api/account/2fa/disable', { code: await nextCode(C_SECRET) }, fresh2);
+ok('  and after it the right code works (2FA turned off)', st === 200 && !twofa(9).enabled, `${st} ${JSON.stringify(j)}`);
+
+// Review: "Turn on" pressed twice sends the same code twice: only one may turn it on, so the recovery codes
+// the page shows are the ones the account has
+[st, j] = await call('POST', '/api/account/2fa/enable/start', {}, fresh2);
+const raceSecret = j.secret;
+const raceCode = await nextCode(raceSecret);
+const both = await Promise.all([1, 2].map(() => call('POST', '/api/account/2fa/enable/confirm', { code: raceCode }, fresh2)));
+ok('two "Turn on" confirms at once: exactly one turns it on, the other is told it is already on',
+    both.filter(([x]) => x === 200).length === 1 && both.filter(([x]) => x === 409).length === 1, both.map(([x, y]) => `${x} ${JSON.stringify(y).slice(0, 60)}`).join(' | '));
+const winner = both.find(([x]) => x === 200)?.[1];
+const stored = JSON.parse(twofa(9).recovery_json || '[]');
+const shownHashes = await Promise.all((winner?.codes || []).map(code => I.recoveryHash(env, I.normaliseRecovery(code))));
+ok('  and the codes it showed are the ones stored', stored.length === 10 && shownHashes.every(h => stored.includes(h)), `${stored.length} ${shownHashes.length}`);
+await settle();

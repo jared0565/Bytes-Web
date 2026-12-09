@@ -464,3 +464,15 @@ test('the same code box still makes new recovery codes (it is not stuck turning 
   assert.ok(last(t, '/api/account/2fa/recovery'));
   assert.equal(last(t, '/api/account/2fa/disable'), undefined);
 });
+
+test('pressing "Turn on" twice sends one request (a second could replace the codes shown)', async () => {
+  const t = page({ me: ME.client, replies: {
+    'POST /api/account/2fa/enable/start': { ok: true, status: 200, json: { success: true, uri: 'otpauth://totp/x?secret=K', secret: 'K' } },
+    'POST /api/account/2fa/enable/confirm': { ok: true, status: 200, json: { success: true, codes: ['AAAA-BBBB'] } },
+  } });
+  await t.byId('acc-2fa-on').click();
+  t.byId('acc-enable-code').value = '654321';
+  await Promise.all([t.byId('acc-enable-confirm').click(), t.byId('acc-enable-confirm').click()]);
+  assert.equal(t.calls.filter(c => c.url === 'API/api/account/2fa/enable/confirm').length, 1);
+  assert.equal(t.byId('acc-enable-confirm').disabled, false, 'the button works again afterwards');
+});
