@@ -3872,7 +3872,7 @@ app.post('/api/site-settings', requireAuth, async (c) => {
     let body;
     try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
     const update = {};
-    if (typeof body.companyName === 'string') update.companyName = body.companyName.trim().slice(0, 120);
+    if (typeof body.companyName === 'string') update.companyName = body.companyName.trim().slice(0, 80);
     if (typeof body.systemPrompt === 'string') update.systemPrompt = body.systemPrompt.slice(0, 20000);
     if (body.mode !== undefined) {
         if (!knownMode(body.mode)) return c.json({ error: 'Invalid bot mode' }, 400);
