@@ -120,7 +120,7 @@ export function makeAccountPage(page) {
         try {
             const r = await send('PUT', '/api/account/profile', { name });
             if (r.ok) {
-                me.name = r.data.name ?? name.trim();
+                me = { ...(me || {}), name: r.data.name ?? name.trim() };
                 el('acc-name').value = me.name;
                 status.textContent = 'Saved';
                 page.onProfileSaved({ name: me.name });
@@ -143,7 +143,7 @@ export function makeAccountPage(page) {
             const blob = await downscale(file);
             const r = await send('PUT', '/api/account/photo', blob, { 'Content-Type': blob.type });
             if (r.ok) {
-                me.picture = r.data.picture || '';
+                me = { ...(me || {}), picture: r.data.picture || '' };
                 showPhoto(me.picture);
                 status.textContent = 'Photo updated';
                 page.onProfileSaved({ picture: me.picture });
@@ -158,7 +158,7 @@ export function makeAccountPage(page) {
         try {
             const r = await send('DELETE', '/api/account/photo');
             if (!r.ok) { status.textContent = r.data.error || OFFLINE; return; }
-            me.picture = '';
+            me = { ...(me || {}), picture: '' };
             showPhoto('');
             status.textContent = 'Photo removed';
             page.onProfileSaved({ picture: '' });
@@ -202,7 +202,7 @@ export function makeAccountPage(page) {
 
     const codesPanel = makeCodesPanel(page, { panel: 'acc-codes', list: 'acc-codes-list', copy: 'acc-codes-copy', download: 'acc-codes-download', done: 'acc-codes-done' });
     function showCodes(codes) {
-        me.twoFactor = { ...me.twoFactor, recoveryLeft: codes.length };
+        me = { ...(me || {}), twoFactor: { ...me?.twoFactor, recoveryLeft: codes.length } };
         render2fa();
         codesPanel.show(codes);
     }
@@ -211,6 +211,7 @@ export function makeAccountPage(page) {
     let codeFor = 'codes';
     function askCode(purpose = 'codes') {
         codeFor = purpose;
+        el('acc-2fa-code-submit').textContent = purpose === 'off' ? 'Turn off' : 'Get new codes';
         el('acc-2fa-status').textContent = '';
         el('acc-2fa-error').textContent = '';
         el('acc-2fa-code').value = '';
@@ -257,7 +258,7 @@ export function makeAccountPage(page) {
             if (r.status === 403 && r.data.reauth) { closeEnable(); askReauth(r.data.error); return; }
             if (!r.ok) { el('acc-enable-error').textContent = r.data.error || OFFLINE; return; }
             closeEnable();
-            me.twoFactor = { ...me.twoFactor, enabled: true };
+            me = { ...(me || {}), twoFactor: { ...me?.twoFactor, enabled: true } };
             showCodes(r.data.codes || []);
             // Turning it on ends every remembered device: ask again, and let the avatar menu follow
             await refreshDevice();
@@ -271,7 +272,7 @@ export function makeAccountPage(page) {
             const r = await send('POST', '/api/account/2fa/disable', { code });
             if (!r.ok) { el('acc-2fa-error').textContent = r.data.error || OFFLINE; return; }
             el('acc-2fa-code-form').hidden = true;
-            me.twoFactor = { ...me.twoFactor, enabled: false, recoveryLeft: 0 };
+            me = { ...(me || {}), twoFactor: { ...me?.twoFactor, enabled: false, recoveryLeft: 0 } };
             render2fa();
             el('acc-2fa-status').textContent = 'Two-factor auth is off.';
             // Nothing is remembered any more: this browser's trust is ended too, so no notice claims otherwise
@@ -344,16 +345,30 @@ export function makeAccountPage(page) {
     el('acc-2fa-create').addEventListener('click', () => askCode('codes'));
     el('acc-2fa-new').addEventListener('click', () => askCode('codes'));
     el('acc-2fa-off').addEventListener('click', () => askCode('off'));
-    el('acc-2fa-code-submit').addEventListener('click', () => {
+    // One request per press: a second press (or Enter) while one is out would send the same code again
+    async function once(buttonId, go) {
+        const button = el(buttonId);
+        if (button.disabled) return;
+        button.disabled = true;
+        try { await go(); } finally { button.disabled = false; }
+    }
+    const submitCode = () => once('acc-2fa-code-submit', () => {
         const code = el('acc-2fa-code').value.trim();
         return codeFor === 'off' ? disable(code) : newRecoveryCodes(code);
     });
+    const confirmReplace = () => once('acc-replace-confirm', () => replaceConfirm(el('acc-replace-old').value.trim(), el('acc-replace-new').value.trim()));
+    // Enter in a code box does what its button does
+    const onEnter = (id, go) => el(id).addEventListener('keydown', (e) => { if (e.key !== 'Enter') return undefined; e.preventDefault(); return go(); });
+    el('acc-2fa-code-submit').addEventListener('click', submitCode);
+    onEnter('acc-2fa-code', submitCode);
+    onEnter('acc-enable-code', () => enableConfirm(el('acc-enable-code').value.trim()));
+    onEnter('acc-replace-new', confirmReplace);
     el('acc-2fa-on').addEventListener('click', enableStart);
     el('acc-enable-confirm').addEventListener('click', () => enableConfirm(el('acc-enable-code').value.trim()));
     el('acc-enable-cancel').addEventListener('click', closeEnable);
     el('acc-2fa-code-cancel').addEventListener('click', () => { el('acc-2fa-code-form').hidden = true; });
     el('acc-2fa-replace').addEventListener('click', replaceStart);
-    el('acc-replace-confirm').addEventListener('click', () => replaceConfirm(el('acc-replace-old').value.trim(), el('acc-replace-new').value.trim()));
+    el('acc-replace-confirm').addEventListener('click', confirmReplace);
     el('acc-replace-cancel').addEventListener('click', () => { el('acc-replace').hidden = true; el('acc-replace-secret').textContent = ''; });
     el('acc-reauth-btn').addEventListener('click', () => { keepAfterSignin(localStorage, 'account', now); page.logOut(); });
     el('acc-theme-dark').addEventListener('click', () => { page.setTheme(true); renderTheme(); });

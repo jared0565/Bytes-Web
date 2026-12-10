@@ -1058,8 +1058,15 @@ async function userForEmail(env, email) {
     const addr = String(email || '').trim().toLowerCase();
     const found = await env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first();
     if (found) return found.id;
-    const made = await env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(addr, 'email', addr, '', '', Date.now()).run();
-    return made.meta.last_row_id;
+    try {
+        const made = await env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(addr, 'email', addr, '', '', Date.now()).run();
+        return made.meta.last_row_id;
+    } catch (err) {
+        // Another sign-in for this address made its record a moment ago (users.email is unique): use that one
+        const won = await env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first();
+        if (won) return won.id;
+        throw err;
+    }
 }
 
 // What both "send me a link" routes check first. Returns { email } or { refuse: Response }.
@@ -1332,7 +1339,13 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
         // Each owner's own account data: 2FA (D1 and its KV keys), photo, name, and the reset requests
         let twoFactorCleared = 0, photos = 0;
         for (const o of owners) {
-            twoFactorCleared += (await c.env.DB.prepare('DELETE FROM user_2fa WHERE user_id = ?').bind(o.userId).run()).meta?.changes || 0;
+            // Cleared, not deleted: the row keeps a new epoch, so a device remembered before this is not
+            // remembered for the same user record if the address signs up again (see trustFor)
+            if ((await readTwoFactor(c.env, o.userId)).enabled) twoFactorCleared++;
+            const at = Date.now();
+            await c.env.DB.prepare(`INSERT INTO user_2fa (user_id, epoch) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET secret = NULL, enabled = 0,
+                recovery_json = '[]', epoch = excluded.epoch, last_step = 0, signin_fails = 0, signin_paused_until = 0, pause_level = 0,
+                inapp_fails = 0, inapp_paused_until = 0`).bind(o.userId, at).run();
             for (const k of ['secret', 'attempts', 'locked', 'pending-secret', 'replace-secret', 'enable-secret']) await c.env.OAUTH_TOKENS.delete(`totp:${k}:${o.userId}`);
             const u = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(o.userId).first();
             const key = avatarKeyOf(u?.picture);
@@ -1435,10 +1448,24 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
             const on = new Set(((await c.env.DB.prepare('SELECT lower(u.email) AS email FROM user_2fa t JOIN users u ON u.id = t.user_id WHERE t.enabled = 1').all()).results || []).map(r => r.email));
             for (const [cid, email] of owners) if (cid && map.has(cid) && on.has(String(email).toLowerCase())) map.get(cid).twoFactorOn = true;
             const resets = (await c.env.DB.prepare('SELECT client_id, status, created_at, expires_at, decided_at FROM twofa_resets ORDER BY created_at').all()).results || [];
+            // The newest request per client (owners asked in one request share its time: the most telling of
+            // theirs wins). Replaced, unsent and still-sending links are never shown; an approval is not
+            // shown once 2FA is on again, since the client has turned it back on since
+            const RANK = { pending: 4, approved: 3, declined: 2, expired: 1 };
+            const newest = new Map();
             for (const r of resets) {
                 if (!map.has(r.client_id)) continue;
                 const status = r.status === 'pending' && r.expires_at <= now ? 'expired' : r.status;
-                map.get(r.client_id).reset = { status, at: r.decided_at || r.created_at };
+                if (!RANK[status]) continue;
+                const cur = newest.get(r.client_id);
+                if (!cur || r.created_at > cur.created_at || (r.created_at === cur.created_at && RANK[status] > RANK[cur.status])) {
+                    newest.set(r.client_id, { status, created_at: r.created_at, at: r.decided_at || r.created_at });
+                }
+            }
+            for (const [cid, r] of newest) {
+                const e = map.get(cid);
+                if (r.status === 'approved' && e.twoFactorOn) continue;
+                e.reset = { status: r.status, at: r.at };
             }
         } catch (err) { console.error('[Admin clients] 2FA state:', err?.message || err); }
         for (const e of map.values()) e.twoFactorOn = !!e.twoFactorOn;
@@ -1976,7 +2003,7 @@ app.post('/api/admin/clients/:id/2fa-reset', requireAuth, async (c) => {
     const owners = [];
     for (const o of await clientOwnerIds(c.env, clientId)) if ((await readTwoFactor(c.env, o.userId)).enabled) owners.push(o);
     if (!owners.length) return c.json({ error: 'This client has no two-factor authentication to reset.' }, 409);
-    const today = await c.env.DB.prepare('SELECT COUNT(DISTINCT created_at) AS n FROM twofa_resets WHERE client_id = ? AND created_at > ?').bind(clientId, Date.now() - DAY_MS).first();
+    const today = await c.env.DB.prepare("SELECT COUNT(DISTINCT created_at) AS n FROM twofa_resets WHERE client_id = ? AND created_at > ? AND status <> 'unsent'").bind(clientId, Date.now() - DAY_MS).first();
     if ((today?.n || 0) >= 3) return c.json({ error: 'Three reset requests were sent for this client today. Try again tomorrow.' }, 429);
     let body = {};
     try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
@@ -1987,24 +2014,61 @@ app.post('/api/admin/clients/:id/2fa-reset', requireAuth, async (c) => {
     const adminRow = await c.env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(admin.userId).first();
     const company = await companyOf(c.env, clientId);
     const page = c.env.FRONTEND_DASHBOARD_URL || '/dashboard/';
-    for (const o of owners) {
-        const token = crypto.randomUUID();
-        await c.env.DB.prepare("UPDATE twofa_resets SET status = 'replaced', decided_at = ? WHERE client_id = ? AND user_id = ? AND status = 'pending'").bind(now, clientId, o.userId).run();
-        try {
-            await c.env.DB.prepare('INSERT INTO twofa_resets (token_hash, client_id, user_id, admin_email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
-                .bind(await resetHash(c.env, token), clientId, o.userId, adminRow?.email || '', now, now + RESET_TTL).run();
-        } catch { return c.json({ error: 'A reset was just requested.' }, 409); } // another request at the same moment
+    // Every owner's new link is saved first, as 'sending', in one batch (one transaction): a fault saves none
+    // and emails no one. The day's cap is checked inside it, leaving out this request's own rows, so two
+    // requests at the same moment cannot both get past it. Earlier links are not touched yet.
+    const links = await Promise.all(owners.map(async (o) => { const token = crypto.randomUUID(); return { o, token, hash: await resetHash(c.env, token) }; }));
+    const mine = links.map(() => '?').join(', ');
+    let saved;
+    try {
+        saved = await c.env.DB.batch(links.map(l => c.env.DB.prepare(`INSERT INTO twofa_resets (token_hash, client_id, user_id, admin_email, created_at, expires_at, status)
+            SELECT ?, ?, ?, ?, ?, ?, 'sending' WHERE (SELECT COUNT(DISTINCT created_at) FROM twofa_resets
+                WHERE client_id = ? AND created_at > ? AND status <> 'unsent' AND token_hash NOT IN (${mine})) < 3`)
+            .bind(l.hash, clientId, l.o.userId, adminRow?.email || '', now, now + RESET_TTL, clientId, now - DAY_MS, ...links.map(x => x.hash))));
+    } catch (err) {
+        console.error('[2FA reset] not saved:', err?.message || err);
+        return c.json({ error: 'Could not send the reset request. Try again.' }, 500);
+    }
+    if (saved?.[0]?.meta?.changes !== 1) return c.json({ error: 'Three reset requests were sent for this client today. Try again tomorrow.' }, 429);
+    // The emails, before replying (the email is the request). A link goes live, replacing that owner's
+    // earlier one, only once its email was sent; one whose email, mail settings or update failed is 'unsent'
+    // and the earlier stays. Every fault is caught and the work is kept alive past a closed tab (waitUntil),
+    // so no link is left half-made ('sending')
+    const unsend = (hash) => c.env.DB.prepare("UPDATE twofa_resets SET status = 'unsent', decided_at = ? WHERE token_hash = ? AND status = 'sending'")
+        .bind(now, hash).run().catch(err => console.error('[2FA reset] not marked unsent:', err?.message || err));
+    const work = (async () => {
+    let mail = null;
+    try { mail = await getMailSettings(c.env, HOUSE_CLIENT_ID); } catch (err) { console.error('[2FA reset] mail settings:', err?.message || err); }
+    let sent = 0;
+    for (const { o, token, hash } of links) {
         const link = `${page}?twofa_reset=${token}`;
         const html = emailShell(`<p>The BytesFX team${adminRow?.name ? ` (${escapeHtml(adminRow.name)})` : ''} asked to reset two-factor authentication for ${escapeHtml(company || 'your account')} on ${escapeHtml(new Date(now).toUTCString())}.</p>
             <p>Nothing has changed yet. If you asked for this, open the link and approve it. If you didn't, open it and choose "I didn't ask for this".</p>
             <p><a href="${escapeHtml(link)}">Review the reset request</a></p>
             <p style="font-size:0.85rem;color:#6b7280;">The link works once and lasts 24 hours.</p>`);
-        await afterReply(c, (async () => {
-            try { const r = await sendMail(await getMailSettings(c.env, HOUSE_CLIENT_ID), o.email, 'Approve or decline a 2FA reset', html); if (!r?.ok) console.error('[2FA reset] link not sent:', r?.error); }
+        let live = false;
+        if (mail) {
+            let delivered = false;
+            try { const r = await sendMail(mail, o.email, 'Approve or decline a 2FA reset', html); delivered = !!r?.ok; if (!delivered) console.error('[2FA reset] link not sent:', r?.error); }
             catch (err) { console.error('[2FA reset] link not sent:', err?.message || err); }
-        })());
+            if (delivered) {
+                try {
+                    await c.env.DB.batch([
+                        c.env.DB.prepare("UPDATE twofa_resets SET status = 'replaced', decided_at = ? WHERE client_id = ? AND user_id = ? AND status = 'pending'").bind(now, clientId, o.userId),
+                        c.env.DB.prepare("UPDATE twofa_resets SET status = 'pending' WHERE token_hash = ? AND status = 'sending'").bind(hash),
+                    ]);
+                    live = true;
+                } catch (err) { console.error('[2FA reset] link not made live:', err?.message || err); }
+            }
+        }
+        if (live) sent++; else await unsend(hash);
     }
-    return c.json({ success: true, status: 'pending', owners: owners.length });
+    return sent;
+    })();
+    await afterReply(c, work);
+    const sent = await work;
+    if (!sent) return c.json({ error: 'The email could not be sent. Nothing was changed. Try again.' }, 502);
+    return c.json({ success: true, status: 'pending', owners: links.length, sent });
 });
 // What a link asks: no change of any kind
 app.post('/api/2fa-reset/check', async (c) => {
@@ -2075,6 +2139,17 @@ function cleanName(v) {
     if (BAD_NAME_CHARS.test(name)) return { error: 'Your name has a character that cannot be used.' };
     return { name };
 }
+// Sets a user's photo (locked: chosen in Account settings) only from the one just read, so two changes at once
+// cannot both think they replaced the same photo. Returns the photo it replaced ('' for none), or null when
+// it kept changing (three tries)
+async function setPicture(env, userId, picture) {
+    for (let i = 0; i < 3; i++) {
+        const before = (await env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(userId).first())?.picture ?? null;
+        const r = await env.DB.prepare('UPDATE users SET picture = ?, picture_locked = 1 WHERE id = ? AND picture IS ?').bind(picture, userId, before).run();
+        if (r.meta.changes === 1) return before || '';
+    }
+    return null;
+}
 const avatarKeyOf = (picture) => { const m = /\/api\/avatar\/([0-9a-f-]{36})$/.exec(picture || ''); return m && AVATAR_RE.test(m[1]) ? `avatars/${m[1]}` : null; };
 const accountUser = (c) => { const u = c.get('user') || {}; return u.userId ? u : null; };
 
@@ -2105,22 +2180,35 @@ app.put('/api/account/photo', requireAuth, async (c) => {
     const len = c.req.header('Content-Length');
     if (!len || !/^\d+$/.test(len)) return c.json({ error: 'Choose a photo to upload.' }, 411);
     if (Number(len) > AVATAR_MAX) return c.json({ error: 'That photo is too large. Choose one under 2 MB.' }, 413);
-    // R2 writes cost money: at most 20 uploads an hour for one account
-    const rl = `avatar-up:${user.userId}`;
-    const count = parseInt(await c.env.OAUTH_TOKENS.get(rl) || '0', 10);
-    if (count >= 20) return c.json({ error: 'Too many photo uploads. Try again in an hour.' }, 429);
-    await c.env.OAUTH_TOKENS.put(rl, String(count + 1), { expirationTtl: 3600 });
+    await ensureAccountSchema(c.env);
+    // R2 writes cost money: at most 20 uploads an hour for one account, reserved in one statement so uploads
+    // sent at once cannot get past it (no row back: the hour's 20 are used)
+    const now = Date.now(), hourAgo = now - 3600 * 1000;
+    const slot = await c.env.DB.prepare(`INSERT INTO avatar_uploads (user_id, window_start, n) VALUES (?, ?, 1)
+        ON CONFLICT(user_id) DO UPDATE SET n = CASE WHEN window_start <= ? THEN 1 ELSE n + 1 END,
+            window_start = CASE WHEN window_start <= ? THEN ? ELSE window_start END
+        WHERE window_start <= ? OR n < 20 RETURNING n`).bind(user.userId, now, hourAgo, hourAgo, now, hourAgo).first();
+    if (!slot) return c.json({ error: 'Too many photo uploads. Try again in an hour.' }, 429);
     const bytes = new Uint8Array(await c.req.arrayBuffer());
     if (bytes.length > AVATAR_MAX) return c.json({ error: 'That photo is too large. Choose one under 2 MB.' }, 413);
     const type = sniffImage(bytes);
     if (!type) return c.json({ error: 'Use a JPG, PNG or WebP photo.' }, 400);
-    await ensureAccountSchema(c.env);
-    const before = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(user.userId).first();
-    const id = crypto.randomUUID();
-    await c.env.FILES.put(`avatars/${id}`, bytes, { httpMetadata: { contentType: type } });
+    const id = crypto.randomUUID(), key = `avatars/${id}`;
+    await c.env.FILES.put(key, bytes, { httpMetadata: { contentType: type } });
     const picture = `${new URL(c.req.url).origin}/api/avatar/${id}`;
-    await c.env.DB.prepare('UPDATE users SET picture = ?, picture_locked = 1 WHERE id = ?').bind(picture, user.userId).run();
-    const old = avatarKeyOf(before?.picture);
+    // The photo is replaced only from the one that was read, so a photo another upload put there meanwhile
+    // is deleted rather than left in the store; the upload that writes last wins. If it cannot be saved, the
+    // new photo is deleted again
+    let replaced;
+    try { replaced = await setPicture(c.env, user.userId, picture); }
+    catch (err) { console.error('[Account] Photo not saved:', err?.message || err); }
+    if (replaced === undefined || replaced === null) {
+        await c.env.FILES.delete(key).catch(() => {});
+        return replaced === null
+            ? c.json({ error: 'Your photo changed at the same moment. Try again.' }, 409)
+            : c.json({ error: 'Could not save your photo. Try again.' }, 500);
+    }
+    const old = avatarKeyOf(replaced);
     if (old) await c.env.FILES.delete(old).catch(() => {});
     return c.json({ success: true, picture });
 });
@@ -2129,10 +2217,11 @@ app.delete('/api/account/photo', requireAuth, async (c) => {
     const user = accountUser(c);
     if (!user) return c.json({ error: 'This sign-in has no account profile.' }, 403);
     await ensureAccountSchema(c.env);
-    const before = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(user.userId).first();
-    // Locked too: "Remove photo" means initials, not the Google photo back at the next sign-in
-    await c.env.DB.prepare("UPDATE users SET picture = '', picture_locked = 1 WHERE id = ?").bind(user.userId).run();
-    const old = avatarKeyOf(before?.picture);
+    // Locked too: "Remove photo" means initials, not the Google photo back at the next sign-in. Cleared from
+    // the photo that was read, so one an upload put there meanwhile is the one deleted
+    const removed = await setPicture(c.env, user.userId, '');
+    if (removed === null) return c.json({ error: 'Your photo changed at the same moment. Try again.' }, 409);
+    const old = avatarKeyOf(removed);
     if (old && c.env.FILES) await c.env.FILES.delete(old).catch(() => {});
     return c.json({ success: true });
 });
@@ -2287,19 +2376,33 @@ app.get('/api/auth/:provider/callback', async (c) => {
                 userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first();
             }
             if (!userRecord) {
-                const result = await c.env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-                    .bind(userData.id, provider, addr || null, userData.name || '', userData.picture || '', Date.now()).run();
-                userRecord = { id: result.meta.last_row_id };
+                try {
+                    const result = await c.env.DB.prepare('INSERT INTO users (social_id, provider, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+                        .bind(userData.id, provider, addr || null, userData.name || '', userData.picture || '', Date.now()).run();
+                    userRecord = { id: result.meta.last_row_id };
+                } catch (err) {
+                    // Another sign-in made this record a moment ago (social_id and email are unique): use that one
+                    userRecord = await c.env.DB.prepare('SELECT id FROM users WHERE social_id = ? AND provider = ?').bind(userData.id, provider).first()
+                        || (addr ? await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1').bind(addr).first() : null);
+                    if (!userRecord) throw err;
+                }
             } else if (userData.picture || userData.name) {
                 // Keep the profile fresh (provider picture URLs, e.g. LinkedIn's, are signed and expire),
                 // except what the owner edited in Account settings (name_locked / picture_locked). Never
                 // fatal: a schema problem here must not end a sign-in.
                 try {
                     await ensureAccountSchema(c.env);
+                    const was = (await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(userRecord.id).first())?.picture || '';
                     await c.env.DB.prepare(`UPDATE users SET
                         picture = CASE WHEN picture_locked = 0 THEN COALESCE(NULLIF(?, ''), picture) ELSE picture END,
                         name = CASE WHEN name_locked = 0 THEN COALESCE(NULLIF(?, ''), name) ELSE name END WHERE id = ?`)
                         .bind(userData.picture || '', userData.name || '', userRecord.id).run();
+                    // An uploaded photo the provider's photo just replaced ("use my Google photo") is deleted
+                    const gone = avatarKeyOf(was);
+                    if (gone && c.env.FILES) {
+                        const now = (await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(userRecord.id).first())?.picture || '';
+                        if (now !== was) await c.env.FILES.delete(gone).catch(() => {});
+                    }
                 } catch (err) { accountSchemaReady = false; console.error('[OAuth] Profile refresh skipped:', err?.message || err); }
             }
         }
@@ -2521,6 +2624,8 @@ const tryAgainIn = (until) => {
 // The attempt is reserved before the code is checked, in one statement: refused while paused, or when the
 // tries are used up (codes sent at the same moment), else { fails, level } for this attempt
 async function clientCodeSlot(c, userId) {
+    // A secret still only in KV has no row yet: without one the count below finds nothing to reserve
+    await ensureTwoFactorRow(c.env, userId);
     const now = Date.now();
     const slot = await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = signin_fails + 1 WHERE user_id = ? AND signin_paused_until <= ? RETURNING signin_fails, pause_level').bind(userId, now).first();
     if (slot && slot.signin_fails <= CLIENT_CODE_TRIES) return { fails: slot.signin_fails, level: slot.pause_level || 0 };
@@ -3129,7 +3234,11 @@ const ensureTwoFactorRow = (env, userId) => env.DB.prepare('INSERT OR IGNORE INT
 // case, with or without the hyphen. Only keyed hashes are kept, so a copy of the database gives no code.
 const RECOVERY_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const normaliseRecovery = (code) => { const v = String(code || '').toUpperCase().replace(/[\s-]/g, ''); return /^[A-HJKMNP-Z2-9]{8}$/.test(v) ? v : null; };
-const recoveryHash = (env, norm) => signHmac(norm, `${env.JWT_SECRET || ''}|recovery`);
+// Keyed by RECOVERY_KEY when it is set, so changing JWT_SECRET does not void every code; codes made before it
+// was set were keyed by JWT_SECRET and are checked under both (recoveryKeys)
+const recoveryHashWith = (key, norm) => signHmac(norm, `${key}|recovery`);
+const recoveryHash = (env, norm) => recoveryHashWith(env.RECOVERY_KEY || env.JWT_SECRET || '', norm);
+const recoveryKeys = (env) => [...new Set([env.RECOVERY_KEY || env.JWT_SECRET || '', env.JWT_SECRET || ''])];
 async function newRecoveryCodes(env, userId) {
     const codes = [];
     while (codes.length < 10) {
@@ -3175,7 +3284,12 @@ async function acceptCode(env, userId, code) {
             const moved = await env.DB.prepare(`INSERT INTO user_2fa (user_id, secret, enabled, last_step) VALUES (?, ?, 1, ?)
                 ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret, enabled = 1, last_step = excluded.last_step
                 WHERE user_2fa.secret IS NULL AND user_2fa.epoch = ?`).bind(userId, tf.secret, step, tf.epoch).run();
-            if (moved.meta.changes !== 1) return null;
+            if (moved.meta.changes !== 1) {
+                // Not moved: either the same code moved it a moment ago (then this is a replay, not a wrong
+                // guess), or a reset or turn-off landed (then the code no longer counts)
+                const now = await env.DB.prepare('SELECT secret, enabled, epoch, last_step FROM user_2fa WHERE user_id = ?').bind(userId).first();
+                return now?.enabled && now.secret === tf.secret && now.epoch === tf.epoch && now.last_step >= step ? 'used' : null;
+            }
             await env.OAUTH_TOKENS.delete(`totp:secret:${userId}`);
             return 'totp';
         }
@@ -3189,11 +3303,23 @@ async function acceptCode(env, userId, code) {
     }
     const norm = normaliseRecovery(raw);
     if (!norm || !tf.row) return null;
-    const h = await recoveryHash(env, norm);
-    if (!tf.recovery.includes(h)) return null;
-    const r = await env.DB.prepare('UPDATE user_2fa SET recovery_json = ? WHERE user_id = ? AND recovery_json = ?')
-        .bind(JSON.stringify(tf.recovery.filter(x => x !== h)), userId, tf.row.recovery_json).run();
-    return r.meta.changes === 1 ? 'recovery' : null;
+    const h = (await Promise.all(recoveryKeys(env).map(k => recoveryHashWith(k, norm)))).find(x => tf.recovery.includes(x));
+    if (!h) return null;
+    // Spent by a conditional update on the list that was read. When another code was spent meanwhile the list
+    // changed under it: read it again and try once more while this code is still in it
+    let list = tf.row.recovery_json;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        let hashes = [];
+        try { hashes = JSON.parse(list || '[]'); } catch { hashes = []; }
+        if (!hashes.includes(h)) return null;
+        const r = await env.DB.prepare('UPDATE user_2fa SET recovery_json = ? WHERE user_id = ? AND recovery_json = ? AND enabled = 1 AND epoch = ?')
+            .bind(JSON.stringify(hashes.filter(x => x !== h)), userId, list, tf.epoch).run();
+        if (r.meta.changes === 1) return 'recovery';
+        const again = await env.DB.prepare('SELECT recovery_json, enabled, epoch FROM user_2fa WHERE user_id = ?').bind(userId).first();
+        if (!again?.enabled || again.epoch !== tf.epoch) return null;
+        list = again.recovery_json;
+    }
+    return null;
 }
 
 // A code typed while signed in (new recovery codes, replace the authenticator): 5 wrong ones disable these
@@ -3268,6 +3394,8 @@ async function ensureAccountSchema(env) {
         recovery_json TEXT NOT NULL DEFAULT '[]', epoch INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0,
         signin_fails INTEGER NOT NULL DEFAULT 0, signin_paused_until INTEGER NOT NULL DEFAULT 0, pause_level INTEGER NOT NULL DEFAULT 0,
         inapp_fails INTEGER NOT NULL DEFAULT 0, inapp_paused_until INTEGER NOT NULL DEFAULT 0)`).run();
+    // The hourly photo-upload limit (migration 0006 makes the same)
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS avatar_uploads (user_id INTEGER PRIMARY KEY, window_start INTEGER NOT NULL, n INTEGER NOT NULL)').run();
     // An admin's request to reset a client's 2FA (migration 0005 makes the same)
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS twofa_resets (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, user_id INTEGER NOT NULL,
         admin_email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', decided_at INTEGER)`).run();

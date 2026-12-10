@@ -45,7 +45,7 @@ const ME = {
 };
 
 // A page and a server. replies: { 'METHOD path': reply | (opts) => reply }, a reply being { ok, status, json } or an Error.
-function page({ me = ME.admin, stored = {}, replies = {} } = {}) {
+function page({ me = ME.admin, stored = {}, replies = {}, render = true } = {}) {
   const els = new Map();
   const byId = (id) => { if (!els.has(id)) els.set(id, element()); return els.get(id); };
   const calls = [], saved = [], themes = [], loggedOut = [], copied = [], downloads = [], deviceChanges = [];
@@ -73,7 +73,7 @@ function page({ me = ME.admin, stored = {}, replies = {} } = {}) {
     onDeviceChanged: () => deviceChanges.push(1),
   };
   const acc = makeAccountPage(p);
-  acc.render(me);
+  if (render) acc.render(me);
   return { p, byId, calls, saved, themes, loggedOut, copied, downloads, deviceChanges, acc };
 }
 const last = (t, path) => [...t.calls].reverse().find(c => c.url === 'API' + path);
@@ -476,3 +476,78 @@ test('pressing "Turn on" twice sends one request (a second could replace the cod
   assert.equal(t.calls.filter(c => c.url === 'API/api/account/2fa/enable/confirm').length, 1);
   assert.equal(t.byId('acc-enable-confirm').disabled, false, 'the button works again afterwards');
 });
+
+// ── Deferred minors: M2 (a page that never loaded its profile) and P7 (the code boxes) ──
+const CLIENT_ON = { ...ME.client, twoFactor: { enabled: true, required: false, recoveryLeft: 5 } };
+// A reply the test releases by hand, so a second press can arrive while the first is still busy
+function held() {
+  const waiting = [];
+  const reply = () => new Promise(r => waiting.push(() => r({ ok: true, status: 200, json: { success: true, secret: 'S', uri: 'otpauth://x', codes: [] } })));
+  return { reply, release: () => waiting.splice(0).forEach(f => f()) };
+}
+const tick = () => new Promise(r => setTimeout(r, 0));
+const sentTo = (t, path) => t.calls.filter(c => c.url === 'API' + path).length;
+
+test('M2: a name saved on a page that never loaded its profile says Saved, not "Could not save"', async () => {
+  const t = page({ render: false, replies: { 'PUT /api/account/profile': { ok: true, status: 200, json: { success: true, name: 'Bea' } } } });
+  t.byId('acc-name').value = 'Bea';
+  await t.acc.saveName();
+  assert.equal(t.byId('acc-name-error').textContent, '');
+  assert.equal(t.byId('acc-name-status').textContent, 'Saved');
+});
+
+test('M2: a photo saved on a page that never loaded its profile says it was updated', async () => {
+  const t = page({ render: false, replies: { 'PUT /api/account/photo': { ok: true, status: 200, json: { success: true, picture: 'https://api/api/avatar/y' } } } });
+  await t.acc.uploadPhoto({ type: 'image/png', size: 1000, name: 'a.png' });
+  assert.equal(t.byId('acc-photo-status').textContent, 'Photo updated');
+});
+
+test('P7: the shared code box says what it does: "Turn off" or "Get new codes"', async () => {
+  const t = page({ me: CLIENT_ON });
+  await t.byId('acc-2fa-off').click();
+  assert.equal(t.byId('acc-2fa-code-submit').textContent, 'Turn off');
+  await t.byId('acc-2fa-new').click();
+  assert.equal(t.byId('acc-2fa-code-submit').textContent, 'Get new codes');
+});
+
+test('P7: Enter in the code box sends the code once, however often it is pressed while busy', async () => {
+  const h = held();
+  const t = page({ me: CLIENT_ON, replies: { 'POST /api/account/2fa/disable': h.reply } });
+  await t.byId('acc-2fa-off').click();
+  t.byId('acc-2fa-code').value = '123456';
+  const presses = [fire(t.byId('acc-2fa-code'), 'keydown', { key: 'Enter' }), fire(t.byId('acc-2fa-code'), 'keydown', { key: 'Enter' })];
+  await tick(); h.release(); await Promise.all(presses);
+  assert.equal(sentTo(t, '/api/account/2fa/disable'), 1);
+});
+
+test('P7: the code box button pressed twice while busy sends once', async () => {
+  const h = held();
+  const t = page({ me: CLIENT_ON, replies: { 'POST /api/account/2fa/disable': h.reply } });
+  await t.byId('acc-2fa-off').click();
+  t.byId('acc-2fa-code').value = '123456';
+  const presses = [t.byId('acc-2fa-code-submit').click(), t.byId('acc-2fa-code-submit').click()];
+  await tick(); h.release(); await Promise.all(presses);
+  assert.equal(sentTo(t, '/api/account/2fa/disable'), 1);
+});
+
+test('P7: Enter in the turn-on code sends it once', async () => {
+  const h = held();
+  const t = page({ me: ME.client, replies: { 'POST /api/account/2fa/enable/start': { ok: true, status: 200, json: { secret: 'S', uri: 'otpauth://x' } }, 'POST /api/account/2fa/enable/confirm': h.reply } });
+  await t.byId('acc-2fa-on').click();
+  t.byId('acc-enable-code').value = '123456';
+  const presses = [fire(t.byId('acc-enable-code'), 'keydown', { key: 'Enter' }), fire(t.byId('acc-enable-code'), 'keydown', { key: 'Enter' })];
+  await tick(); h.release(); await Promise.all(presses);
+  assert.equal(sentTo(t, '/api/account/2fa/enable/confirm'), 1);
+});
+
+for (const [how, press] of [['Enter in the new code', (t) => fire(t.byId('acc-replace-new'), 'keydown', { key: 'Enter' })], ['the button', (t) => t.byId('acc-replace-confirm').click()]]) {
+  test(`P7: replacing the authenticator: ${how} pressed twice while busy sends once`, async () => {
+    const h = held();
+    const t = page({ me: ME.admin, replies: { 'POST /api/account/2fa/replace/start': { ok: true, status: 200, json: { secret: 'S', uri: 'otpauth://x' } }, 'POST /api/account/2fa/replace/confirm': h.reply } });
+    await t.byId('acc-2fa-replace').click();
+    t.byId('acc-replace-old').value = '111111'; t.byId('acc-replace-new').value = '222222';
+    const presses = [press(t), press(t)];
+    await tick(); h.release(); await Promise.all(presses);
+    assert.equal(sentTo(t, '/api/account/2fa/replace/confirm'), 1);
+  });
+}

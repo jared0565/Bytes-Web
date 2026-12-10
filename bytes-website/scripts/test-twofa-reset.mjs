@@ -166,6 +166,17 @@ test('a refused request shows the server\'s words and keeps the form', async () 
   assert.equal(t.byId('mc-2fa-state').textContent, 'On');
 });
 
+test('when only some owners could be emailed, the drawer says how many', async () => {
+  const t = page({ '/api/admin/clients/c_shop/2fa-reset': answer(200, { success: true, status: 'pending', owners: 2, sent: 1 }) });
+  const r = makeResetRequest(t.p);
+  r.show(client());
+  await t.byId('mc-2fa-reset').click();
+  t.byId('mc-2fa-code').value = '123456';
+  await t.byId('mc-2fa-send').click();
+  assert.equal(t.byId('mc-2fa-msg').textContent, 'Sent to 1 of 2 owners. The other email could not be sent; try again later.');
+  assert.equal(t.byId('mc-2fa-state').textContent, 'On · Reset requested, waiting for the client');
+});
+
 // ── The wiring ──
 test('the page has the drawer block, its reminder, and the link page', () => {
   const html = dash('index.html');
@@ -182,4 +193,42 @@ test('main.js opens the link page before any sign-in check, and fills the drawer
   assert.match(src, /resetDecision\.open\(/);
   const open = src.indexOf('function openClientDrawer(cid) {');
   assert.match(src.slice(open, src.indexOf('\n}', open)), /resetRequest\.show\(c \|\| null\)/);
+});
+
+// P7: Enter in the admin's code sends the request, and a second press while it is busy sends nothing more
+for (const [how, press] of [['Enter in the code', async (t) => { for (const f of t.byId('mc-2fa-code').listeners.keydown || []) await f({ key: 'Enter', preventDefault() {} }); }], ['Send', (t) => t.byId('mc-2fa-send').click()]]) {
+  test(`P7: ${how} pressed twice while busy sends the reset request once`, async () => {
+    const waiting = [];
+    const t = page({ '/api/admin/clients/c_shop/2fa-reset': () => new Promise(r => waiting.push(() => r(answer(200, { success: true, status: 'pending', owners: 1, sent: 1 })()))) });
+    const r = makeResetRequest(t.p);
+    r.show(client());
+    await t.byId('mc-2fa-reset').click();
+    t.byId('mc-2fa-code').value = '123456';
+    const presses = [press(t), press(t)];
+    await new Promise(res => setTimeout(res, 0));
+    waiting.splice(0).forEach(f => f());
+    await Promise.all(presses);
+    assert.equal(t.calls.filter(c => c.url.endsWith('/2fa-reset')).length, 1);
+  });
+}
+
+// Final review: the admin opens another client while a reset request is out: its reply does not land there,
+// and the other client's Send works
+test('Final: a reset reply for one client does not land on another opened meanwhile', async () => {
+  const waiting = [];
+  const t = page({ '/api/admin/clients/c_shop/2fa-reset': () => new Promise(r => waiting.push(() => r(answer(200, { success: true, status: 'pending', owners: 1, sent: 1 })()))) });
+  const r = makeResetRequest(t.p);
+  r.show(client());
+  await t.byId('mc-2fa-reset').click();
+  t.byId('mc-2fa-code').value = '123456';
+  const sending = t.byId('mc-2fa-send').click();
+  await new Promise(res => setTimeout(res, 0));
+  const other = client({ clientId: 'c_other' });
+  r.show(other);
+  assert.equal(t.byId('mc-2fa-send').disabled, false, 'the other client\'s Send is not left disabled');
+  waiting.splice(0).forEach(f => f());
+  await sending;
+  assert.equal(other.reset, null);
+  assert.equal(t.byId('mc-2fa-state').textContent, 'On');
+  assert.equal(t.byId('mc-2fa-msg').textContent, '');
 });

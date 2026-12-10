@@ -413,3 +413,70 @@ const again = await I.acceptCode(env, 9, kvCode2);
 ok('  and the same code again is "used", not wrong', again === 'used', String(again));
 const nextOk = await I.acceptCode(env, 9, await nextCode(KV_SECRET));
 ok('  and the next code is taken', nextOk === 'totp', String(nextOk));
+
+// P1: a client whose secret is only in KV (no user_2fa row yet) is counted like anyone else: a wrong code is
+// refused as wrong, not as "too many", and the right one signs in and moves the secret to D1
+db.prepare('DELETE FROM user_2fa WHERE user_id = 9').run();
+kv.set('totp:secret:9', { value: KV_SECRET });
+jar.clear();
+const kvOnly = await signIn();
+ok('P1: a KV-only client is asked for the code at sign-in', kvOnly.step === 'verify-2fa' && !!kvOnly.pid, JSON.stringify(kvOnly));
+const [p1w, p1wj] = await verifyCode(kvOnly, '000000');
+ok('P1:   a wrong code is refused as wrong (401), not as too many (429)', p1w === 401, `${p1w} ${JSON.stringify(p1wj)}`);
+const [p1r, p1rj] = await verifyCode(kvOnly, await nextCode(KV_SECRET));
+ok('P1:   the right code signs in and the secret moves to D1', p1r === 200 && !!(p1rj.token || p1rj.sessionGrant || p1rj.success) && twofa(9).secret === KV_SECRET && !kv.has('totp:secret:9'), `${p1r} ${JSON.stringify(p1rj).slice(0, 120)}`);
+
+// M3: the same first code used twice at once while a KV secret moves to D1: the one that loses the move is
+// told the code was used, not counted as a wrong one
+db.prepare('UPDATE user_2fa SET secret = NULL, enabled = 0 WHERE user_id = 9').run();
+kv.set('totp:secret:9', { value: KV_SECRET });
+const m3Code = await nextCode(KV_SECRET);
+const m3Step = Math.floor(Date.now() / 30000);
+interpose = { match: /INSERT INTO user_2fa \(user_id, secret, enabled, last_step\)/, fn: () => { db.prepare('UPDATE user_2fa SET secret = ?, enabled = 1, last_step = ? WHERE user_id = 9').run(KV_SECRET, m3Step); kv.delete('totp:secret:9'); } };
+const m3 = await I.acceptCode(env, 9, m3Code);
+ok('M3: the loser of a double first use is told "used", not "wrong"', m3 === 'used' && interpose === null, String(m3));
+
+// M3b: two different recovery codes at once: both are good, so both work
+const m3bCodes = await I.newRecoveryCodes(env, 9);
+const hashA = await I.recoveryHash(env, I.normaliseRecovery(m3bCodes[0])), hashB = await I.recoveryHash(env, I.normaliseRecovery(m3bCodes[1]));
+interpose = { match: /SET recovery_json = \? WHERE user_id = \? AND recovery_json = \?/, fn: () => {
+    const list = JSON.parse(twofa(9).recovery_json).filter(h => h !== hashA);
+    db.prepare('UPDATE user_2fa SET recovery_json = ? WHERE user_id = 9').run(JSON.stringify(list));
+} };
+const m3b = await I.acceptCode(env, 9, m3bCodes[1]);
+const left = JSON.parse(twofa(9).recovery_json);
+ok('M3b: a recovery code used while another is being spent still works, and both are spent', m3b === 'recovery' && left.length === 8 && !left.includes(hashA) && !left.includes(hashB), `${m3b} ${left.length}`);
+
+// M7: recovery codes can have their own key (RECOVERY_KEY), so changing JWT_SECRET does not void them. Codes
+// made before the key was set keep working while JWT_SECRET is unchanged
+const oldCodes = await I.newRecoveryCodes(env, 9); // no RECOVERY_KEY yet: made under JWT_SECRET
+const withKey = { ...env, RECOVERY_KEY: 'rk' };
+ok('M7: with RECOVERY_KEY set, a code made before it still works', (await I.acceptCode(withKey, 9, oldCodes[0])) === 'recovery');
+const newCodes = await I.newRecoveryCodes(withKey, 9);
+const rotated = { ...withKey, JWT_SECRET: 'rotated' };
+ok('M7: codes made with RECOVERY_KEY still work after JWT_SECRET changes', (await I.acceptCode(rotated, 9, newCodes[0])) === 'recovery');
+ok('M7:   and each still works once', (await I.acceptCode(rotated, 9, newCodes[0])) === null);
+
+// M8: userForEmail racing another sign-up for the same address returns that record instead of throwing
+db.prepare("INSERT OR IGNORE INTO users (id, social_id, provider, email, name) VALUES (30, 'g-other', 'google', 'other@shop.test', '')").run();
+interpose = { match: /INSERT INTO users \(social_id/, fn: () => db.prepare("INSERT INTO users (id, social_id, provider, email, name) VALUES (31, 'g-race', 'google', 'race@shop.test', '')").run() };
+let m8;
+try { m8 = await I.userForEmail(env, 'Race@Shop.test'); } catch (err) { m8 = `threw: ${err?.message || err}`; }
+ok('M8: userForEmail racing another sign-up returns the record that won', m8 === 31 && interpose === null, String(m8));
+
+// M8: migration 0006 makes one user per address whatever its case, and can run twice
+{
+    const { readFileSync } = await import('node:fs');
+    let sql = '';
+    try { sql = readFileSync(new URL('../../migrations/0006_minors.sql', import.meta.url), 'utf8'); } catch { sql = ''; }
+    const m = new DatabaseSync(':memory:');
+    m.exec('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, social_id TEXT UNIQUE, provider TEXT, email TEXT UNIQUE, name TEXT, picture TEXT, created_at INTEGER)');
+    let applied = !!sql;
+    try { m.exec(sql); m.exec(sql); } catch { applied = false; }
+    m.exec("INSERT INTO users (social_id, email) VALUES ('a', 'Mixed@Case.test')");
+    let dupRefused = false;
+    try { m.exec("INSERT INTO users (social_id, email) VALUES ('b', 'mixed@case.test')"); } catch { dupRefused = true; }
+    m.exec("INSERT INTO users (social_id, email) VALUES ('c', NULL)"); m.exec("INSERT INTO users (social_id, email) VALUES ('d', NULL)");
+    const hasUploads = !!m.prepare("SELECT 1 FROM sqlite_master WHERE name = 'avatar_uploads'").get();
+    ok('M8: 0006 applies twice, refuses a second user for one address in another case, allows several without one, and makes avatar_uploads', applied && dupRefused && hasUploads, `${applied} ${dupRefused} ${hasUploads}`);
+}
