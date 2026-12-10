@@ -742,7 +742,7 @@
 
                         <div class="form-group">
                             <label for="settings-company-name">Company Name</label>
-                            <input type="text" id="settings-company-name" placeholder="Your Company Name">
+                            <input type="text" id="settings-company-name" maxlength="80" placeholder="Your Company Name">
                         </div>
                         <div class="form-group">
                             <label>Bot Mode</label>
@@ -782,11 +782,11 @@
                         <div style="border-top:1px solid rgba(255,255,255,0.07);padding-top:1rem;margin-top:0.25rem;">
                             <div class="sett-toggle-row">
                                 <div>
-                                    <p class="sett-label">Show "Powered by BytesFX" badge</p>
+                                    <p class="sett-label" id="settings-branding-label">Show "Powered by BytesFX" badge</p>
                                     <p class="sett-note" id="settings-branding-note">Required on Free and Starter; Pro and above can hide it</p>
                                 </div>
                                 <label class="sett-toggle">
-                                    <input type="checkbox" id="settings-branding" checked>
+                                    <input type="checkbox" id="settings-branding" aria-labelledby="settings-branding-label" aria-describedby="settings-branding-note" checked>
                                     <span class="sett-toggle-thumb"></span>
                                 </label>
                             </div>
@@ -796,19 +796,19 @@
                         <div id="settings-wl-section" style="display:none;border:1px solid rgba(99,102,241,0.25);border-radius:12px;padding:1.25rem;margin-top:1.25rem;background:rgba(99,102,241,0.04);">
                             <p style="font-size:0.72rem;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#a5b4fc;margin:0 0 1rem;">Custom Widget Branding</p>
                             <div class="form-group">
-                                <label>Bot Display Name</label>
-                                <input type="text" id="settings-wl-name" placeholder="e.g. Acme Assistant">
+                                <label for="settings-wl-name">Bot Display Name</label>
+                                <input type="text" id="settings-wl-name" maxlength="40" placeholder="e.g. Acme Assistant">
                             </div>
                             <div class="form-group">
-                                <label>Accent Color <span style="font-size:0.75rem;color:var(--text-secondary);">(hex)</span></label>
+                                <label for="settings-wl-color">Accent Color <span style="font-size:0.75rem;color:var(--text-secondary);">(hex)</span></label>
                                 <div style="display:flex;gap:0.75rem;align-items:center;">
-                                    <input type="color" id="settings-wl-color-picker" style="width:48px;height:40px;border-radius:8px;border:1px solid var(--glass-border);background:none;cursor:pointer;padding:2px;">
+                                    <input type="color" id="settings-wl-color-picker" aria-label="Pick accent colour" style="width:48px;height:40px;border-radius:8px;border:1px solid var(--glass-border);background:none;cursor:pointer;padding:2px;">
                                     <input type="text" id="settings-wl-color" placeholder="#6366f1" style="flex:1;">
                                 </div>
                             </div>
                             <div class="form-group" style="margin-bottom:0;">
-                                <label>Bot Avatar URL <span style="font-size:0.75rem;color:var(--text-secondary);">(optional, replaces the chat icon)</span></label>
-                                <input type="text" id="settings-wl-avatar" placeholder="https://cdn.example.com/avatar.png">
+                                <label for="settings-wl-avatar">Bot Avatar URL <span style="font-size:0.75rem;color:var(--text-secondary);">(optional, replaces the chat icon)</span></label>
+                                <input type="url" id="settings-wl-avatar" placeholder="https://cdn.example.com/avatar.png">
                             </div>
                         </div>
 
@@ -1096,7 +1096,7 @@
 
                     <div class="form-group">
                         <label for="site-company-name">Company Name</label>
-                        <input type="text" id="site-company-name" placeholder="BytesFX">
+                        <input type="text" id="site-company-name" maxlength="80" placeholder="BytesFX">
                     </div>
                     <div class="form-group">
                         <label for="site-mode">Bot Mode</label>
