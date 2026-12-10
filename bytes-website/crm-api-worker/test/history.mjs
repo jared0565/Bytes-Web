@@ -119,6 +119,9 @@ ok('a change by the admin access key says so', st === 200 && row?.actor === 'adm
 [st] = await call(admin, 'POST', '/api/site-settings', { companyName: 'BytesFX Ltd' });
 row = hist('default').find(r => r.field === 'companyName');
 ok('a change to the Bytes website\'s bot is recorded', st === 200 && !!row && val(row.new_value) === 'BytesFX Ltd' && row.actor === 'admin', JSON.stringify(row));
+// The Website settings Company Name keeps the same 80 characters as a client's: emails and the chat widget never show more
+[st] = await call(admin, 'POST', '/api/site-settings', { companyName: 'B'.repeat(100) });
+ok('a Website settings Company Name is kept to 80 characters', st === 200 && cfgOf('default').companyName === 'B'.repeat(80), String(cfgOf('default').companyName?.length));
 
 // ── Sign-up ──────────────────────────────────────────────────────────────────
 [st, j] = await call(null, 'POST', '/api/register', { clientId: 'newco-1234', ownerEmail: 'Founder@NewCo.com', settings: { companyName: 'NewCo', systemPrompt: 'Be nice', website: 'newco.com' } });
