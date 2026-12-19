@@ -459,4 +459,6 @@ ok('Open 5: Remove photo for an account that is gone says so', gst === 404 && gj
 ok('Open 5: a name saved for an account that is gone says so', gst === 404 && gj.error === GONE, `${gst} ${JSON.stringify(gj)}`);
 [gst, gj] = await call('PUT', '/api/account/profile', { resetPhoto: true }, ghost);
 ok('Open 5: "use my Google photo" for an account that is gone says so', gst === 404 && gj.error === GONE, `${gst} ${JSON.stringify(gj)}`);
+[gst, gj] = await call('PUT', '/api/account/profile', { resetName: true }, ghost);
+ok('Open 5: "use my Google name" for an account that is gone says so', gst === 404 && gj.error === GONE, `${gst} ${JSON.stringify(gj)}`);
 }

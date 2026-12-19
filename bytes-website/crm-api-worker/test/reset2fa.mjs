@@ -366,3 +366,19 @@ ok('  (the newer approval shows while 2FA is off)', e4?.twoFactorOn === false &&
 turnOn(43, C_SECRET);
 e4 = await entryOf('c_solo');
 ok('Open 4: declined, later approved, then 2FA on again: the older decline is not shown', e4?.twoFactorOn === true && e4?.reset === undefined, JSON.stringify(e4 && { reset: e4.reset, on: e4.twoFactorOn }));
+// The order itself (a decline before an approval) decides only while 2FA is off for every owner: with it on,
+// as in the first check above, the approval is left out before the order is asked
+db.exec(`INSERT INTO crm_settings (client_id) VALUES ('c_rank');
+INSERT INTO users (id, social_id, provider, email, name, created_at) VALUES (44, 'a@rank.test', 'email', 'a@rank.test', 'Ann', 0);
+INSERT INTO users (id, social_id, provider, email, name, created_at) VALUES (45, 'b@rank.test', 'email', 'b@rank.test', 'Bo', 0);`);
+kv.set('email_client:a@rank.test', { value: 'c_rank' });
+kv.set('email_client:b@rank.test', { value: 'c_rank' });
+turnOn(44, C_SECRET); turnOn(45, C_SECRET);
+await askFor('c_rank');
+await decide(linkIn(sent.find(m => m.to === 'a@rank.test')), 'approve');
+later(5);
+await decide(linkIn(sent.find(m => m.to === 'b@rank.test')), 'decline');
+await settle();
+db.exec('UPDATE user_2fa SET enabled = 0, secret = NULL WHERE user_id = 45'); // the owner who declined turns their own 2FA off
+e4 = await entryOf('c_rank');
+ok('Open 4: with 2FA off for every owner, the decline still shows before the approval', e4?.twoFactorOn === false && e4?.reset?.status === 'declined', JSON.stringify(e4 && { reset: e4.reset, on: e4.twoFactorOn }));

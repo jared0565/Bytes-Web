@@ -291,3 +291,29 @@ test('Open 6: Send stays off for a client whose request is still out, so a secon
   assert.equal(requests, 1, 'one request, not two');
   assert.equal(t.byId('mc-2fa-send').disabled, false, 'on again once the reply is in');
 });
+
+test('Open 6: once the reply is in, the client opened again can send a new request', async () => {
+  const { t, answerNow } = heldRequest();
+  const r = makeResetRequest(t.p);
+  const { sending } = await pressSend(t, r, client());
+  answerNow();
+  await sending;
+  r.show(client());
+  assert.equal(t.byId('mc-2fa-send').disabled, false, 'its request is no longer out');
+});
+
+test('Open 6: a reply for one client does not switch Send back on for another whose request is still out', async () => {
+  const held = { c_shop: [], c_other: [] };
+  const hold = (id) => () => new Promise(r => held[id].push(() => r(answer(200, { success: true, status: 'pending', owners: 1, sent: 1 })())));
+  const t = page({ '/api/admin/clients/c_shop/2fa-reset': hold('c_shop'), '/api/admin/clients/c_other/2fa-reset': hold('c_other') });
+  const r = makeResetRequest(t.p);
+  const first = await pressSend(t, r, client());
+  const second = await pressSend(t, r, client({ clientId: 'c_other' }));
+  assert.equal(t.calls.filter(c => c.url.endsWith('/2fa-reset')).length, 2, 'both requests are out');
+  held.c_shop.splice(0).forEach(f => f());
+  await first.sending;
+  assert.equal(t.byId('mc-2fa-send').disabled, true, 'still off: that reply was for the first client');
+  held.c_other.splice(0).forEach(f => f());
+  await second.sending;
+  assert.equal(t.byId('mc-2fa-send').disabled, false, 'on again once its own reply is in');
+});
