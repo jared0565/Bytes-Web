@@ -78,7 +78,7 @@
 - **B:** a live "42 / 80" counter on each box.
 - **C:** leave as it is.
 - **Test (A):** a page test that a full box shows its line and a shorter one hides it, on input and on focus.
-- **Owner's choice (2026-12-19):** A. As built, the line also goes when the box is left, so it cannot sit under a value the page fills in later (which sends no event); the number comes from the box's own `maxlength`.
+- **Owner's choice (2026-12-19):** A. As built, the line stays while the box is full, also after the box is left: a first version took it away on leaving, and the branch review measured that this moves the page up under the next click, so a press on Save was lost. A value the page fills in later sends no event, so the lines are cleared when another view or a client's drawer opens. The number comes from the box's own `maxlength`.
 
 ### 10. "Bot Mode" and "AI Model" are labels attached to nothing (index.html:748, 756)
 - **Fix:** make each a `<p class="field-label">`, and add `.form-group .field-label` to the `.form-group label` rule (style.css:774). There is no other rule for these labels in light mode or any media query, and no JS reads them.

@@ -1,12 +1,12 @@
 // A box that stops at its limit cuts a long paste, and ignores typing at the limit, without a sound.
-// While such a box is full and in use, a quiet line under it says what the limit is (open minors, item 9).
+// While such a box is full, a quiet line under it says what the limit is (open minors, item 9).
 // These tests drive limit-notes.js against a fake page, and read index.html / modules.js / main.js for the wiring.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { wireLimitNotes, LIMIT_NOTES } from '../public/dashboard/limit-notes.js';
+import { wireLimitNotes, clearLimitNotes, LIMIT_NOTES } from '../public/dashboard/limit-notes.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dash = (f) => readFileSync(join(here, '..', 'public', 'dashboard', f), 'utf8');
@@ -23,7 +23,7 @@ function page(id, maxLength) {
   const els = new Map([[id, element({ maxLength })], [`${id}-limit`, element({ hidden: true })]]);
   const doc = { getElementById: (x) => els.get(x) || null };
   wireLimitNotes(doc);
-  return { box: els.get(id), note: els.get(`${id}-limit`) };
+  return { box: els.get(id), note: els.get(`${id}-limit`), doc };
 }
 const type = (box, text) => { box.value = text; box.fire('input'); };
 
@@ -54,15 +54,42 @@ test('clicking into a box that is already full shows the line (typing there does
   assert.equal(note.textContent, 'Names can be up to 80 characters.');
 });
 
-test('leaving the box takes the line away, so it never sits under a value filled in later', () => {
+// Leaving a box starts with the press on whatever is clicked next. A line taken away at that moment moves the
+// page up under the mouse, and the press misses (measured in a browser: a click on Save was lost).
+test('leaving a full box keeps its line, so the page does not move under a click on Save', () => {
   const { box, note } = page('config-company-name', 80);
   type(box, 'x'.repeat(80));
   assert.equal(note.hidden, false, 'shown while full');
   box.fire('blur');
+  assert.equal(note.hidden, false);
+  assert.equal(note.textContent, 'Company names can be up to 80 characters.');
+});
+
+test('when the page moves on, the lines go: the boxes are about to be filled in again', () => {
+  const { box, note, doc } = page('config-company-name', 80);
+  type(box, 'x'.repeat(80));
+  box.fire('blur');
+  assert.equal(note.hidden, false, 'still shown: the box is full');
+  clearLimitNotes(doc); // another client's drawer opens
   assert.equal(note.hidden, true);
-  assert.equal(note.textContent, '');
-  box.value = 'Another client'; // the next client opened in the same drawer
+  assert.equal(note.textContent, '', 'and leaves no words behind for a screen reader');
+  box.value = 'Another client'; // filled in by the page, which sends no event
+  box.fire('focus');
+  assert.equal(note.hidden, true, 'nothing shows under a name that fits');
+});
+
+test('after the page has moved on, a full box says its limit again when it is used', () => {
+  const { box, note, doc } = page('acc-name', 80);
+  type(box, 'x'.repeat(80));
+  clearLimitNotes(doc);
   assert.equal(note.hidden, true);
+  box.fire('focus');
+  assert.equal(note.hidden, false);
+  assert.equal(note.textContent, 'Names can be up to 80 characters.');
+});
+
+test('clearing leaves a page without the lines alone', () => {
+  assert.doesNotThrow(() => clearLimitNotes({ getElementById: () => null }));
 });
 
 test('the number in the line is the box\'s own limit', () => {
@@ -98,7 +125,20 @@ test('the seven boxes that keep a name each have their line, right under them', 
 });
 
 test('the lines are wired once, when the page starts', () => {
-  assert.match(dash('modules.js'), /import \{ wireLimitNotes \} from '\.\/limit-notes\.js';/);
+  assert.match(dash('modules.js'), /import \{ wireLimitNotes, clearLimitNotes \} from '\.\/limit-notes\.js';/);
   assert.match(dash('modules.js'), /\bwireLimitNotes,/);
   assert.equal((dash('main.js').match(/wireLimitNotes\(document\);/g) || []).length, 1);
+});
+
+// main.js is a plain script, so its two "the page moves on" moments are read from its text: each is a
+// function that starts at the left edge and ends at the first closing brace there
+test('the lines are cleared when another view opens and when a client\'s drawer opens', () => {
+  assert.match(dash('modules.js'), /\bclearLimitNotes,/, 'main.js is handed clearLimitNotes');
+  const main = dash('main.js');
+  for (const head of ['function switchView(viewName) {', 'function openClientDrawer(cid) {']) {
+    const from = main.indexOf(head);
+    assert.notEqual(from, -1, `main.js has ${head}`);
+    const body = main.slice(from, main.indexOf('\n}', from));
+    assert.match(body, /\bclearLimitNotes\(document\);/, `${head.slice(9, head.indexOf('('))} clears the lines`);
+  }
 });

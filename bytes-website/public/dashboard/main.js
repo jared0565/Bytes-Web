@@ -56,7 +56,8 @@ const deviceForget = makeDeviceForget({
 deviceForget.wireMenuItem();
 deviceForget.wireMenuItem('acc-device-forget'); // the Account page's "Forget this device and log out"
 deviceForget.wireLoginButton();
-// The "can be up to 80 characters" line under a name box that is full: limit-notes.js
+// The "can be up to 80 characters" line under a name box that is full: limit-notes.js. switchView and
+// openClientDrawer clear the lines (clearLimitNotes), since the boxes are filled in again there
 wireLimitNotes(document);
 
 // The QR code for an otpauth link, drawn here: the secret never goes to a third-party QR service
@@ -864,6 +865,7 @@ if (closeSidebarBtn && dashboardSidebar) {
 
 let chatbotViewLoad = null; // the Chatbot page's last load, for the email banner's button to wait on
 function switchView(viewName) {
+    clearLimitNotes(document); // the view's boxes are filled in again below: no "up to 80 characters" line stays
     navItems.forEach(nav => nav.classList.toggle('active', nav.getAttribute('data-view') === viewName));
     views.forEach(view => view.classList.toggle('hidden', view.id !== `${viewName}-view`));
 
@@ -3818,6 +3820,7 @@ function mcFillHeader(c) {
 
 let mcLastFocus = null;
 function openClientDrawer(cid) {
+    clearLimitNotes(document); // no "up to 80 characters" line from the last client stays under this one's name
     mcAttach();
     mcLastFocus = document.activeElement;
     MC.open = cid;
