@@ -602,3 +602,11 @@ test('the code screen hides the emailed-link section too when it opens', () => {
   assert.ok(at > 0);
   assert.match(source.slice(at, at + 400), /getElementById\('email-signin-section'\)/);
 });
+
+// The "Powered by" switch may be locked by the plan. It stays clickable (the click opens the upgrade prompt), so
+// it carries aria-disabled, and that must read "true" or "false": toggleAttribute left the empty value, which
+// tells a screen reader the switch is not disabled
+test('the "Powered by" switch says whether it is locked, as true or false', () => {
+  assert.match(source, /brandingEl\.setAttribute\('aria-disabled', String\(locked\)\);/);
+  assert.doesNotMatch(source, /toggleAttribute\('aria-disabled'/);
+});

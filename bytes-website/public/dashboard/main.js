@@ -2083,7 +2083,7 @@ function populateChatbotSettings(data) {
         const locked = data.brandingMandatory ?? (data.inTrial || data.plan === 'free' || data.plan === 'starter');
         // Not `disabled`: disabled inputs swallow clicks, so the upgrade prompt would never open
         brandingEl.disabled = false;
-        brandingEl.toggleAttribute('aria-disabled', locked);
+        brandingEl.setAttribute('aria-disabled', String(locked));
         const noteEl = document.getElementById('settings-branding-note');
         if (noteEl) {
             if (locked) {
