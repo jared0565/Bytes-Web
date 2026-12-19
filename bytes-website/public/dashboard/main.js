@@ -56,6 +56,8 @@ const deviceForget = makeDeviceForget({
 deviceForget.wireMenuItem();
 deviceForget.wireMenuItem('acc-device-forget'); // the Account page's "Forget this device and log out"
 deviceForget.wireLoginButton();
+// The "can be up to 80 characters" line under a name box that is full: limit-notes.js
+wireLimitNotes(document);
 
 // The QR code for an otpauth link, drawn here: the secret never goes to a third-party QR service
 async function qrDataUrl(uri) {

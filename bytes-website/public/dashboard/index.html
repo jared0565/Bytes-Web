@@ -506,6 +506,7 @@
                                 <div class="form-group">
                                     <label for="config-company-name">Company / brand name</label>
                                     <input type="text" id="config-company-name" maxlength="80" placeholder="e.g. Acme Corp">
+                                    <p class="cb-hint" id="config-company-name-limit" role="status" hidden></p>
                                 </div>
                                 <div class="form-group">
                                     <label for="config-mode">Bot mode</label>
@@ -606,6 +607,7 @@
                                     <div class="form-group">
                                         <label for="config-widget-name">Bot display name</label>
                                         <input type="text" id="config-widget-name" maxlength="40" placeholder="e.g. Acme Assistant">
+                                        <p class="cb-hint" id="config-widget-name-limit" role="status" hidden></p>
                                     </div>
                                     <div class="form-group">
                                         <label for="config-widget-color">Accent colour <span class="site-hint">(hex)</span></label>
@@ -743,6 +745,7 @@
                         <div class="form-group">
                             <label for="settings-company-name">Company Name</label>
                             <input type="text" id="settings-company-name" maxlength="80" placeholder="Your Company Name">
+                            <p class="cb-hint" id="settings-company-name-limit" role="status" hidden></p>
                         </div>
                         <div class="form-group">
                             <p class="field-label">Bot Mode</p>
@@ -798,6 +801,7 @@
                             <div class="form-group">
                                 <label for="settings-wl-name">Bot Display Name</label>
                                 <input type="text" id="settings-wl-name" maxlength="40" placeholder="e.g. Acme Assistant">
+                                <p class="cb-hint" id="settings-wl-name-limit" role="status" hidden></p>
                             </div>
                             <div class="form-group">
                                 <label for="settings-wl-color">Accent Color <span style="font-size:0.75rem;color:var(--text-secondary);">(hex)</span></label>
@@ -978,6 +982,7 @@
                                 <input type="text" id="acc-name" maxlength="80" autocomplete="name" aria-describedby="acc-name-error">
                                 <button type="button" id="acc-name-save" class="btn btn-primary" disabled>Save</button>
                             </div>
+                            <p class="acc-hint" id="acc-name-limit" role="status" hidden></p>
                             <p id="acc-name-error" class="error acc-error" role="alert"></p>
                             <p id="acc-name-status" class="acc-status" role="status" aria-live="polite"></p>
                             <button type="button" id="acc-name-reset" class="acc-link">Use my name from Google or LinkedIn</button>
@@ -1097,6 +1102,7 @@
                     <div class="form-group">
                         <label for="site-company-name">Company Name</label>
                         <input type="text" id="site-company-name" maxlength="80" placeholder="BytesFX">
+                        <p class="cb-hint" id="site-company-name-limit" role="status" hidden></p>
                     </div>
                     <div class="form-group">
                         <label for="site-mode">Bot Mode</label>
@@ -1195,6 +1201,7 @@
                             <div class="form-group">
                                 <label for="site-mail-from-name">From name</label>
                                 <input type="text" id="site-mail-from-name" maxlength="80" placeholder="BytesFX" autocomplete="off">
+                                <p class="cb-hint" id="site-mail-from-name-limit" role="status" hidden></p>
                             </div>
                             <div class="form-group">
                                 <label for="site-mail-from-email">From email <span class="site-hint">On a domain verified with the provider</span></label>
