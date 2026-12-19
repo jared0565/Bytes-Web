@@ -242,3 +242,52 @@ test('Final: a reset reply for one client does not land on another opened meanwh
   assert.equal(t.byId('mc-2fa-state').textContent, 'On');
   assert.equal(t.byId('mc-2fa-msg').textContent, '');
 });
+
+// Open minors 6: the drawer knows a client by its id. The client list reloads, so the same client opened again
+// is a new object: its reply still belongs to it, and its Send stays off until that reply
+const heldRequest = () => {
+  const waiting = [];
+  const t = page({ '/api/admin/clients/c_shop/2fa-reset': () => new Promise(r => waiting.push(() => r(answer(200, { success: true, status: 'pending', owners: 1, sent: 1 })()))) });
+  const answerNow = () => waiting.splice(0).forEach(f => f());
+  return { t, answerNow };
+};
+// Opens the client and presses Send. The request stays out; `sending` ends once it is answered (it comes back
+// inside an object, because an async function that returns a promise waits for it)
+const pressSend = async (t, r, c) => {
+  r.show(c);
+  await t.byId('mc-2fa-reset').click();
+  t.byId('mc-2fa-code').value = '123456';
+  const sending = t.byId('mc-2fa-send').click();
+  await new Promise(res => setTimeout(res, 0));
+  return { sending };
+};
+test('Open 6: a client opened again while its reset request is out still gets the reply', async () => {
+  const { t, answerNow } = heldRequest();
+  const r = makeResetRequest(t.p);
+  const { sending } = await pressSend(t, r, client());
+  const again = client();
+  r.show(again);
+  answerNow();
+  await sending;
+  assert.equal(again.reset?.status, 'pending');
+  assert.equal(t.byId('mc-2fa-state').textContent, 'On · Reset requested, waiting for the client');
+  assert.match(t.byId('mc-2fa-msg').textContent, /^Sent\. /);
+});
+
+test('Open 6: Send stays off for a client whose request is still out, so a second code is not spent', async () => {
+  const { t, answerNow } = heldRequest();
+  const r = makeResetRequest(t.p);
+  const { sending } = await pressSend(t, r, client());
+  r.show(client());
+  assert.equal(t.byId('mc-2fa-send').disabled, true, 'off after the client is opened again');
+  await t.byId('mc-2fa-reset').click();
+  t.byId('mc-2fa-code').value = '654321';
+  // Not awaited before the count: if a second request did go out, it would wait for an answer too
+  const second = t.byId('mc-2fa-send').click();
+  await new Promise(res => setTimeout(res, 0));
+  const requests = t.calls.filter(c => c.url.endsWith('/2fa-reset')).length;
+  answerNow();
+  await Promise.all([sending, second]);
+  assert.equal(requests, 1, 'one request, not two');
+  assert.equal(t.byId('mc-2fa-send').disabled, false, 'on again once the reply is in');
+});

@@ -23,6 +23,7 @@ export function makeResetRequest(page) {
     const el = (id) => page.document.getElementById(id);
     let client = null;
     let wired = false;
+    const inFlight = new Set(); // the ids of clients whose reset request is still out
 
     function stateText(c) {
         const label = RESET_LABEL[c.reset?.status];
@@ -49,16 +50,19 @@ export function makeResetRequest(page) {
         if (!client) return;
         const button = el('mc-2fa-send');
         if (button.disabled) return; // one request per press: a second one would spend another code
-        // The client this request is for: the admin may open another one while it is out (it waits for the
-        // email), and its reply must not land there
-        const target = client;
+        // The client this request is for, by id: the admin may open another one while it is out (it waits for
+        // the email), and its reply must not land there. The same client opened again is a new object (the
+        // list reloads), and the reply still belongs to it
+        const id = client.clientId;
+        const open = () => client?.clientId === id;
         el('mc-2fa-msg').textContent = '';
         button.disabled = true;
+        inFlight.add(id);
         try {
-            const r = await reply(page.apiFetch, `${page.API_BASE}/api/admin/clients/${encodeURIComponent(target.clientId)}/2fa-reset`, { code: el('mc-2fa-code').value.trim() });
-            if (client !== target) return;
+            const r = await reply(page.apiFetch, `${page.API_BASE}/api/admin/clients/${encodeURIComponent(id)}/2fa-reset`, { code: el('mc-2fa-code').value.trim() });
+            if (!open()) return;
             if (!r.ok) { el('mc-2fa-msg').textContent = r.data.error || OFFLINE; return; }
-            target.reset = { status: 'pending', at: Date.now() };
+            client.reset = { status: 'pending', at: Date.now() };
             el('mc-2fa-form').hidden = true;
             el('mc-2fa-code').value = '';
             render();
@@ -68,9 +72,10 @@ export function makeResetRequest(page) {
                 ? `Sent to ${sent} of ${owners} owners. The other ${failed === 1 ? 'email' : `${failed} emails`} could not be sent; try again later.`
                 : 'Sent. The client was emailed a link and has 24 hours to approve or decline.';
         } catch {
-            if (client === target) el('mc-2fa-msg').textContent = OFFLINE;
+            if (open()) el('mc-2fa-msg').textContent = OFFLINE;
         } finally {
-            if (client === target) button.disabled = false;
+            inFlight.delete(id);
+            if (open()) button.disabled = false;
         }
     }
 
@@ -82,7 +87,9 @@ export function makeResetRequest(page) {
         el('mc-2fa-form').hidden = true;
         el('mc-2fa-code').value = '';
         el('mc-2fa-msg').textContent = '';
-        el('mc-2fa-send').disabled = false; // a request still out for another client does not block this one
+        // A request still out for another client does not block this one; one still out for this client does
+        // (a second request would spend another of the admin's codes)
+        el('mc-2fa-send').disabled = !!client && inFlight.has(client.clientId);
         if (client) render();
     }
     return { show };
