@@ -1448,24 +1448,25 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
             const on = new Set(((await c.env.DB.prepare('SELECT lower(u.email) AS email FROM user_2fa t JOIN users u ON u.id = t.user_id WHERE t.enabled = 1').all()).results || []).map(r => r.email));
             for (const [cid, email] of owners) if (cid && map.has(cid) && on.has(String(email).toLowerCase())) map.get(cid).twoFactorOn = true;
             const resets = (await c.env.DB.prepare('SELECT client_id, status, created_at, expires_at, decided_at FROM twofa_resets ORDER BY created_at').all()).results || [];
-            // The newest request per client (owners asked in one request share its time: the most telling of
-            // theirs wins). Replaced, unsent and still-sending links are never shown; an approval is not
-            // shown once 2FA is on again, since the client has turned it back on since
-            const RANK = { pending: 4, approved: 3, declined: 2, expired: 1 };
-            const newest = new Map();
+            // The newest request per client, found first over every link that is shown (replaced, unsent and
+            // still-sending links never are); owners asked in one request share its time. Within that request
+            // an approval is left out while the client's 2FA is on (turned back on since, or another owner
+            // never approved), and the most telling of what is left wins: waiting, then a decline ("I didn't
+            // ask for this"), then an approval, then expired. An older request never stands in for it
+            const RANK = { pending: 4, declined: 3, approved: 2, expired: 1 };
+            const shown = [], newestAt = new Map();
             for (const r of resets) {
                 if (!map.has(r.client_id)) continue;
                 const status = r.status === 'pending' && r.expires_at <= now ? 'expired' : r.status;
                 if (!RANK[status]) continue;
-                const cur = newest.get(r.client_id);
-                if (!cur || r.created_at > cur.created_at || (r.created_at === cur.created_at && RANK[status] > RANK[cur.status])) {
-                    newest.set(r.client_id, { status, created_at: r.created_at, at: r.decided_at || r.created_at });
-                }
+                shown.push({ ...r, status });
+                if (!(newestAt.get(r.client_id) >= r.created_at)) newestAt.set(r.client_id, r.created_at);
             }
-            for (const [cid, r] of newest) {
-                const e = map.get(cid);
+            for (const r of shown) {
+                const e = map.get(r.client_id);
+                if (r.created_at !== newestAt.get(r.client_id)) continue;
                 if (r.status === 'approved' && e.twoFactorOn) continue;
-                e.reset = { status: r.status, at: r.at };
+                if (!e.reset || RANK[r.status] > RANK[e.reset.status]) e.reset = { status: r.status, at: r.decided_at || r.created_at };
             }
         } catch (err) { console.error('[Admin clients] 2FA state:', err?.message || err); }
         for (const e of map.values()) e.twoFactorOn = !!e.twoFactorOn;
