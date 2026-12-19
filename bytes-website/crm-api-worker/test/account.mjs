@@ -439,3 +439,21 @@ google = { id: 'g-client', email: 'client@shop.test', verified_email: true, name
 await signIn();
 ok('M5: the Google photo replacing an uploaded one deletes the uploaded one', userRow(9).picture === 'https://g/fresh' && !!uploadedKey && !files.has(uploadedKey), `${userRow(9).picture} ${uploadedKey} ${files.has(uploadedKey)}`);
 }
+
+// ── Open minors 5: a save for an account whose record is gone (only a manual database edit removes one):
+// it says so, instead of "your photo changed" or a success that saved nothing; signing in makes the record again ──
+{
+db.exec("INSERT INTO users (id, social_id, provider, email, name, picture) VALUES (50, 'ghost@shop.test', 'email', 'ghost@shop.test', 'Gus', '')");
+const ghost = await session({ role: 'client', clientId: 'c_shop', userId: 50 }, 'sid-ghost');
+db.exec('DELETE FROM users WHERE id = 50');
+const GONE = 'This account no longer exists. Sign in again.';
+const stored = files.size;
+let [gst, gj] = await upload(png(7), 'image/png', String(png(7).length), ghost);
+ok('Open 5: a photo upload for an account that is gone says so, and the photo is not kept', gst === 404 && gj.error === GONE && files.size === stored, `${gst} ${JSON.stringify(gj)} ${files.size} vs ${stored}`);
+[gst, gj] = await call('DELETE', '/api/account/photo', null, ghost);
+ok('Open 5: Remove photo for an account that is gone says so', gst === 404 && gj.error === GONE, `${gst} ${JSON.stringify(gj)}`);
+[gst, gj] = await call('PUT', '/api/account/profile', { name: 'New Name' }, ghost);
+ok('Open 5: a name saved for an account that is gone says so', gst === 404 && gj.error === GONE, `${gst} ${JSON.stringify(gj)}`);
+[gst, gj] = await call('PUT', '/api/account/profile', { resetPhoto: true }, ghost);
+ok('Open 5: "use my Google photo" for an account that is gone says so', gst === 404 && gj.error === GONE, `${gst} ${JSON.stringify(gj)}`);
+}

@@ -2144,16 +2144,21 @@ function cleanName(v) {
     return { name };
 }
 // Sets a user's photo (locked: chosen in Account settings) only from the one just read, so two changes at once
-// cannot both think they replaced the same photo. Returns the photo it replaced ('' for none), or null when
-// it kept changing (three tries)
+// cannot both think they replaced the same photo. Returns the photo it replaced ('' for none), null when
+// it kept changing (three tries), or false when the user has no record (not the same as having no photo)
 async function setPicture(env, userId, picture) {
     for (let i = 0; i < 3; i++) {
-        const before = (await env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(userId).first())?.picture ?? null;
+        const row = await env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(userId).first();
+        if (!row) return false;
+        const before = row.picture ?? null;
         const r = await env.DB.prepare('UPDATE users SET picture = ?, picture_locked = 1 WHERE id = ? AND picture IS ?').bind(picture, userId, before).run();
         if (r.meta.changes === 1) return before || '';
     }
     return null;
 }
+// Nothing in the code deletes a user's record and a session is not checked against it, so only a manual
+// database edit leads here; signing in makes the record again
+const ACCOUNT_GONE = 'This account no longer exists. Sign in again.';
 const avatarKeyOf = (picture) => { const m = /\/api\/avatar\/([0-9a-f-]{36})$/.exec(picture || ''); return m && AVATAR_RE.test(m[1]) ? `avatars/${m[1]}` : null; };
 const accountUser = (c) => { const u = c.get('user') || {}; return u.userId ? u : null; };
 
@@ -2163,15 +2168,18 @@ app.put('/api/account/profile', requireAuth, async (c) => {
     let body;
     try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
     await ensureAccountSchema(c.env);
+    // Each update names the user's one record: a save that changed no row found no account
+    const saves = [];
     if (body?.resetName === true || body?.resetPhoto === true) {
         // "Use my name/photo from Google or LinkedIn": the next sign-in with them fills it in again
-        if (body.resetName === true) await c.env.DB.prepare('UPDATE users SET name_locked = 0 WHERE id = ?').bind(user.userId).run();
-        if (body.resetPhoto === true) await c.env.DB.prepare('UPDATE users SET picture_locked = 0 WHERE id = ?').bind(user.userId).run();
+        if (body.resetName === true) saves.push(await c.env.DB.prepare('UPDATE users SET name_locked = 0 WHERE id = ?').bind(user.userId).run());
+        if (body.resetPhoto === true) saves.push(await c.env.DB.prepare('UPDATE users SET picture_locked = 0 WHERE id = ?').bind(user.userId).run());
     } else {
         const { name, error } = cleanName(body?.name);
         if (error) return c.json({ error, field: 'name' }, 400);
-        await c.env.DB.prepare('UPDATE users SET name = ?, name_locked = 1 WHERE id = ?').bind(name, user.userId).run();
+        saves.push(await c.env.DB.prepare('UPDATE users SET name = ?, name_locked = 1 WHERE id = ?').bind(name, user.userId).run());
     }
+    if (saves.some(r => r.meta?.changes !== 1)) return c.json({ error: ACCOUNT_GONE }, 404);
     const row = await c.env.DB.prepare('SELECT name, picture FROM users WHERE id = ?').bind(user.userId).first();
     return c.json({ success: true, name: row?.name || '', picture: row?.picture || '' });
 });
@@ -2206,8 +2214,9 @@ app.put('/api/account/photo', requireAuth, async (c) => {
     let replaced;
     try { replaced = await setPicture(c.env, user.userId, picture); }
     catch (err) { console.error('[Account] Photo not saved:', err?.message || err); }
-    if (replaced === undefined || replaced === null) {
+    if (replaced === undefined || replaced === null || replaced === false) {
         await c.env.FILES.delete(key).catch(() => {});
+        if (replaced === false) return c.json({ error: ACCOUNT_GONE }, 404);
         return replaced === null
             ? c.json({ error: 'Your photo changed at the same moment. Try again.' }, 409)
             : c.json({ error: 'Could not save your photo. Try again.' }, 500);
@@ -2224,6 +2233,7 @@ app.delete('/api/account/photo', requireAuth, async (c) => {
     // Locked too: "Remove photo" means initials, not the Google photo back at the next sign-in. Cleared from
     // the photo that was read, so one an upload put there meanwhile is the one deleted
     const removed = await setPicture(c.env, user.userId, '');
+    if (removed === false) return c.json({ error: ACCOUNT_GONE }, 404);
     if (removed === null) return c.json({ error: 'Your photo changed at the same moment. Try again.' }, 409);
     const old = avatarKeyOf(removed);
     if (old && c.env.FILES) await c.env.FILES.delete(old).catch(() => {});
