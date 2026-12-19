@@ -15,9 +15,10 @@ INSERT INTO users (id, social_id, provider, email, name) VALUES (7, 'g-boss', 'g
 INSERT INTO users (id, social_id, provider, email, name) VALUES (9, 'client@shop.test', 'email', 'client@shop.test', '');`);
 let failNext = null; // a regex: the next statement matching it throws once (a schema fault)
 let interpose = null; // { match, fn }: fn runs once just before the next statement matching it (another request landing)
+let ran = null; // an array: every statement run while it is set is recorded in it
 const prep = (sql) => {
     let a = [];
-    const fault = () => { if (failNext && failNext.test(sql)) { failNext = null; throw new Error('no such column (test fault)'); } };
+    const fault = () => { ran?.push(sql); if (failNext && failNext.test(sql)) { failNext = null; throw new Error('no such column (test fault)'); } };
     const o = {
         bind: (...x) => { a = x; return o; },
         all: async () => { fault(); return { results: db.prepare(sql).all(...a) }; },
@@ -385,16 +386,18 @@ ok('M8: a Google sign-in racing another sign-up for its address uses that record
 db.exec("INSERT INTO users (id, social_id, provider, email, name, picture) VALUES (40, 'burst@shop.test', 'email', 'burst@shop.test', 'Bo', '')");
 const bo = await session({ role: 'client', clientId: 'c_shop', userId: 40 }, 'sid-bo');
 const avatarKeyOfTest = (p) => { const m = /\/api\/avatar\/([0-9a-f-]{36})$/.exec(p || ''); return m ? `avatars/${m[1]}` : null; };
-// 19 uploads this hour; two more arrive at once and both read the count before either writes it
-kv.set('avatar-up:40', { value: '19' });
+// 19 uploads this hour: the next goes through and the one after is refused
 db.exec(`CREATE TABLE IF NOT EXISTS avatar_uploads (user_id INTEGER PRIMARY KEY, window_start INTEGER NOT NULL, n INTEGER NOT NULL);
     INSERT OR REPLACE INTO avatar_uploads (user_id, window_start, n) VALUES (40, ${Date.now()}, 19)`);
-const realGet = KV.get, gate = [];
-KV.get = async (k) => { const v = await realGet(k); if (String(k).startsWith('avatar-up:')) await new Promise(r => { gate.push(r); if (gate.length === 2) gate.forEach(f => f()); }); return v; };
-const pair = await Promise.race([Promise.all([0, 1].map(i => upload(png(i), 'image/png', String(png(i).length), bo))), new Promise(r => setTimeout(() => r(null), 3000))]);
-KV.get = realGet; gate.forEach(f => f());
-const pairCodes = (pair || []).map(([x]) => x);
-ok('M5: two uploads at once at 19 this hour: one goes through, one is refused by the limit', pairCodes.sort().join() === '200,429', pairCodes.join());
+ran = [];
+const [twentieth] = await upload(png(0), 'image/png', String(png(0).length), bo);
+const limitStatements = ran.filter(q => /avatar_uploads/.test(q) && !/^\s*CREATE\b/i.test(q));
+ran = null;
+const [twentyFirst] = await upload(png(1), 'image/png', String(png(1).length), bo);
+ok('M5: at 19 uploads this hour the next goes through and the one after is refused', twentieth === 200 && twentyFirst === 429, `${twentieth},${twentyFirst}`);
+// Two uploads at once cannot both take the last place because one statement reads and writes the count. This
+// harness's requests do not interleave, so a race here would prove nothing: the statement count is the check
+ok('M5: the hourly limit is one statement, so nothing reads the count and writes it later', limitStatements.length === 1, JSON.stringify(limitStatements));
 
 // An upload lands between this upload reading the photo and replacing it: the landed one is not left behind
 const landed1 = '00000000-0000-4000-8000-0000000000cc';
@@ -404,7 +407,7 @@ interpose = { match: /UPDATE users SET picture = \?, picture_locked = 1/, fn: ()
     files.set(`avatars/${landed1}`, { body: png(5), type: 'image/png' });
     db.prepare('UPDATE users SET picture = ? WHERE id = 40').run(`https://api.test/api/avatar/${landed1}`);
 } };
-db.exec('DELETE FROM avatar_uploads WHERE user_id = 40'); kv.delete('avatar-up:40');
+db.exec('DELETE FROM avatar_uploads WHERE user_id = 40');
 let [fst] = await upload(png(6), 'image/png', String(png(6).length), bo);
 interpose = null;
 const newKeys = [...files.keys()].filter(k => !keysBefore.has(k));
@@ -438,4 +441,24 @@ await call('PUT', '/api/account/profile', { resetPhoto: true }, cleo40);
 google = { id: 'g-client', email: 'client@shop.test', verified_email: true, name: 'Cleo Client', picture: 'https://g/fresh' };
 await signIn();
 ok('M5: the Google photo replacing an uploaded one deletes the uploaded one', userRow(9).picture === 'https://g/fresh' && !!uploadedKey && !files.has(uploadedKey), `${userRow(9).picture} ${uploadedKey} ${files.has(uploadedKey)}`);
+}
+
+// ── Open minors 5: a save for an account whose record is gone (only a manual database edit removes one):
+// it says so, instead of "your photo changed" or a success that saved nothing; signing in makes the record again ──
+{
+db.exec("INSERT INTO users (id, social_id, provider, email, name, picture) VALUES (50, 'ghost@shop.test', 'email', 'ghost@shop.test', 'Gus', '')");
+const ghost = await session({ role: 'client', clientId: 'c_shop', userId: 50 }, 'sid-ghost');
+db.exec('DELETE FROM users WHERE id = 50');
+const GONE = 'This account no longer exists. Sign in again.';
+const stored = files.size;
+let [gst, gj] = await upload(png(7), 'image/png', String(png(7).length), ghost);
+ok('Open 5: a photo upload for an account that is gone says so, and the photo is not kept', gst === 404 && gj.error === GONE && files.size === stored, `${gst} ${JSON.stringify(gj)} ${files.size} vs ${stored}`);
+[gst, gj] = await call('DELETE', '/api/account/photo', null, ghost);
+ok('Open 5: Remove photo for an account that is gone says so', gst === 404 && gj.error === GONE, `${gst} ${JSON.stringify(gj)}`);
+[gst, gj] = await call('PUT', '/api/account/profile', { name: 'New Name' }, ghost);
+ok('Open 5: a name saved for an account that is gone says so', gst === 404 && gj.error === GONE, `${gst} ${JSON.stringify(gj)}`);
+[gst, gj] = await call('PUT', '/api/account/profile', { resetPhoto: true }, ghost);
+ok('Open 5: "use my Google photo" for an account that is gone says so', gst === 404 && gj.error === GONE, `${gst} ${JSON.stringify(gj)}`);
+[gst, gj] = await call('PUT', '/api/account/profile', { resetName: true }, ghost);
+ok('Open 5: "use my Google name" for an account that is gone says so', gst === 404 && gj.error === GONE, `${gst} ${JSON.stringify(gj)}`);
 }

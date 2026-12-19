@@ -1448,24 +1448,25 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
             const on = new Set(((await c.env.DB.prepare('SELECT lower(u.email) AS email FROM user_2fa t JOIN users u ON u.id = t.user_id WHERE t.enabled = 1').all()).results || []).map(r => r.email));
             for (const [cid, email] of owners) if (cid && map.has(cid) && on.has(String(email).toLowerCase())) map.get(cid).twoFactorOn = true;
             const resets = (await c.env.DB.prepare('SELECT client_id, status, created_at, expires_at, decided_at FROM twofa_resets ORDER BY created_at').all()).results || [];
-            // The newest request per client (owners asked in one request share its time: the most telling of
-            // theirs wins). Replaced, unsent and still-sending links are never shown; an approval is not
-            // shown once 2FA is on again, since the client has turned it back on since
-            const RANK = { pending: 4, approved: 3, declined: 2, expired: 1 };
-            const newest = new Map();
+            // The newest request per client, found first over every link that is shown (replaced, unsent and
+            // still-sending links never are); owners asked in one request share its time. Within that request
+            // an approval is left out while the client's 2FA is on (turned back on since, or another owner
+            // never approved), and the most telling of what is left wins: waiting, then a decline ("I didn't
+            // ask for this"), then an approval, then expired. An older request never stands in for it
+            const RANK = { pending: 4, declined: 3, approved: 2, expired: 1 };
+            const shown = [], newestAt = new Map();
             for (const r of resets) {
                 if (!map.has(r.client_id)) continue;
                 const status = r.status === 'pending' && r.expires_at <= now ? 'expired' : r.status;
                 if (!RANK[status]) continue;
-                const cur = newest.get(r.client_id);
-                if (!cur || r.created_at > cur.created_at || (r.created_at === cur.created_at && RANK[status] > RANK[cur.status])) {
-                    newest.set(r.client_id, { status, created_at: r.created_at, at: r.decided_at || r.created_at });
-                }
+                shown.push({ ...r, status });
+                if (!(newestAt.get(r.client_id) >= r.created_at)) newestAt.set(r.client_id, r.created_at);
             }
-            for (const [cid, r] of newest) {
-                const e = map.get(cid);
+            for (const r of shown) {
+                const e = map.get(r.client_id);
+                if (r.created_at !== newestAt.get(r.client_id)) continue;
                 if (r.status === 'approved' && e.twoFactorOn) continue;
-                e.reset = { status: r.status, at: r.at };
+                if (!e.reset || RANK[r.status] > RANK[e.reset.status]) e.reset = { status: r.status, at: r.decided_at || r.created_at };
             }
         } catch (err) { console.error('[Admin clients] 2FA state:', err?.message || err); }
         for (const e of map.values()) e.twoFactorOn = !!e.twoFactorOn;
@@ -2033,13 +2034,14 @@ app.post('/api/admin/clients/:id/2fa-reset', requireAuth, async (c) => {
     // The emails, before replying (the email is the request). A link goes live, replacing that owner's
     // earlier one, only once its email was sent; one whose email, mail settings or update failed is 'unsent'
     // and the earlier stays. Every fault is caught and the work is kept alive past a closed tab (waitUntil),
-    // so no link is left half-made ('sending')
+    // so no link is left half-made ('sending'). A link whose row is gone by then (only deleting the client
+    // removes one) is not live and replaces nothing: its email went, but it counts as 'gone', not as sent
     const unsend = (hash) => c.env.DB.prepare("UPDATE twofa_resets SET status = 'unsent', decided_at = ? WHERE token_hash = ? AND status = 'sending'")
         .bind(now, hash).run().catch(err => console.error('[2FA reset] not marked unsent:', err?.message || err));
     const work = (async () => {
     let mail = null;
     try { mail = await getMailSettings(c.env, HOUSE_CLIENT_ID); } catch (err) { console.error('[2FA reset] mail settings:', err?.message || err); }
-    let sent = 0;
+    let sent = 0, gone = 0;
     for (const { o, token, hash } of links) {
         const link = `${page}?twofa_reset=${token}`;
         const html = emailShell(`<p>The BytesFX team${adminRow?.name ? ` (${escapeHtml(adminRow.name)})` : ''} asked to reset two-factor authentication for ${escapeHtml(company || 'your account')} on ${escapeHtml(new Date(now).toUTCString())}.</p>
@@ -2053,20 +2055,22 @@ app.post('/api/admin/clients/:id/2fa-reset', requireAuth, async (c) => {
             catch (err) { console.error('[2FA reset] link not sent:', err?.message || err); }
             if (delivered) {
                 try {
-                    await c.env.DB.batch([
-                        c.env.DB.prepare("UPDATE twofa_resets SET status = 'replaced', decided_at = ? WHERE client_id = ? AND user_id = ? AND status = 'pending'").bind(now, clientId, o.userId),
+                    const made = await c.env.DB.batch([
+                        c.env.DB.prepare(`UPDATE twofa_resets SET status = 'replaced', decided_at = ? WHERE client_id = ? AND user_id = ? AND status = 'pending'
+                            AND EXISTS (SELECT 1 FROM twofa_resets WHERE token_hash = ? AND status = 'sending')`).bind(now, clientId, o.userId, hash),
                         c.env.DB.prepare("UPDATE twofa_resets SET status = 'pending' WHERE token_hash = ? AND status = 'sending'").bind(hash),
                     ]);
-                    live = true;
+                    if (made?.[1]?.meta?.changes === 1) live = true; else gone++;
                 } catch (err) { console.error('[2FA reset] link not made live:', err?.message || err); }
             }
         }
         if (live) sent++; else await unsend(hash);
     }
-    return sent;
+    return { sent, gone };
     })();
     await afterReply(c, work);
-    const sent = await work;
+    const { sent, gone } = await work;
+    if (!sent && gone) return c.json({ error: 'This client no longer exists.' }, 404);
     if (!sent) return c.json({ error: 'The email could not be sent. Nothing was changed. Try again.' }, 502);
     return c.json({ success: true, status: 'pending', owners: links.length, sent });
 });
@@ -2140,16 +2144,21 @@ function cleanName(v) {
     return { name };
 }
 // Sets a user's photo (locked: chosen in Account settings) only from the one just read, so two changes at once
-// cannot both think they replaced the same photo. Returns the photo it replaced ('' for none), or null when
-// it kept changing (three tries)
+// cannot both think they replaced the same photo. Returns the photo it replaced ('' for none), null when
+// it kept changing (three tries), or false when the user has no record (not the same as having no photo)
 async function setPicture(env, userId, picture) {
     for (let i = 0; i < 3; i++) {
-        const before = (await env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(userId).first())?.picture ?? null;
+        const row = await env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(userId).first();
+        if (!row) return false;
+        const before = row.picture ?? null;
         const r = await env.DB.prepare('UPDATE users SET picture = ?, picture_locked = 1 WHERE id = ? AND picture IS ?').bind(picture, userId, before).run();
         if (r.meta.changes === 1) return before || '';
     }
     return null;
 }
+// Nothing in the code deletes a user's record and a session is not checked against it, so only a manual
+// database edit leads here; signing in makes the record again
+const ACCOUNT_GONE = 'This account no longer exists. Sign in again.';
 const avatarKeyOf = (picture) => { const m = /\/api\/avatar\/([0-9a-f-]{36})$/.exec(picture || ''); return m && AVATAR_RE.test(m[1]) ? `avatars/${m[1]}` : null; };
 const accountUser = (c) => { const u = c.get('user') || {}; return u.userId ? u : null; };
 
@@ -2159,15 +2168,18 @@ app.put('/api/account/profile', requireAuth, async (c) => {
     let body;
     try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
     await ensureAccountSchema(c.env);
+    // Each update names the user's one record: a save that changed no row found no account
+    const saves = [];
     if (body?.resetName === true || body?.resetPhoto === true) {
         // "Use my name/photo from Google or LinkedIn": the next sign-in with them fills it in again
-        if (body.resetName === true) await c.env.DB.prepare('UPDATE users SET name_locked = 0 WHERE id = ?').bind(user.userId).run();
-        if (body.resetPhoto === true) await c.env.DB.prepare('UPDATE users SET picture_locked = 0 WHERE id = ?').bind(user.userId).run();
+        if (body.resetName === true) saves.push(await c.env.DB.prepare('UPDATE users SET name_locked = 0 WHERE id = ?').bind(user.userId).run());
+        if (body.resetPhoto === true) saves.push(await c.env.DB.prepare('UPDATE users SET picture_locked = 0 WHERE id = ?').bind(user.userId).run());
     } else {
         const { name, error } = cleanName(body?.name);
         if (error) return c.json({ error, field: 'name' }, 400);
-        await c.env.DB.prepare('UPDATE users SET name = ?, name_locked = 1 WHERE id = ?').bind(name, user.userId).run();
+        saves.push(await c.env.DB.prepare('UPDATE users SET name = ?, name_locked = 1 WHERE id = ?').bind(name, user.userId).run());
     }
+    if (saves.some(r => r.meta?.changes !== 1)) return c.json({ error: ACCOUNT_GONE }, 404);
     const row = await c.env.DB.prepare('SELECT name, picture FROM users WHERE id = ?').bind(user.userId).first();
     return c.json({ success: true, name: row?.name || '', picture: row?.picture || '' });
 });
@@ -2202,8 +2214,9 @@ app.put('/api/account/photo', requireAuth, async (c) => {
     let replaced;
     try { replaced = await setPicture(c.env, user.userId, picture); }
     catch (err) { console.error('[Account] Photo not saved:', err?.message || err); }
-    if (replaced === undefined || replaced === null) {
+    if (replaced === undefined || replaced === null || replaced === false) {
         await c.env.FILES.delete(key).catch(() => {});
+        if (replaced === false) return c.json({ error: ACCOUNT_GONE }, 404);
         return replaced === null
             ? c.json({ error: 'Your photo changed at the same moment. Try again.' }, 409)
             : c.json({ error: 'Could not save your photo. Try again.' }, 500);
@@ -2220,6 +2233,7 @@ app.delete('/api/account/photo', requireAuth, async (c) => {
     // Locked too: "Remove photo" means initials, not the Google photo back at the next sign-in. Cleared from
     // the photo that was read, so one an upload put there meanwhile is the one deleted
     const removed = await setPicture(c.env, user.userId, '');
+    if (removed === false) return c.json({ error: ACCOUNT_GONE }, 404);
     if (removed === null) return c.json({ error: 'Your photo changed at the same moment. Try again.' }, 409);
     const old = avatarKeyOf(removed);
     if (old && c.env.FILES) await c.env.FILES.delete(old).catch(() => {});

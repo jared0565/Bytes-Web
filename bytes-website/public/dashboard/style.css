@@ -771,7 +771,8 @@ tr:hover td {
     margin-bottom: 1.5rem;
 }
 
-.form-group label {
+.form-group label,
+.form-group .field-label {
     display: block;
     margin-bottom: 0.5rem;
     color: var(--text-secondary);
