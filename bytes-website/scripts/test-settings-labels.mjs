@@ -70,3 +70,23 @@ test('the "Powered by" switch reads out why it may be locked', () => {
   assert.equal(attr(tagOf('settings-branding'), 'aria-describedby'), 'settings-branding-note');
   tagOf('settings-branding-note');
 });
+
+// "Bot Mode" and "AI Model" head read-only text (Bytes sets both), so they are not labels: a label with no
+// control is announced as a form field that is not there
+const card = html.slice(html.indexOf('id="chatbot-settings-card"'), html.indexOf('<!-- ── 3. Campaign Automation'));
+test('every label on the Chatbot Behavior card belongs to a control', () => {
+  const labels = card.match(/<label\b[^>]*>[\s\S]*?<\/label>/g) || [];
+  assert.ok(labels.length >= 5, `the card's labels were found (${labels.length})`);
+  for (const label of labels) {
+    const named = /^<label\b[^>]*\sfor="[^"]+"/.test(label);
+    const wraps = /<(input|select|textarea)\b/.test(label);
+    assert.ok(named || wraps, `a label with no control: ${label.slice(0, 70)}`);
+  }
+});
+
+test('"Bot Mode" and "AI Model" keep the look of the card\'s labels', () => {
+  assert.match(card, /<p class="field-label">Bot Mode<\/p>/);
+  assert.match(card, /<p class="field-label">AI Model <span\b/);
+  const css = readFileSync(join(here, '..', 'public', 'dashboard', 'style.css'), 'utf8');
+  assert.match(css, /\.form-group label,\r?\n\.form-group \.field-label \{/);
+});
