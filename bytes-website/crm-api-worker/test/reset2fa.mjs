@@ -310,3 +310,24 @@ interpose = { match: /SET status = 'pending' WHERE token_hash/, fn: () => { thro
 [mst, mj] = await askMulti();
 interpose = null;
 ok('Final: a fault making one owner\'s link live leaves nothing half-made, and the other owner still gets theirs', mst === 200 && mj.sent === 1 && multi().every(r => r.status !== 'sending') && multi().filter(r => r.status === 'pending').length === 1, `${mst} ${JSON.stringify(mj)} ${JSON.stringify(multi().slice(-2))}`);
+
+// ── Open minors 1: a link counts as sent only once its row went live. Only deleting the client removes a
+// link's row, so a row that is gone while its email is out means the client no longer exists ──
+db.exec(`INSERT INTO crm_settings (client_id) VALUES ('c_gone');
+INSERT INTO users (id, social_id, provider, email, name, created_at) VALUES (31, 'owner@gone.test', 'email', 'owner@gone.test', 'Gia', 0);`);
+kv.set('email_client:owner@gone.test', { value: 'c_gone' });
+turnOn(31, C_SECRET);
+await freshBoss();
+const gone = () => db.prepare("SELECT status FROM twofa_resets WHERE client_id = 'c_gone' ORDER BY created_at").all().map(r => r.status);
+const askGone = async () => { later(1000); sent.length = 0; const r = await ask(await nextCode(ADMIN_SECRET), boss, 'c_gone'); await settle(); return r; };
+let [gst, gj] = await askGone();
+ok('  (a first request for this client goes out)', gst === 200 && gone().join() === 'pending', `${gst} ${JSON.stringify(gj)} ${gone()}`);
+interpose = { match: /SET status = 'replaced'/, fn: () => db.prepare("DELETE FROM twofa_resets WHERE client_id = 'c_gone' AND status = 'sending'").run() };
+[gst, gj] = await askGone();
+interpose = null;
+ok('Open 1: a new link whose row is gone does not replace the link already out', gone().join() === 'pending', gone().join());
+ok('Open 1:   and the admin is not told "Sent"', gst === 404 && gj.success === undefined, `${gst} ${JSON.stringify(gj)}`);
+interpose = { match: /SET status = 'pending' WHERE token_hash/, fn: () => db.prepare("DELETE FROM twofa_resets WHERE client_id = 'c_gone'").run() };
+[gst, gj] = await askGone();
+interpose = null;
+ok('Open 1: a client deleted while its reset email is out: the email went, and the admin is told the client no longer exists', gst === 404 && gj.error === 'This client no longer exists.' && sent.length === 1 && gone().length === 0, `${gst} ${JSON.stringify(gj)} sent=${sent.length} ${gone()}`);
