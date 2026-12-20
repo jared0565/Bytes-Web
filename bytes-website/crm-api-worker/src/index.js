@@ -1753,12 +1753,14 @@ app.post('/api/auth/totp', async (c) => {
     }
     // A code works once, as at every other sign-in. This login has no user record, so the step of the last
     // code taken is kept in its own row, and taken in one statement: the same code (or an older one) cannot
-    // finish a second key login, not even at the same moment. Not counted as a wrong code: the app shows a
-    // code for up to 30 seconds after it was used
+    // finish a second key login, not even at the same moment. The statement gives its row back only when it
+    // wrote one, so "taken" is a row that came back, not a count. Not counted as a wrong code: the app shows
+    // a code for up to 30 seconds after it was used. A database fault refuses the sign-in (it throws)
     await ensureAccountSchema(c.env);
     const taken = await c.env.DB.prepare(`INSERT INTO admin_key_2fa (id, last_step) VALUES (1, ?)
-        ON CONFLICT(id) DO UPDATE SET last_step = excluded.last_step WHERE excluded.last_step > admin_key_2fa.last_step`).bind(step).run();
-    if (taken.meta.changes !== 1) return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
+        ON CONFLICT(id) DO UPDATE SET last_step = excluded.last_step WHERE excluded.last_step > admin_key_2fa.last_step
+        RETURNING last_step`).bind(step).first();
+    if (!taken) return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
     await c.env.OAUTH_TOKENS.delete(pendingKey);
 
     const { role, clientId } = JSON.parse(pending);

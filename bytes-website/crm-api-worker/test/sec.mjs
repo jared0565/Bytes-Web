@@ -6,7 +6,11 @@ CREATE TABLE users (id INTEGER PRIMARY KEY, social_id TEXT, provider TEXT, email
 INSERT INTO users (id, social_id, provider, email) VALUES (1, 'g-admin', 'google', 'admin-one@bytesfx.com'); -- user 1 is the admin whose 2FA secret is totp:secret:1
 CREATE TABLE leads (id INTEGER PRIMARY KEY, client_id TEXT, name TEXT, email TEXT, budget TEXT, is_verified INTEGER, verification_token TEXT, pipeline_stage TEXT, timestamp INTEGER, updated_at INTEGER, session_id TEXT);
 INSERT INTO leads (id, client_id, name, email, timestamp, pipeline_stage, is_verified, verification_token) VALUES (1,'c1','Old','o@x.com',${now - 86400e3},'active',1,NULL),(2,'c1','New','n@x.com',${now - 60e3},NULL,NULL,NULL),(3,'c1','V','v@x.com',${now},'lead',0,'tok-abc');`);
-const prep = (sql) => { let a = []; const o = { bind: (...x) => { a = x; return o; }, all: async () => ({ results: db.prepare(sql).all(...a) }), first: async () => db.prepare(sql).get(...a) ?? null, run: async () => { const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } }; return o; };
+// While dbGivesWay is on, a statement runs a few milliseconds after it is asked for, as the real database does
+// (it is a network call): two requests sent at the same moment then really do take turns between statements
+let dbGivesWay = false;
+const turn = async () => { if (dbGivesWay) await new Promise(res => setTimeout(res, 8)); };
+const prep = (sql) => { let a = []; const o = { bind: (...x) => { a = x; return o; }, all: async () => { await turn(); return { results: db.prepare(sql).all(...a) }; }, first: async () => { await turn(); return db.prepare(sql).get(...a) ?? null; }, run: async () => { await turn(); const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } }; return o; };
 const kvs = (init = []) => { const mp = new Map(init); return { mp, get: async k => mp.get(k) ?? null, put: async (k, v) => mp.set(k, v), delete: async k => mp.delete(k), list: async () => ({ keys: [] }) }; };
 const OT = kvs([['totp:secret', 'JBSWY3DPEHPK3PXP'], ['totp:secret:1', 'JBSWY3DPEHPK3PXP'], ['email_client:owner@acme.com', 'acme-1']]);
 const CS = kvs([['client:default', '{"mode":"ai"}'], ['client:kvonly-1', '{}']]);
@@ -70,8 +74,8 @@ r = await req('POST', '/api/auth/login', { body: { key: 'super-secret' }, origin
 r = await req('POST', '/api/auth/login', { body: { key: 'super-secret' }, origin: 'https://web.bytesfx.com', headers: { 'CF-Connecting-IP': '7.7.7.7' } }); const lj = await r.json(); ok('key login → totp step', lj.step === 'totp');
 for (let i = 0; i < 5; i++) r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.pendingId }, origin: 'https://web.bytesfx.com' });
 r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.pendingId }, origin: 'https://web.bytesfx.com' }); ok('totp pending dies after 5 wrong codes', r.status === 401 && !OT.mp.has(`totp:pending:${lj.pendingId}`));
-// H6b the code is a second factor that works once. Someone who has the admin key and has seen one code (over
-// a shoulder, or relayed by a fake page) must not be able to sign in with it after it was used, or beside it.
+// H6b the code is a second factor that works once. Someone who has the admin key and has seen the admin type
+// a code (over a shoulder) must not be able to sign in with it after the admin did, or beside them.
 // The clock stands still here, in the middle of a 30-second step, so the codes for the steps either side of
 // it (which the server also takes) are known
 {
@@ -92,9 +96,14 @@ r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.
     const finish = async (pendingId, code) => { const x = await req('POST', '/api/auth/totp', { body: { code, pendingId }, origin: 'https://web.bytesfx.com' }); return [x.status, await x.json()]; };
     const waiting = (pendingId) => JSON.parse(OT.mp.get(`totp:pending:${pendingId}`) || 'null');
 
-    // Two key logins finished at the same moment with one code (the step before this one, which is still taken)
+    // Two key logins finished at the same moment with one code (the step before this one, which is still
+    // taken). Both are sent before either is answered, and the database gives way between statements: a code
+    // taken in two steps (read the last step, then write the new one) would let both through
     const [pa, pb] = [await keyLogin(), await keyLogin()];
-    const both = await Promise.all([finish(pa, await totpAt(SECRET, S - 1)), finish(pb, await totpAt(SECRET, S - 1))]);
+    const codeBefore = await totpAt(SECRET, S - 1);
+    dbGivesWay = true;
+    const both = await Promise.all([finish(pa, codeBefore), finish(pb, codeBefore)]);
+    dbGivesWay = false;
     ok('key login: one code used for two logins at the same moment signs in only one', both.filter(([st, j]) => st === 200 && j.sessionToken).length === 1 && both.filter(([st, j]) => st === 401 && !j.sessionToken).length === 1, both.map(([st, j]) => `${st} ${j.error || 'in'}`).join(' | '));
 
     const codeNow = await totpAt(SECRET, S);
@@ -106,8 +115,14 @@ r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.
     ok('  it is not counted as a wrong code, and the login still waits for the next one', !!waiting(p2) && !waiting(p2).fails, JSON.stringify(waiting(p2)));
     [st, j] = await finish(p2, `${codeNow.slice(0, 3)} ${codeNow.slice(3)}`);
     ok('  typed with a space it is the same used code', st === 401 && /just used/i.test(j.error || ''), `${st} ${JSON.stringify(j).slice(0, 80)}`);
-    [st, j] = await finish(p2, await totpAt(SECRET, S + 1));
-    ok('  the next code signs in', st === 200 && !!j.sessionToken && !waiting(p2), `${st} ${JSON.stringify(j).slice(0, 60)}`);
+    // A database fault refuses the sign-in: a code is never taken on trust
+    const codeNext = await totpAt(SECRET, S + 1), dbPrepare = env.DB.prepare;
+    env.DB.prepare = (sql) => { if (/INTO admin_key_2fa/.test(sql)) throw new Error('D1 fault'); return dbPrepare(sql); };
+    [st, j] = await finish(p2, codeNext);
+    env.DB.prepare = dbPrepare;
+    ok('key login: a database fault refuses the sign-in, and the login still waits', st >= 500 && !j.sessionToken && !!waiting(p2), `${st} ${JSON.stringify(j).slice(0, 80)}`);
+    [st, j] = await finish(p2, codeNext);
+    ok('  the next code signs in (the fault did not spend it)', st === 200 && !!j.sessionToken && !waiting(p2), `${st} ${JSON.stringify(j).slice(0, 60)}`);
     [st, j] = await finish(await keyLogin(), codeNow);
     ok('key login: a code from before the last one used is refused too', st === 401 && /just used/i.test(j.error || '') && !j.sessionToken, `${st} ${JSON.stringify(j).slice(0, 80)}`);
     Date.now = realNow;
@@ -120,7 +135,12 @@ r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.
     let applied = !!sql;
     try { mdb.exec(sql); mdb.exec(sql); } catch { applied = false; }
     const cols = (d) => { try { return d.prepare('PRAGMA table_info(admin_key_2fa)').all().map(c => `${c.name} ${c.type} ${c.notnull} ${c.dflt_value} ${c.pk}`).join(', '); } catch { return ''; } };
-    ok('migration 0007 applies twice and makes the table the worker makes', applied && !!cols(mdb) && cols(mdb) === cols(db), `${applied} [${cols(mdb)}] vs [${cols(db)}]`);
+    // One row only, in both: a second row is refused
+    const oneRowOnly = (d) => { try { d.exec('INSERT INTO admin_key_2fa (id, last_step) VALUES (2, 0)'); return false; } catch { return true; } };
+    ok('migration 0007 applies twice and makes the table the worker makes: the same columns, one row only', applied && !!cols(mdb) && cols(mdb) === cols(db) && oneRowOnly(mdb) && oneRowOnly(db), `${applied} [${cols(mdb)}] vs [${cols(db)}]`);
+    // The checks above left the last step one ahead of the real clock: cleared, so a later check that finishes
+    // a key login with a real-time code is not refused as "just used"
+    db.exec('DELETE FROM admin_key_2fa');
 }
 // OAuth: nonce + verified email
 const nonce = 'abcdefabcdefabcdef123456';
