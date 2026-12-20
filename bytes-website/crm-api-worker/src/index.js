@@ -184,8 +184,13 @@ function base32Encode(bytes) {
     return result;
 }
 
+// A code as it was typed, without its spaces and hyphens. Authenticator apps show "123 456" and people type
+// what they see. Nothing else is left out: a letter or a dot in it still makes it a wrong code
+const codeDigits = (code) => String(code ?? '').replace(/[\s-]/g, '');
+
 // The time step a code matches (this step or one either side), or null
 async function verifyTOTPStep(base32Secret, token) {
+    const typed = codeDigits(token);
     const secretBytes = base32Decode(base32Secret);
     const counter = Math.floor(Date.now() / 1000 / 30);
     for (const drift of [-1, 0, 1]) {
@@ -197,7 +202,7 @@ async function verifyTOTPStep(base32Secret, token) {
         const hmac = new Uint8Array(await crypto.subtle.sign('HMAC', key, counterBytes));
         const offset = hmac[19] & 0xf;
         const code = (((hmac[offset] & 0x7f) << 24) | (hmac[offset+1] << 16) | (hmac[offset+2] << 8) | hmac[offset+3]) % 1_000_000;
-        if (code.toString().padStart(6, '0') === String(token).trim()) return c;
+        if (code.toString().padStart(6, '0') === typed) return c;
     }
     return null;
 }
@@ -3288,8 +3293,11 @@ async function acceptCode(env, userId, code) {
     const tf = await readTwoFactor(env, userId);
     if (!tf.secret) return null;
     const raw = String(code || '').trim();
-    if (/^\d{6}$/.test(raw)) {
-        const step = await verifyTOTPStep(tf.secret, raw);
+    // Six digits however they were typed ("123 456" is the code 123456), so a right code typed with its
+    // space is not counted as a wrong guess
+    const digits = codeDigits(raw);
+    if (/^\d{6}$/.test(digits)) {
+        const step = await verifyTOTPStep(tf.secret, digits);
         if (step === null) return null;
         if (step <= tf.lastStep) return 'used';
         if (tf.fromKv) {

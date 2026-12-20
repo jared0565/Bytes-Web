@@ -59,6 +59,8 @@ deviceForget.wireLoginButton();
 // The "can be up to 80 characters" line under a name box that is full: limit-notes.js. switchView and
 // openClientDrawer clear the lines (clearLimitNotes), since the boxes are filled in again there
 wireLimitNotes(document);
+// A box for a 6-digit code keeps the digits only, at most six ("123 456" as the app shows it): account.js
+wireCodeBoxes(document);
 
 // The QR code for an otpauth link, drawn here: the secret never goes to a third-party QR service
 async function qrDataUrl(uri) {

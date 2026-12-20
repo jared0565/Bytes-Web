@@ -76,7 +76,7 @@
                 <h2>Two-Factor Authentication</h2>
                 <p id="verify-2fa-prompt" style="font-size:0.9rem;opacity:0.7;margin:0 0 1.5rem;">Enter the 6-digit code from your authenticator app.</p>
                 <div id="attempt-counter" style="display:none;color:#f59e0b;font-size:0.85rem;margin-bottom:0.75rem;text-align:center;"></div>
-                <input type="text" id="totp-verify-input" placeholder="000000" maxlength="6" autocomplete="one-time-code" inputmode="numeric" style="letter-spacing:0.3em;text-align:center;font-size:1.2rem;">
+                <input type="text" id="totp-verify-input" placeholder="000000" maxlength="11" autocomplete="one-time-code" inputmode="numeric" style="letter-spacing:0.3em;text-align:center;font-size:1.2rem;">
                 <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.82rem;opacity:0.7;margin:0.75rem 0 1rem;cursor:pointer;">
                     <input type="checkbox" id="remember-device-verify" style="width:15px;height:15px;cursor:pointer;accent-color:#7c3aed;">
                     Don't ask for 2FA on this device for 30 days
@@ -96,7 +96,7 @@
                 <p style="font-size:0.78rem;opacity:0.55;margin:0 0 0.25rem;text-align:center;">Or enter manually:</p>
                 <code id="setup-secret" style="display:block;background:rgba(255,255,255,0.08);padding:0.5rem;border-radius:6px;font-size:0.75rem;word-break:break-all;text-align:center;margin-bottom:1.5rem;"></code>
                 <p style="font-size:0.85rem;opacity:0.7;margin:0 0 0.5rem;">Enter the 6-digit code to confirm:</p>
-                <input type="text" id="totp-setup-input" placeholder="000000" maxlength="6" autocomplete="one-time-code" inputmode="numeric" style="letter-spacing:0.3em;text-align:center;font-size:1.2rem;">
+                <input type="text" id="totp-setup-input" placeholder="000000" maxlength="11" autocomplete="one-time-code" inputmode="numeric" style="letter-spacing:0.3em;text-align:center;font-size:1.2rem;">
                 <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.82rem;opacity:0.7;margin:0.75rem 0 1rem;cursor:pointer;">
                     <input type="checkbox" id="remember-device-setup" style="width:15px;height:15px;cursor:pointer;accent-color:#7c3aed;">
                     Don't ask for 2FA on this device for 30 days
@@ -139,7 +139,7 @@
                 <div class="login-divider"><span>or</span></div>
                 <p style="margin:0 0 0.75rem;font-size:0.85rem;opacity:0.7;">Enter your admin key and the 6-digit code from your authenticator app.</p>
                 <input type="password" id="admin-key-input" placeholder="Admin key" autocomplete="current-password" style="margin-bottom:0.75rem;">
-                <input type="text" id="totp-input" placeholder="000000" maxlength="6" autocomplete="one-time-code" inputmode="numeric" style="letter-spacing:0.3em;text-align:center;font-size:1.2rem;">
+                <input type="text" id="totp-input" placeholder="000000" maxlength="11" autocomplete="one-time-code" inputmode="numeric" style="letter-spacing:0.3em;text-align:center;font-size:1.2rem;">
                 <button id="totp-btn" class="btn btn-primary">Verify</button>
             </div>
         </div>
@@ -1027,7 +1027,7 @@
                                     <code id="acc-enable-secret" class="acc-key"></code>
                                     <a id="acc-enable-link" class="acc-link" href="#">On this phone? Open it in your authenticator app</a>
                                     <label for="acc-enable-code">The 6-digit code your app now shows</label>
-                                    <input type="text" id="acc-enable-code" maxlength="6" inputmode="numeric" autocomplete="one-time-code" aria-describedby="acc-enable-error">
+                                    <input type="text" id="acc-enable-code" maxlength="11" inputmode="numeric" autocomplete="one-time-code" aria-describedby="acc-enable-error">
                                     <p id="acc-enable-error" class="error acc-error" role="alert"></p>
                                     <div class="acc-actions">
                                         <button type="button" id="acc-enable-confirm" class="btn btn-primary">Turn on</button>
@@ -1042,7 +1042,7 @@
                                     <label for="acc-replace-old">A code from your current app, or a recovery code</label>
                                     <input type="text" id="acc-replace-old" maxlength="11" autocomplete="one-time-code">
                                     <label for="acc-replace-new">A code from your new app</label>
-                                    <input type="text" id="acc-replace-new" maxlength="6" inputmode="numeric" autocomplete="one-time-code" aria-describedby="acc-replace-error">
+                                    <input type="text" id="acc-replace-new" maxlength="11" inputmode="numeric" autocomplete="one-time-code" aria-describedby="acc-replace-error">
                                     <p id="acc-replace-error" class="error acc-error" role="alert"></p>
                                     <div class="acc-actions">
                                         <button type="button" id="acc-replace-confirm" class="btn btn-primary">Replace authenticator</button>

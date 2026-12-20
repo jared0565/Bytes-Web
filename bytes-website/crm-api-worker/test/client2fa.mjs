@@ -480,3 +480,50 @@ ok('M8: userForEmail racing another sign-up returns the record that won', m8 ===
     const hasUploads = !!m.prepare("SELECT 1 FROM sqlite_master WHERE name = 'avatar_uploads'").get();
     ok('M8: 0006 applies twice, refuses a second user for one address in another case, allows several without one, and makes avatar_uploads', applied && dupRefused && hasUploads, `${applied} ${dupRefused} ${hasUploads}`);
 }
+
+// ── A 6-digit code typed the way authenticator apps show it ("123 456") is the same code ──
+// Found on the live site on 2026-12-20: a right code typed with the space was refused as "not right" and
+// counted as a wrong guess. User 9 has KV_SECRET in D1 here.
+const spaced = (code, sep = ' ') => `${code.slice(0, 3)}${sep}${code.slice(3)}`;
+db.prepare('UPDATE user_2fa SET inapp_fails = 0, inapp_paused_until = 0 WHERE user_id = 9').run();
+const s1 = await nextCode(KV_SECRET);
+const s1Taken = await I.acceptCode(env, 9, spaced(s1));
+ok('S1: a right code typed with a space in the middle is taken', s1Taken === 'totp', String(s1Taken));
+const s1Again = await I.acceptCode(env, 9, s1);
+ok('S1:   it is one code however it is typed: without the space it is then "used", not taken a second time', s1Again === 'used', String(s1Again));
+const s1Hyphen = await I.acceptCode(env, 9, ` ${spaced(await nextCode(KV_SECRET), '-')} `);
+ok('S1:   with a hyphen, and spaces around it, it is taken too', s1Hyphen === 'totp', String(s1Hyphen));
+const s2 = await nextCode(KV_SECRET);
+const s2Wrong = await I.acceptCode(env, 9, spaced(s2.slice(0, 5) + ((Number(s2[5]) + 1) % 10)));
+const s2Seven = await I.acceptCode(env, 9, `${spaced(s2)}1`);
+ok('S1:   a wrong code is still wrong with a space, and so are seven digits', s2Wrong === null && s2Seven === null, `${s2Wrong} ${s2Seven}`);
+// Only spaces and hyphens are left out. Any other character typed in a right code makes it a wrong one
+const s3 = await nextCode(KV_SECRET);
+const s3Junk = [];
+for (const mark of ['a', '.']) s3Junk.push(await I.acceptCode(env, 9, spaced(s3, mark)));
+ok('S1:   a letter or a dot typed inside a right code makes it wrong', s3Junk.every(r => r === null), s3Junk.join());
+const s3Plain = await I.acceptCode(env, 9, s3);
+const s3Spaced = await I.acceptCode(env, 9, spaced(s3));
+ok('S1:   a code taken as plain digits is "used" when typed again with the space, not a wrong guess', s3Plain === 'totp' && s3Spaced === 'used', `${s3Plain} ${s3Spaced}`);
+// A recovery code is 8 characters: one with six digits in it is not a 6-digit code
+const sixDigitRecovery = 'AB23-4567';
+db.prepare('UPDATE user_2fa SET recovery_json = ? WHERE user_id = 9').run(JSON.stringify([await I.recoveryHash(env, I.normaliseRecovery(sixDigitRecovery))]));
+const s3Recovery = await I.acceptCode(env, 9, sixDigitRecovery);
+ok('S1:   a recovery code with six digits in it is still taken as a recovery code', s3Recovery === 'recovery', String(s3Recovery));
+
+jar.clear();
+const spaceUser = await session({ role: 'client', clientId: 'c_shop', userId: 9 }, 'sid-space');
+[st, j] = await call('POST', '/api/account/2fa/recovery', { code: spaced(await nextCode(KV_SECRET)) }, spaceUser);
+await settle();
+ok('S2: in the dashboard, a right code typed with a space works', st === 200 && Array.isArray(j.codes), `${st} ${JSON.stringify(j).slice(0, 80)}`);
+[st, j] = await call('POST', '/api/account/2fa/replace/start', {}, spaceUser);
+const spaceNewApp = j.secret;
+[st, j] = await call('POST', '/api/account/2fa/replace/confirm', { code: spaced(await nextCode(KV_SECRET)), newCode: spaced(await totp(spaceNewApp)) }, spaceUser);
+await settle();
+ok('S3: replacing the authenticator takes the old app\'s code and the new app\'s code, both typed with a space',
+    st === 200 && !!spaceNewApp && twofa(9).secret === spaceNewApp, `${st} ${JSON.stringify(j).slice(0, 80)}`);
+// At sign-in, where wrong codes pause code entry
+jar.clear();
+const spaceSignIn = await signIn();
+const [s4, s4j] = await verifyCode(spaceSignIn, spaced(await nextCode(spaceNewApp)));
+ok('S4: a client signs in with the code typed with a space', spaceSignIn.step === 'verify-2fa' && s4 === 200 && s4j.success === true, `${spaceSignIn.step} ${s4} ${JSON.stringify(s4j).slice(0, 80)}`);
