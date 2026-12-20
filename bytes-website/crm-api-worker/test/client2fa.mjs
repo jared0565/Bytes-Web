@@ -480,3 +480,33 @@ ok('M8: userForEmail racing another sign-up returns the record that won', m8 ===
     const hasUploads = !!m.prepare("SELECT 1 FROM sqlite_master WHERE name = 'avatar_uploads'").get();
     ok('M8: 0006 applies twice, refuses a second user for one address in another case, allows several without one, and makes avatar_uploads', applied && dupRefused && hasUploads, `${applied} ${dupRefused} ${hasUploads}`);
 }
+
+// ── A 6-digit code typed the way authenticator apps show it ("123 456") is the same code ──
+// Found on the live site on 2026-12-20: a right code typed with the space was refused as "not right" and
+// counted as a wrong guess. User 9 has KV_SECRET in D1 here.
+const spaced = (code, sep = ' ') => `${code.slice(0, 3)}${sep}${code.slice(3)}`;
+db.prepare('UPDATE user_2fa SET inapp_fails = 0, inapp_paused_until = 0 WHERE user_id = 9').run();
+const s1 = await nextCode(KV_SECRET);
+const s1Taken = await I.acceptCode(env, 9, spaced(s1));
+ok('S1: a right code typed with a space in the middle is taken', s1Taken === 'totp', String(s1Taken));
+const s1Again = await I.acceptCode(env, 9, s1);
+ok('S1:   it is one code however it is typed: without the space it is then "used", not taken a second time', s1Again === 'used', String(s1Again));
+const s1Hyphen = await I.acceptCode(env, 9, ` ${spaced(await nextCode(KV_SECRET), '-')} `);
+ok('S1:   with a hyphen, and spaces around it, it is taken too', s1Hyphen === 'totp', String(s1Hyphen));
+const s2 = await nextCode(KV_SECRET);
+const s2Wrong = await I.acceptCode(env, 9, spaced(s2.slice(0, 5) + ((Number(s2[5]) + 1) % 10)));
+const s2Seven = await I.acceptCode(env, 9, `${spaced(s2)}1`);
+ok('S1:   a wrong code is still wrong with a space, and so are seven digits', s2Wrong === null && s2Seven === null, `${s2Wrong} ${s2Seven}`);
+
+jar.clear();
+const spaceUser = await session({ role: 'client', clientId: 'c_shop', userId: 9 }, 'sid-space');
+[st, j] = await call('POST', '/api/account/2fa/recovery', { code: spaced(await nextCode(KV_SECRET)) }, spaceUser);
+await settle();
+ok('S2: in the dashboard, a right code typed with a space works and is not counted as a wrong one',
+    st === 200 && Array.isArray(j.codes) && twofa(9).inapp_fails === 0, `${st} ${JSON.stringify(j).slice(0, 80)} fails=${twofa(9).inapp_fails}`);
+[st, j] = await call('POST', '/api/account/2fa/replace/start', {}, spaceUser);
+const spaceNewApp = j.secret;
+[st, j] = await call('POST', '/api/account/2fa/replace/confirm', { code: spaced(await nextCode(KV_SECRET)), newCode: spaced(await totp(spaceNewApp)) }, spaceUser);
+await settle();
+ok('S3: replacing the authenticator takes the old app\'s code and the new app\'s code, both typed with a space',
+    st === 200 && !!spaceNewApp && twofa(9).secret === spaceNewApp, `${st} ${JSON.stringify(j).slice(0, 80)}`);

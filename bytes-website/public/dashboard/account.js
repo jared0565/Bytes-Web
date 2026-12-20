@@ -46,9 +46,10 @@ export function wireAvatarMenu({ document }) {
     return { close: () => set(false) };
 }
 
-// The 2FA code box takes a 6-digit code, or a recovery code (xxxx-xxxx) once that is chosen
+// The 2FA code box takes a 6-digit code, or a recovery code (xxxx-xxxx) once that is chosen. A 6-digit code
+// has room for the space the app shows in it ("123 456"); the server reads it with or without
 export function setRecoveryInput(input, on) {
-    input.setAttribute('maxlength', on ? '11' : '6');
+    input.setAttribute('maxlength', on ? '11' : '7');
     input.setAttribute('inputmode', on ? 'text' : 'numeric');
     input.setAttribute('autocomplete', on ? 'off' : 'one-time-code');
     input.setAttribute('placeholder', on ? 'XXXX-XXXX' : '000000');

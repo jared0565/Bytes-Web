@@ -382,3 +382,17 @@ await settle();
 db.exec('UPDATE user_2fa SET enabled = 0, secret = NULL WHERE user_id = 45'); // the owner who declined turns their own 2FA off
 e4 = await entryOf('c_rank');
 ok('Open 4: with 2FA off for every owner, the decline still shows before the approval', e4?.twoFactorOn === false && e4?.reset?.status === 'declined', JSON.stringify(e4 && { reset: e4.reset, on: e4.twoFactorOn }));
+
+// ── Found on the live site on 2026-12-20: the admin typed their own code the way the app shows it ("123 456").
+// It was refused as "not right" and counted as a wrong guess. It is the same code ──
+db.exec(`INSERT INTO crm_settings (client_id) VALUES ('c_space');
+INSERT INTO users (id, social_id, provider, email, name, created_at) VALUES (46, 'own@space.test', 'email', 'own@space.test', 'Spa', 0);`);
+kv.set('email_client:own@space.test', { value: 'c_space' });
+turnOn(46, C_SECRET);
+await freshBoss();
+later(1000); sent.length = 0;
+const spacedCode = await nextCode(ADMIN_SECRET);
+const [sst, sj] = await ask(`${spacedCode.slice(0, 3)} ${spacedCode.slice(3)}`, boss, 'c_space');
+await settle();
+ok('the admin\'s own code typed with a space ("123 456") sends the request, and is not counted as a wrong one',
+    sst === 200 && sj.sent === 1 && sent.some(m => m.to === 'own@space.test') && twofa(7).inapp_fails === 0, `${sst} ${JSON.stringify(sj)} fails=${twofa(7).inapp_fails}`);

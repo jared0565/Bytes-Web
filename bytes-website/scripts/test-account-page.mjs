@@ -329,11 +329,21 @@ test('the verify screen accepts a recovery code: maxlength and inputmode swap', 
   assert.equal(input.getAttribute('maxlength'), '11');
   assert.equal(input.getAttribute('inputmode'), 'text');
   setRecoveryInput(input, false);
-  assert.equal(input.getAttribute('maxlength'), '6');
+  assert.equal(input.getAttribute('maxlength'), '7', 'six digits, and the space the app shows between them');
   assert.equal(input.getAttribute('inputmode'), 'numeric');
   assert.match(dash('index.html'), /id="totp-use-recovery"[^>]*>\s*Use a recovery code\s*</);
   assert.match(dash('main.js'), /setRecoveryInput\(/);
   assert.doesNotMatch(dash('main.js'), /locked for 24 hours/, 'the lock message is the server\'s');
+});
+
+// Authenticator apps show a code as "123 456". A box that stops at 6 characters cuts that to "123 45", which
+// can never be right. The server reads a code with or without the space (crm-api-worker/test/client2fa.mjs).
+test('every box for a 6-digit code has room for the space the app shows in it', () => {
+  const html = dash('index.html');
+  const lengthOf = (id) => (html.match(new RegExp(`<input\\b[^>]*\\sid="${id}"[^>]*>`))?.[0] || '').match(/\smaxlength="(\d+)"/)?.[1];
+  for (const id of ['totp-verify-input', 'totp-setup-input', 'totp-input', 'acc-enable-code', 'acc-replace-new']) assert.equal(lengthOf(id), '7', id);
+  // A guard: the boxes that also take a recovery code (xxxx-xxxx) already have the room
+  for (const id of ['mc-2fa-code', 'acc-2fa-code', 'acc-replace-old']) assert.equal(lengthOf(id), '11', id);
 });
 
 test('first admin setup shows the recovery codes before the dashboard', () => {
