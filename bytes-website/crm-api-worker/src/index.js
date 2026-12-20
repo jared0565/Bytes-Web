@@ -184,8 +184,8 @@ function base32Encode(bytes) {
     return result;
 }
 
-// A code as it was typed, down to its digits. Authenticator apps show "123 456" and people type what they
-// see: the spaces (or a hyphen) between the digits are not part of the code
+// A code as it was typed, without its spaces and hyphens. Authenticator apps show "123 456" and people type
+// what they see. Nothing else is left out: a letter or a dot in it still makes it a wrong code
 const codeDigits = (code) => String(code ?? '').replace(/[\s-]/g, '');
 
 // The time step a code matches (this step or one either side), or null

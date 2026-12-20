@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeAccountPage, downscaleImage, wireAvatarMenu, setRecoveryInput, AFTER_SIGNIN_KEY, takeAfterSigninView } from '../public/dashboard/account.js';
+import { makeAccountPage, downscaleImage, wireAvatarMenu, setRecoveryInput, wireCodeBoxes, AFTER_SIGNIN_KEY, takeAfterSigninView } from '../public/dashboard/account.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dash = (f) => readFileSync(join(here, '..', 'public', 'dashboard', f), 'utf8');
@@ -323,27 +323,70 @@ test('the menu item reads "Account settings" and opens the page; the cog is show
   assert.doesNotMatch(main, /cog\.style\.display = 'none'/);
 });
 
-test('the verify screen accepts a recovery code: maxlength and inputmode swap', () => {
+test('the verify screen accepts a recovery code: inputmode and placeholder swap', () => {
   const input = element('input');
   setRecoveryInput(input, true);
-  assert.equal(input.getAttribute('maxlength'), '11');
   assert.equal(input.getAttribute('inputmode'), 'text');
+  assert.equal(input.getAttribute('placeholder'), 'XXXX-XXXX');
   setRecoveryInput(input, false);
-  assert.equal(input.getAttribute('maxlength'), '7', 'six digits, and the space the app shows between them');
   assert.equal(input.getAttribute('inputmode'), 'numeric');
+  assert.equal(input.getAttribute('placeholder'), '000000');
+  assert.equal(input.getAttribute('maxlength'), null, 'the box is 11 wide in index.html either way; wireCodeBoxes keeps a numeric one to six digits');
   assert.match(dash('index.html'), /id="totp-use-recovery"[^>]*>\s*Use a recovery code\s*</);
   assert.match(dash('main.js'), /setRecoveryInput\(/);
   assert.doesNotMatch(dash('main.js'), /locked for 24 hours/, 'the lock message is the server\'s');
 });
 
-// Authenticator apps show a code as "123 456". A box that stops at 6 characters cuts that to "123 45", which
-// can never be right. The server reads a code with or without the space (crm-api-worker/test/client2fa.mjs).
-test('every box for a 6-digit code has room for the space the app shows in it', () => {
-  const html = dash('index.html');
-  const lengthOf = (id) => (html.match(new RegExp(`<input\\b[^>]*\\sid="${id}"[^>]*>`))?.[0] || '').match(/\smaxlength="(\d+)"/)?.[1];
-  for (const id of ['totp-verify-input', 'totp-setup-input', 'totp-input', 'acc-enable-code', 'acc-replace-new']) assert.equal(lengthOf(id), '7', id);
-  // A guard: the boxes that also take a recovery code (xxxx-xxxx) already have the room
-  for (const id of ['mc-2fa-code', 'acc-2fa-code', 'acc-replace-old']) assert.equal(lengthOf(id), '11', id);
+// Authenticator apps show a code as "123 456", and a copied code can come with spaces around it. A box that
+// stops at 6 characters cuts that before any script sees it ("123 45", which can never be right and counts as
+// a wrong code). So every code box is 11 wide, and a box for digits only is kept to six digits by a script.
+test('every code box has room for a code pasted with its spaces', () => {
+  const boxes = [...dash('index.html').matchAll(/<input\b[^>]*\sautocomplete="one-time-code"[^>]*>/g)].map(m => m[0]);
+  assert.equal(boxes.length, 8, 'the code boxes on the page');
+  for (const tag of boxes) assert.match(tag, /\smaxlength="11"/, tag);
+  assert.equal(boxes.filter(tag => /\sinputmode="numeric"/.test(tag)).length, 5, 'the boxes that take a 6-digit code only');
+});
+
+test('a box for a 6-digit code keeps the digits only, at most six; a box that also takes a recovery code is left as typed', async () => {
+  const box = (attrs) => { const el = element('input'); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
+  const digits = box({ inputmode: 'numeric', autocomplete: 'one-time-code' });
+  const either = box({ autocomplete: 'one-time-code' });
+  const asked = [];
+  wireCodeBoxes({ querySelectorAll: (sel) => { asked.push(sel); return [digits, either]; } });
+  assert.deepEqual(asked, ['input[autocomplete="one-time-code"]'], 'every code box on the page, found by what it is');
+  const typed = async (el, v) => { el.value = v; await fire(el, 'input'); return el.value; };
+  assert.equal(await typed(digits, '123 456'), '123456', 'the space the app shows');
+  assert.equal(await typed(digits, ' 123-456 '), '123456', 'pasted with spaces around it, or with a hyphen');
+  assert.equal(await typed(digits, '1 2 3 4 5 6'), '123456');
+  assert.equal(await typed(digits, '1234567'), '123456', 'a seventh digit is not kept: sent, it would count as a wrong code');
+  assert.equal(await typed(digits, '12a3'), '123');
+  assert.equal(await typed(either, '123 456'), '123 456', 'sent as typed: the server reads it');
+  assert.equal(await typed(either, 'ab23-4567'), 'ab23-4567');
+  // "Use a recovery code" turns the sign-in box into one that takes xxxx-xxxx, and back
+  setRecoveryInput(digits, true);
+  assert.equal(await typed(digits, 'ab23-4567'), 'ab23-4567');
+  setRecoveryInput(digits, false);
+  assert.equal(await typed(digits, '123 456'), '123456');
+});
+
+test('the code boxes are wired when the page starts', () => {
+  assert.ok(/^wireCodeBoxes\(document\);/m.test(dash('main.js')), 'main.js wires the code boxes as it starts');
+  assert.equal((dash('modules.js').match(/\bwireCodeBoxes\b/g) || []).length, 2, 'imported from account.js and handed to main.js');
+});
+
+test('a code typed with a space in a box that also takes recovery codes is sent whole (the server reads it)', async () => {
+  const t = page({ replies: {
+    'POST /api/account/2fa/replace/start': { ok: true, status: 200, json: { success: true, uri: 'otpauth://totp/x?secret=S', secret: 'S' } },
+    'POST /api/account/2fa/replace/confirm': { ok: true, status: 200, json: { success: true, codes: [] } },
+  } });
+  await t.byId('acc-2fa-create').click();
+  t.byId('acc-2fa-code').value = ' 123 456 ';
+  await t.byId('acc-2fa-code-submit').click();
+  assert.equal(JSON.parse(last(t, '/api/account/2fa/recovery').opts.body).code, '123 456');
+  await t.byId('acc-2fa-replace').click();
+  t.byId('acc-replace-old').value = '111 111'; t.byId('acc-replace-new').value = '222222';
+  await t.byId('acc-replace-confirm').click();
+  assert.deepEqual(JSON.parse(last(t, '/api/account/2fa/replace/confirm').opts.body), { code: '111 111', newCode: '222222' });
 });
 
 test('first admin setup shows the recovery codes before the dashboard', () => {

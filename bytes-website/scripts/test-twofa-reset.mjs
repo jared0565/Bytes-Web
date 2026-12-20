@@ -154,6 +154,18 @@ test('Reset 2FA asks for the admin\'s own code, sends the request, and shows it 
   assert.match(t.byId('mc-2fa-msg').textContent, /24 hours to approve or decline/);
 });
 
+// Authenticator apps show a code as "123 456". The box also takes a recovery code, so it is not cleaned in the
+// page: the code goes as typed, and the server reads it with or without the space
+test('a code typed with a space is sent whole', async () => {
+  const t = page({ '/api/admin/clients/c_shop/2fa-reset': answer(200, { success: true, status: 'pending', owners: 1 }) });
+  const r = makeResetRequest(t.p);
+  r.show(client());
+  await t.byId('mc-2fa-reset').click();
+  t.byId('mc-2fa-code').value = ' 123 456 ';
+  await t.byId('mc-2fa-send').click();
+  assert.deepEqual(t.calls.at(-1), { url: '/api/admin/clients/c_shop/2fa-reset', body: { code: '123 456' } });
+});
+
 test('a refused request shows the server\'s words and keeps the form', async () => {
   const t = page({ '/api/admin/clients/c_shop/2fa-reset': answer(401, { error: 'That code is not right.', field: 'code' }) });
   const r = makeResetRequest(t.p);

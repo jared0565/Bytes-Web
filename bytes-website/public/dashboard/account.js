@@ -46,14 +46,27 @@ export function wireAvatarMenu({ document }) {
     return { close: () => set(false) };
 }
 
-// The 2FA code box takes a 6-digit code, or a recovery code (xxxx-xxxx) once that is chosen. A 6-digit code
-// has room for the space the app shows in it ("123 456"); the server reads it with or without
+// The 2FA code box takes a 6-digit code, or a recovery code (xxxx-xxxx) once that is chosen. While it takes
+// digits only (inputmode="numeric"), wireCodeBoxes keeps it to six digits
 export function setRecoveryInput(input, on) {
-    input.setAttribute('maxlength', on ? '11' : '7');
     input.setAttribute('inputmode', on ? 'text' : 'numeric');
     input.setAttribute('autocomplete', on ? 'off' : 'one-time-code');
     input.setAttribute('placeholder', on ? 'XXXX-XXXX' : '000000');
     input.value = '';
+}
+
+// Every code box on the page. Authenticator apps show a code as "123 456", and a copied code can come with
+// spaces around it, so each box is 11 wide in index.html. A box for a 6-digit code only (inputmode="numeric")
+// keeps the digits, at most six: the space, and a seventh key, never leave the page as a wrong code. A box
+// that also takes a recovery code is left as typed: the server reads a 6-digit code with or without its space
+export function wireCodeBoxes(doc) {
+    for (const input of doc.querySelectorAll('input[autocomplete="one-time-code"]')) {
+        input.addEventListener('input', () => {
+            if (input.getAttribute('inputmode') !== 'numeric') return;
+            const digits = input.value.replace(/\D/g, '').slice(0, 6);
+            if (digits !== input.value) input.value = digits;
+        });
+    }
 }
 
 // "Sign in again" keeps where to come back to for 15 minutes, in localStorage: an emailed sign-in link

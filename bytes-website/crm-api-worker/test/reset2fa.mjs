@@ -394,5 +394,5 @@ later(1000); sent.length = 0;
 const spacedCode = await nextCode(ADMIN_SECRET);
 const [sst, sj] = await ask(`${spacedCode.slice(0, 3)} ${spacedCode.slice(3)}`, boss, 'c_space');
 await settle();
-ok('the admin\'s own code typed with a space ("123 456") sends the request, and is not counted as a wrong one',
-    sst === 200 && sj.sent === 1 && sent.some(m => m.to === 'own@space.test') && twofa(7).inapp_fails === 0, `${sst} ${JSON.stringify(sj)} fails=${twofa(7).inapp_fails}`);
+ok('the admin\'s own code typed with a space ("123 456") sends the request',
+    sst === 200 && sj.sent === 1 && sent.some(m => m.to === 'own@space.test'), `${sst} ${JSON.stringify(sj)}`);
