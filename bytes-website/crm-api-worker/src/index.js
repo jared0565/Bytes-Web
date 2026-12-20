@@ -206,7 +206,6 @@ async function verifyTOTPStep(base32Secret, token) {
     }
     return null;
 }
-async function verifyTOTP(base32Secret, token) { return (await verifyTOTPStep(base32Secret, token)) !== null; }
 
 function escapeHtml(str) {
     if (!str) return '';
@@ -1743,7 +1742,8 @@ app.post('/api/auth/totp', async (c) => {
     const pending = await c.env.OAUTH_TOKENS.get(pendingKey);
     if (!pending) return c.json({ error: 'Login expired. Enter your admin key again.' }, 401);
 
-    if (!(await verifyTOTP(totpSecret, String(code)))) {
+    const step = await verifyTOTPStep(totpSecret, String(code));
+    if (step === null) {
         // 5 wrong codes end this pending login: the key has to be entered again
         const p = JSON.parse(pending);
         p.fails = (p.fails || 0) + 1;
@@ -1751,6 +1751,14 @@ app.post('/api/auth/totp', async (c) => {
         await c.env.OAUTH_TOKENS.put(pendingKey, JSON.stringify(p), { expirationTtl: 300 });
         return c.json({ error: 'Invalid code. Try again.' }, 401);
     }
+    // A code works once, as at every other sign-in. This login has no user record, so the step of the last
+    // code taken is kept in its own row, and taken in one statement: the same code (or an older one) cannot
+    // finish a second key login, not even at the same moment. Not counted as a wrong code: the app shows a
+    // code for up to 30 seconds after it was used
+    await ensureAccountSchema(c.env);
+    const taken = await c.env.DB.prepare(`INSERT INTO admin_key_2fa (id, last_step) VALUES (1, ?)
+        ON CONFLICT(id) DO UPDATE SET last_step = excluded.last_step WHERE excluded.last_step > admin_key_2fa.last_step`).bind(step).run();
+    if (taken.meta.changes !== 1) return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
     await c.env.OAUTH_TOKENS.delete(pendingKey);
 
     const { role, clientId } = JSON.parse(pending);
@@ -3423,6 +3431,8 @@ async function ensureAccountSchema(env) {
         admin_email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', decided_at INTEGER)`).run();
     await env.DB.prepare('CREATE INDEX IF NOT EXISTS twofa_resets_client ON twofa_resets (client_id, created_at)').run();
     await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS twofa_resets_one_pending ON twofa_resets (client_id, user_id) WHERE status = 'pending'").run();
+    // The step of the last code the admin-key login took, in one row (migration 0007 makes the same)
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS admin_key_2fa (id INTEGER PRIMARY KEY CHECK (id = 1), last_step INTEGER NOT NULL DEFAULT 0)').run();
     accountSchemaReady = true;
 }
 async function ensureSignupColumns(env) {

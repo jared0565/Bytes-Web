@@ -70,6 +70,58 @@ r = await req('POST', '/api/auth/login', { body: { key: 'super-secret' }, origin
 r = await req('POST', '/api/auth/login', { body: { key: 'super-secret' }, origin: 'https://web.bytesfx.com', headers: { 'CF-Connecting-IP': '7.7.7.7' } }); const lj = await r.json(); ok('key login → totp step', lj.step === 'totp');
 for (let i = 0; i < 5; i++) r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.pendingId }, origin: 'https://web.bytesfx.com' });
 r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.pendingId }, origin: 'https://web.bytesfx.com' }); ok('totp pending dies after 5 wrong codes', r.status === 401 && !OT.mp.has(`totp:pending:${lj.pendingId}`));
+// H6b the code is a second factor that works once. Someone who has the admin key and has seen one code (over
+// a shoulder, or relayed by a fake page) must not be able to sign in with it after it was used, or beside it.
+// The clock stands still here, in the middle of a 30-second step, so the codes for the steps either side of
+// it (which the server also takes) are known
+{
+    const realNow = Date.now, T = Math.floor(realNow() / 30000) * 30000 + 15000, S = T / 30000 - 0.5;
+    Date.now = () => T;
+    const SECRET = 'JBSWY3DPEHPK3PXP';
+    const totpAt = async (secret, step) => {
+        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; let bits = 0, value = 0; const bytes = [];
+        for (const ch of secret) { value = (value << 5) | chars.indexOf(ch); bits += 5; if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 0xff); bits -= 8; } }
+        const counter = new Uint8Array(8); let t = step;
+        for (let i = 7; i >= 0; i--) { counter[i] = t & 0xff; t = Math.floor(t / 256); }
+        const key = await crypto.subtle.importKey('raw', new Uint8Array(bytes), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+        const h = new Uint8Array(await crypto.subtle.sign('HMAC', key, counter)); const o = h[19] & 0xf;
+        return String((((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1e6).padStart(6, '0');
+    };
+    let n = 0;
+    const keyLogin = async () => (await (await req('POST', '/api/auth/login', { body: { key: 'super-secret' }, origin: 'https://web.bytesfx.com', headers: { 'CF-Connecting-IP': `8.8.8.${++n}` } })).json()).pendingId;
+    const finish = async (pendingId, code) => { const x = await req('POST', '/api/auth/totp', { body: { code, pendingId }, origin: 'https://web.bytesfx.com' }); return [x.status, await x.json()]; };
+    const waiting = (pendingId) => JSON.parse(OT.mp.get(`totp:pending:${pendingId}`) || 'null');
+
+    // Two key logins finished at the same moment with one code (the step before this one, which is still taken)
+    const [pa, pb] = [await keyLogin(), await keyLogin()];
+    const both = await Promise.all([finish(pa, await totpAt(SECRET, S - 1)), finish(pb, await totpAt(SECRET, S - 1))]);
+    ok('key login: one code used for two logins at the same moment signs in only one', both.filter(([st, j]) => st === 200 && j.sessionToken).length === 1 && both.filter(([st, j]) => st === 401 && !j.sessionToken).length === 1, both.map(([st, j]) => `${st} ${j.error || 'in'}`).join(' | '));
+
+    const codeNow = await totpAt(SECRET, S);
+    let [st, j] = await finish(await keyLogin(), codeNow);
+    ok('key login: the right code signs in', st === 200 && j.success === true && !!j.sessionToken, `${st} ${JSON.stringify(j).slice(0, 60)}`);
+    const p2 = await keyLogin();
+    [st, j] = await finish(p2, codeNow);
+    ok('key login: the same code does not sign in a second time', st === 401 && /just used/i.test(j.error || '') && !j.sessionToken, `${st} ${JSON.stringify(j).slice(0, 80)}`);
+    ok('  it is not counted as a wrong code, and the login still waits for the next one', !!waiting(p2) && !waiting(p2).fails, JSON.stringify(waiting(p2)));
+    [st, j] = await finish(p2, `${codeNow.slice(0, 3)} ${codeNow.slice(3)}`);
+    ok('  typed with a space it is the same used code', st === 401 && /just used/i.test(j.error || ''), `${st} ${JSON.stringify(j).slice(0, 80)}`);
+    [st, j] = await finish(p2, await totpAt(SECRET, S + 1));
+    ok('  the next code signs in', st === 200 && !!j.sessionToken && !waiting(p2), `${st} ${JSON.stringify(j).slice(0, 60)}`);
+    [st, j] = await finish(await keyLogin(), codeNow);
+    ok('key login: a code from before the last one used is refused too', st === 401 && /just used/i.test(j.error || '') && !j.sessionToken, `${st} ${JSON.stringify(j).slice(0, 80)}`);
+    Date.now = realNow;
+
+    // Migration 0007 makes the same table the worker makes on first use, and can run twice
+    const { readFileSync } = await import('node:fs');
+    let sql = '';
+    try { sql = readFileSync(new URL('../../migrations/0007_key_login_code.sql', import.meta.url), 'utf8'); } catch { sql = ''; }
+    const mdb = new DatabaseSync(':memory:');
+    let applied = !!sql;
+    try { mdb.exec(sql); mdb.exec(sql); } catch { applied = false; }
+    const cols = (d) => { try { return d.prepare('PRAGMA table_info(admin_key_2fa)').all().map(c => `${c.name} ${c.type} ${c.notnull} ${c.dflt_value} ${c.pk}`).join(', '); } catch { return ''; } };
+    ok('migration 0007 applies twice and makes the table the worker makes', applied && !!cols(mdb) && cols(mdb) === cols(db), `${applied} [${cols(mdb)}] vs [${cols(db)}]`);
+}
 // OAuth: nonce + verified email
 const nonce = 'abcdefabcdefabcdef123456';
 const login = async (user, n = nonce) => { gUser = user; const st = await m.generateOAuthState('s', 'dashboard', '', n); const r = await req('GET', `/api/auth/google/callback?code=c&state=${encodeURIComponent(st)}`); return r.headers.get('location'); };
