@@ -373,7 +373,9 @@ test('Bot Mode note: a client whose model is hidden is not told about "the AI mo
     assert.doesNotMatch(cbModeNote(mode, true), /below/, `${mode}: nothing on the page is "below"`);
   }
   assert.match(cbModeNote('ai', true), /^Replies are written by an AI model\. /);
-  assert.equal(cbModeNote('ai_plus', true), cbModeNote('ai_plus', false), 'AI Plus never named the model');
+  assert.match(cbModeNote('ai_plus', true), /5,000 messages a day/);
+  // A plan does not give a bot a premium model (an admin chooses it), so a client is not told it does
+  for (const mode of ['scripted', 'ai', 'ai_plus']) assert.doesNotMatch(cbModeNote(mode, true), /premium/i, `${mode}: no premium models promised`);
   assert.equal(cbModeNote('nonsense', true), '');
 });
 

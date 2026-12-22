@@ -640,9 +640,9 @@ gitignored).
 10. **Chat limits are starting points:** the 10-message limit is a judgement, not a research figure. Review it after
     about 100 real chats (the design document says how to read the data).
 11. **Pricing section against the code** (checked 12 Oct 2026; the wording was corrected, these were left open):
-    - "Premium AI models" on Business and Enterprise: premium models are refused below AI Plus (`modelIsPremium`),
-      but nothing gives a bot one. The default model is the same on every plan, only an admin can choose another, and
-      a plan change does not set one. No test covers the refusal.
+    - Premium models are refused below AI Plus (`modelIsPremium`), and no test covers the refusal. The plans no longer
+      promise them (22 Dec 2026): the default model is the same on every plan, only an admin can choose another, and a
+      plan change does not set one.
     - "qualifies leads" on the AI bot: see the question order in §7. A bot left on the sign-up prompt asks for name and
       email only.
     - Free after the trial still gets AI email work: the questions email, the reading of replies and proposal drafts

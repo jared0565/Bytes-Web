@@ -8,7 +8,7 @@
   "modes": {
     "scripted": { "name": "Scripted", "dailyMessages": 400, "summary": "asks visitors what they need, then their name and email, timeline and budget" },
     "ai": { "name": "AI", "dailyMessages": 2000, "summary": "answers questions about your business and qualifies leads" },
-    "ai_plus": { "name": "AI Plus", "dailyMessages": 5000, "summary": "everything in AI, with premium AI models" }
+    "ai_plus": { "name": "AI Plus", "dailyMessages": 5000, "summary": "everything in AI, with our highest daily message limit" }
   },
   "chat": {
     "_comment": "Limits for one chat and one visitor, the same on every plan. Read by chatbot-api (bundled). The per-minute limit is in chatbot-api/wrangler.jsonc.",
@@ -38,7 +38,7 @@
     },
     {
       "id": "business", "name": "Business", "price": 149, "period": "month",
-      "tagline": "High volume, premium AI and a fully branded widget.",
+      "tagline": "High volume, more websites and a fully branded widget.",
       "mode": "ai_plus", "modes": ["scripted", "ai", "ai_plus"],
       "domains": 25, "leadsPerDay": null, "contacts": null,
       "aiFollowUps": true, "removeBadge": true, "whiteLabel": true
