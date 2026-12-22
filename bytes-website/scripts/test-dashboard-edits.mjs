@@ -389,7 +389,8 @@ test('websites: no text says that an empty list allows every site, or that one i
   }
   const gate = readFileSync(new URL('../../chatbot-api/src/index.ts', import.meta.url), 'utf8');
   assert.match(gate, /HOUSE_DOMAINS = \['web\.bytesfx\.com'\]/);
-  assert.match(dash('index.html'), /for="site-domains">[^\n]*web\.bytesfx\.com/);
+  assert.doesNotMatch(dash('index.html'), /site-domains/, 'so its settings have no list to fill in');
+  assert.doesNotMatch(dash('site-form.js'), /allowedDomains/, 'and a save leaves the stored one as it is');
 });
 
 test('websites: nothing is sent when the saved list did not load', async () => {

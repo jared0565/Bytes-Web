@@ -4455,7 +4455,7 @@ async function handleVerificationCron(env) {
             const captureDate = new Date(lead.timestamp);
             const elapsed = now.getTime() - captureDate.getTime();
             const isNextDayOrLater = elapsed > 12 * 60 * 60 * 1000 && now.getDate() !== captureDate.getDate();
-            if (!isNextDayOrLater) continue;
+            if (!isNextDayOrLater || elapsed > REMINDER_MAX_AGE) continue;
 
             const due = (now.getHours() >= 8 && lead.v_email_2_sent === 0) ? 'v_email_2_sent'
                 : (now.getHours() >= 18 && lead.v_email_3_sent === 0) ? 'v_email_3_sent' : null;
@@ -4479,6 +4479,10 @@ async function handleVerificationCron(env) {
         console.error('[Cron] Verification email error:', err);
     }
 }
+
+// Reminders are for new leads. Without a limit, a client who connects an email sender months later would
+// have every old lead emailed at once. Both reminders and their retries fit well inside it.
+const REMINDER_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 
 // A reminder the mail service refuses is tried again after the same waits as a campaign email
 // (DRIP_RETRY_MS), and the fifth refusal is the last. The tries are counted in two columns added here;

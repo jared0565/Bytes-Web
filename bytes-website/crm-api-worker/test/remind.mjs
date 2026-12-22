@@ -108,6 +108,16 @@ refuseWrites = false; await run();
 ok('and the reminder goes out once it can', times(12) === 1, `${times(12)} emails`);
 fresh();
 
+// ── Old leads are left alone ─────────────────────────────────────────────────
+// A client who connects an email sender months later must not have every old lead emailed at once
+clock = new RealDate(2026, 5, 24, 19, 0).getTime();
+kv.delete('mail:late'); add(20, 'late', 200); add(21, 'late', 8); add(22, 'late', 6); await run();
+kv.set('mail:late', mail()); await run(3);
+ok('a lead older than seven days is not reminded', times(20) === 0 && times(21) === 0, `${times(20)} and ${times(21)} emails`);
+ok('and nothing is written for it', lead(21).v_email_2_sent === 0 && lead(21).v_email_3_sent === 0);
+ok('a newer one still gets both reminders', times(22) === 2, `${times(22)} emails`);
+fresh();
+
 // ── Someone who confirms is left alone ───────────────────────────────────────
 add(13, 'good'); db.exec('UPDATE leads SET is_verified = 1, verification_token = NULL WHERE id = 13'); await run();
 ok('a lead who has confirmed is not reminded', times(13) === 0);

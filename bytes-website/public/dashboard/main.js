@@ -2657,7 +2657,7 @@ PM('pm-save-btn')?.addEventListener('click', async () => {
 // cbMode, servicesFill and servicesOf are declared further down, so they are passed as calls.
 const siteForm = makeSiteForm({
     document, API_BASE, MODEL_TEST_STATUS, apiFetch, choicesSaved, ensureModelCatalog, loadPlatformModels, loadSiteMail,
-    modelCostHtml, modelTestDue, populateModelSelect, salesCollect, salesFill, siteDomainList, siteHealth, siteRefreshUI,
+    modelCostHtml, modelTestDue, populateModelSelect, salesCollect, salesFill, siteHealth, siteRefreshUI,
     cbMode: (m) => cbMode(m), servicesFill: (id, list) => servicesFill(id, list), servicesOf: (id) => servicesOf(id),
     get modelCatalog() { return modelCatalog; },
 });
@@ -3483,13 +3483,7 @@ function mcExport() {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-// ─── Bytes website Settings: health, mode guidance, domains, prompt, socials preview, unsaved guard ───
-function siteDomainList() {
-    return document.getElementById('site-domains').value.split(/[\n,]+/)
-        .map(d => d.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').split(/[/?#\s]/)[0].replace(/:\d+$/, '').replace(/\.$/, ''))
-        .filter(Boolean);
-}
-
+// ─── Bytes website Settings: health, mode guidance, prompt, socials preview, unsaved guard ───
 async function siteHealth() {
     const el = document.getElementById('site-health');
     if (!el) return;
@@ -3536,13 +3530,6 @@ function siteModeChanged() {
     syncEffortSelect(document.getElementById('site-llm-effort'), document.getElementById('site-llm-model')?.value, scripted);
 }
 
-function siteDomainsCheck() {
-    const warn = document.getElementById('site-domains-warn');
-    const list = siteDomainList();
-    warn.hidden = !list.length;
-    warn.textContent = 'These websites have no effect. The website\'s chatbot answers on web.bytesfx.com and nowhere else.';
-}
-
 function sitePromptCount() {
     const ta = document.getElementById('site-prompt');
     document.getElementById('site-prompt-count').textContent = `${ta.value.length.toLocaleString('en-GB')} / 20,000 characters${ta.value.length ? '' : ' · empty uses the built-in BytesFX sales prompt'}`;
@@ -3560,15 +3547,9 @@ function siteSocialPreview() {
         : '<span class="cb-hint" style="margin:0;">No social links yet, so the footer shows only the share button.</span>';
 }
 
-function siteRefreshUI() { siteModeChanged(); siteDomainsCheck(); sitePromptCount(); siteSocialPreview(); }
+function siteRefreshUI() { siteModeChanged(); sitePromptCount(); siteSocialPreview(); }
 
 document.getElementById('site-mode')?.addEventListener('change', siteModeChanged);
-document.getElementById('site-domains')?.addEventListener('input', siteDomainsCheck);
-document.getElementById('site-domains')?.addEventListener('blur', () => {
-    const ta = document.getElementById('site-domains');
-    const cleaned = [...new Set(siteDomainList())].join('\n');
-    if (cleaned !== ta.value.trim()) { ta.value = cleaned; siteDomainsCheck(); }
-});
 document.getElementById('site-prompt')?.addEventListener('input', sitePromptCount);
 document.querySelectorAll('#site-settings-view [data-social]').forEach(i => i.addEventListener('input', siteSocialPreview));
 document.getElementById('site-prompt-template')?.addEventListener('click', () => {
@@ -3589,8 +3570,8 @@ document.getElementById('site-prompt-template')?.addEventListener('click', () =>
     const mark = (e) => { if (e.isTrusted && !e.target.closest('.btn-primary, a')) card.classList.add('cb-dirty'); };
     card.addEventListener('input', mark);
     card.addEventListener('change', mark);
-    // The two messages a save ends with. "Nothing was saved" is not one of them
-    const SITE_SAVED = /^(Website settings saved|Saved)\./;
+    // What a save that worked ends with. "Nothing was saved" is not it
+    const SITE_SAVED = /^Website settings saved\./;
     new MutationObserver(() => { if (SITE_SAVED.test(st.textContent)) { card.classList.remove('cb-dirty'); siteHealth(); } })
         .observe(st, { childList: true, characterData: true, subtree: true });
     window.addEventListener('beforeunload', (e) => { if (card.classList.contains('cb-dirty')) { e.preventDefault(); e.returnValue = ''; } });
