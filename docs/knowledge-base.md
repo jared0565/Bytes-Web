@@ -514,7 +514,9 @@ dashboard has no page for it yet. To switch it on, follow [Set up Stripe](how-to
 - A failed payment keeps the plan while Stripe retries. The plan goes to Free only when the subscription is seen to have
   ended, or is unpaid or paused. A fault or an odd answer changes nothing and logs an error.
 - The chatbot's settings follow the plan only when it changes, so a renewal keeps a mode an admin chose.
-- Deleting a client cancels their subscription first. If that fails, nothing is deleted.
+- Deleting a client closes their payment page and cancels their subscription first. If that fails, nothing is deleted.
+  Once a client has been to a real payment page, deleting them needs the live key, so keep the keys set even if payments
+  are switched off.
 - Practice keys work only for the client IDs in `STRIPE_TEST_CLIENTS`, because anyone can pay with Stripe's test card.
 
 **Chat limits** are the same on every plan. The first four are in `plans.json` under `chat`:

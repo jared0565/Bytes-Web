@@ -1302,15 +1302,11 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
     if (!clientId || clientId === HOUSE_CLIENT_ID) return c.json({ error: 'The Bytes website can\'t be deleted.' }, 400);
     let body = {}; try { body = await c.req.json(); } catch (_) {}
     if (body.confirm !== clientId) return c.json({ error: 'Type the client ID to confirm.' }, 400);
-    // Before anything is deleted: nobody may go on being charged for an account that is gone. The billing row
-    // goes at once, so Stripe's message about the cancellation finds no client to change while this runs
-    try {
-        await endBilling(c.env, clientId);
-        await c.env.DB.prepare('DELETE FROM billing WHERE client_id = ?').bind(clientId).run();
-    }
+    // Before anything is deleted: nobody may go on being charged for an account that is gone
+    try { await endBilling(c.env, clientId); }
     catch (err) {
         console.error('[Admin] Delete client: billing not ended:', clientId, err);
-        return c.json({ error: 'Could not cancel this client\'s subscription in Stripe, so nothing was deleted. Try again in a minute.' }, 502);
+        return c.json({ error: 'Could not make sure in Stripe that this client has nothing left to pay, so nothing was deleted. Try again in a minute. If it keeps happening, check that the live Stripe key is set.' }, 502);
     }
     try {
         await ensureSales(c.env);
@@ -1326,6 +1322,8 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
         // Plan and campaign settings, chatbot config and email sender, with their change history
         // (one row is kept: deleted, when, by which admin)
         counts.crm_settings = await deleteClientSettings(c.env, clientId, await changedBy(c));
+        // After the settings: with those gone, a purchase still on its way can't make this row again
+        await c.env.DB.prepare('DELETE FROM billing WHERE client_id = ?').bind(clientId).run();
         // The owners, found before their sign-in keys are deleted below (they are found through those keys)
         await ensureAccountSchema(c.env);
         const owners = await clientOwnerIds(c.env, clientId);
@@ -1557,9 +1555,9 @@ let billingReady = false;
 async function ensureBilling(env) {
     if (billingReady) return;
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS billing (
-        client_id TEXT NOT NULL, live INTEGER NOT NULL, customer_id TEXT NOT NULL, checkout_id TEXT,
+        client_id TEXT NOT NULL, live INTEGER NOT NULL, customer_id TEXT, checkout_id TEXT,
         subscription_id TEXT, status TEXT, plan TEXT, period_end INTEGER DEFAULT 0, cancel_at INTEGER DEFAULT 0,
-        claim TEXT, pending INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, PRIMARY KEY (client_id, live))`).run();
+        claim TEXT, pending INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, closing_at INTEGER DEFAULT 0, PRIMARY KEY (client_id, live))`).run();
     await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_billing_customer ON billing (customer_id)').run();
     billingReady = true;
 }
@@ -1569,17 +1567,23 @@ async function billingRow(env, clientId) {
     await ensureBilling(env);
     return env.DB.prepare('SELECT * FROM billing WHERE client_id = ? AND live = ?').bind(clientId, paymentsMode(env) ?? 1).first();
 }
+// A client being deleted: their row is marked before Stripe is asked to cancel, and goes with their settings.
+// Until then nobody can be given a payment page, and Stripe's messages about the cancellation change nothing. A
+// mark left by a run that died counts for 15 minutes; the daily check then puts right what it held up.
+const closingSince = () => Date.now() - 15 * 60 * 1000;
 const allSubscriptions = async (env, customer) => (await stripe(env, 'GET', '/subscriptions', { customer, status: 'all', limit: '100' })).data || [];
 
-// Makes a client's plan what their subscription pays for. Returns the row, or null when the client is gone.
+// Makes a client's plan what their subscription pays for. Returns the row, or null when the client is gone
+// or being deleted.
 // Readers can overlap, so each one marks the row before it asks Stripe and writes only while the mark is still
 // its own: the last to ask has the newest answer. `pending` is set in the same write as the plan and cleared
 // once the client's settings follow, so a run that stops between the two is finished by the next.
 async function syncBilling(env, { client_id: clientId, live }, attempt = 1) {
     await ensureBilling(env);
     const claim = crypto.randomUUID();
-    const row = await env.DB.prepare('UPDATE billing SET claim = ? WHERE client_id = ? AND live = ? RETURNING *').bind(claim, clientId, live).first();
+    const row = await env.DB.prepare('UPDATE billing SET claim = ? WHERE client_id = ? AND live = ? AND closing_at < ? RETURNING *').bind(claim, clientId, live, closingSince()).first();
     if (!row) return null;
+    if (!row.customer_id) return row; // never got as far as Stripe
     const { sub, plan, problem } = readSubscriptions(await allSubscriptions(env, row.customer_id), row, SOLD_ORDER);
     if (problem) console.error('[Billing] Look at this client in Stripe:', clientId, problem);
     if (!sub) return row;
@@ -1614,14 +1618,28 @@ async function closeCheckout(env, id) {
     catch (err) { if ((await look())?.status === 'open') throw err; }
 }
 
-// Before a client is deleted: closes their payment page and cancels every subscription. Throws if it can't,
-// or if they are being charged and there is no key to stop it with.
+// Before a client is deleted: marks them as closing, then closes their payment page and cancels every
+// subscription. Throws if it can't. A client who has been to a real payment page can only be deleted with the
+// live key: what is recorded here may be behind, so only Stripe can say that they have nothing to pay.
 async function endBilling(env, clientId) {
     await ensureBilling(env);
+    const mode = paymentsMode(env);
+    if (mode !== null) {
+        await env.DB.prepare('INSERT INTO billing (client_id, live, closing_at) VALUES (?, ?, ?) ON CONFLICT(client_id, live) DO UPDATE SET closing_at = excluded.closing_at')
+            .bind(clientId, mode, Date.now()).run();
+    }
+    try { await stopBilling(env, clientId, mode); }
+    catch (err) {
+        await env.DB.prepare('UPDATE billing SET closing_at = 0 WHERE client_id = ?').bind(clientId).run().catch(() => {});
+        throw err;
+    }
+}
+async function stopBilling(env, clientId, mode) {
     const { results } = await env.DB.prepare('SELECT * FROM billing WHERE client_id = ?').bind(clientId).all();
     for (const row of results || []) {
-        if (row.live !== paymentsMode(env)) {
-            if (row.live && LIVE.has(row.status)) throw new Error('Billing: a subscription is running and there is no live key');
+        if (!row.customer_id) continue;
+        if (row.live !== mode) {
+            if (row.live) throw new Error('Billing: the live key is needed to check that nothing is left to pay');
             continue;
         }
         await closeCheckout(env, row.checkout_id);
@@ -1634,7 +1652,7 @@ async function reconcileBilling(env) {
     const live = paymentsMode(env);
     if (live === null) return;
     await ensureBilling(env);
-    const { results } = await env.DB.prepare('SELECT client_id, live FROM billing WHERE live = ? ORDER BY updated_at').bind(live).all();
+    const { results } = await env.DB.prepare('SELECT client_id, live FROM billing WHERE live = ? AND customer_id IS NOT NULL ORDER BY updated_at').bind(live).all();
     let failedInARow = 0;
     for (const row of results || []) {
         try { await syncBilling(env, row); failedInARow = 0; }
@@ -1668,7 +1686,7 @@ app.get('/api/billing', requireAuth, async (c) => {
     const { plan } = await getPlanStatus(c.env, user.clientId);
     return c.json({
         selling: sellingTo(c.env, user.clientId), plan, subscribed: LIVE.has(row?.status), status: row?.status || '',
-        periodEnd: row?.period_end || 0, cancelAt: row?.cancel_at || 0, manage: !!row,
+        periodEnd: row?.period_end || 0, cancelAt: row?.cancel_at || 0, manage: !!row?.customer_id,
     });
 });
 
@@ -1682,11 +1700,15 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
     const plan = SOLD_PLANS.find(p => p.id === body?.plan);
     if (!plan) return c.json({ error: 'Choose a plan.' }, 400);
     if (await overIpLimit(c, `checkout:${clientId}`, 20, 600)) return c.json({ error: 'Too many tries. Wait 10 minutes and try again.' }, 429);
-    const live = paymentsMode(env);
+    const live = paymentsMode(env), closed = () => c.json({ error: 'This account is being closed.' }, 409);
     try {
         // The last payment page is closed before their subscriptions are read: one paid a moment ago shows up
         let row = await billingRow(env, clientId);
-        if (row) { await closeCheckout(env, row.checkout_id); row = await syncBilling(env, row); }
+        if (row) {
+            await closeCheckout(env, row.checkout_id);
+            row = await syncBilling(env, row);
+            if (!row) return closed();
+        }
         if (LIVE.has(row?.status)) return c.json({ error: 'You already have a subscription. Use Manage billing to change it.', manage: true }, 409);
         if ((await getPlanStatus(env, clientId)).plan !== 'free') return c.json({ error: 'BytesFX looks after your plan. Contact us to change it.' }, 409);
         const price = await priceFor(env, plan);
@@ -1694,11 +1716,13 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
             console.error('[Billing] Stripe\'s price does not match plans.json, so it cannot be sold:', plan.id);
             return c.json({ error: 'This plan can\'t be bought right now. Please contact us.' }, 503);
         }
-        if (!row) {
+        if (!row?.customer_id) {
             const email = (await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(user.userId ?? 0).first())?.email || '';
             const customer = await stripe(env, 'POST', '/customers', { ...(email ? { email } : {}), 'metadata[client_id]': clientId }, `customer:${clientId}`);
-            await env.DB.prepare('INSERT INTO billing (client_id, live, customer_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(client_id, live) DO NOTHING').bind(clientId, live, customer.id, Date.now()).run();
+            await env.DB.prepare(`INSERT INTO billing (client_id, live, customer_id, updated_at) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM crm_settings WHERE client_id = ?)
+                ON CONFLICT(client_id, live) DO UPDATE SET customer_id = excluded.customer_id WHERE billing.customer_id IS NULL`).bind(clientId, live, customer.id, Date.now(), clientId).run();
             row = await billingRow(env, clientId);
+            if (!row?.customer_id) return closed();
         }
         const session = await stripe(env, 'POST', '/checkout/sessions', {
             mode: 'subscription', customer: row.customer_id, client_reference_id: clientId,
@@ -1707,9 +1731,9 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
             'payment_method_types[0]': 'card', 'consent_collection[terms_of_service]': 'required',
             success_url: backToDashboard(env, 'done'), cancel_url: backToDashboard(env, 'cancelled'),
         });
-        // Two tabs at once: only one of them gets to keep its page
-        const kept = await env.DB.prepare("UPDATE billing SET checkout_id = ? WHERE client_id = ? AND live = ? AND COALESCE(checkout_id, '') = ?")
-            .bind(session.id, clientId, live, row.checkout_id || '').run();
+        // Two tabs at once: only one of them gets to keep its page. A client being deleted gets none
+        const kept = await env.DB.prepare("UPDATE billing SET checkout_id = ? WHERE client_id = ? AND live = ? AND COALESCE(checkout_id, '') = ? AND closing_at < ?")
+            .bind(session.id, clientId, live, row.checkout_id || '', closingSince()).run();
         if (!kept.meta?.changes) {
             await closeCheckout(env, session.id);
             return c.json({ error: 'A payment page was just opened in another tab. Use that one, or try again.' }, 409);
@@ -1724,7 +1748,7 @@ app.post('/api/billing/portal', requireAuth, async (c) => {
     const user = payingClient(c);
     if (!user) return c.json({ error: 'Clients only' }, 403);
     const row = paymentsMode(c.env) === null ? null : await billingRow(c.env, user.clientId);
-    if (!row) return c.json({ error: 'You have no billing to manage yet.' }, 409);
+    if (!row?.customer_id) return c.json({ error: 'You have no billing to manage yet.' }, 409);
     try { return c.json({ url: (await stripe(c.env, 'POST', '/billing_portal/sessions', { customer: row.customer_id, return_url: backToDashboard(c.env, 'back') })).url }); }
     catch (err) { return stripeDown(c, err); }
 });

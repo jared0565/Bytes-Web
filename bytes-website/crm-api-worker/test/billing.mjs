@@ -422,6 +422,50 @@ ok('deleting a client cancels their subscription and closes an open payment page
 await hook('customer.subscription.deleted', { customer: c3 });
 ok('a late message does not bring them back', !planOf('missed') && !kv.has('client:missed'));
 
+// A payment page nobody has paid yet, and the live key gone: it can't be closed, so the client stays
+const cOpen = await joined('openpage');
+for (const [label, e] of [['no key', base], ['a practice key', { ...ON, PAYMENTS: 'test', STRIPE_SECRET_KEY: TEST_KEY }]]) {
+    env = e;
+    [st] = await call('admin', 'DELETE', '/api/admin/clients/openpage', { confirm: 'openpage' });
+    ok(`with ${label}, a client who has been to the payment page is not deleted`, st === 502 && planOf('openpage') === 'free' && !!cfgOf('openpage'), st);
+}
+env = ON;
+S.fail = c => c.path === '/subscriptions';
+[st] = await call('admin', 'DELETE', '/api/admin/clients/openpage', { confirm: 'openpage' });
+S.fail = null;
+sub('sub_o', cOpen, 'starter');
+await changed(cOpen);
+ok('after a delete that was refused, their payments count again', st === 502 && planOf('openpage') === 'starter', `${st} ${planOf('openpage')}`);
+let crossed = 0;
+// A client deleted while they are buying: whatever the timing, no page is left that could be paid
+for (const [label, path, before] of [['a first purchase, before their customer is made', '/prices', false], ['a first purchase, as the page is made', '/checkout/sessions', false], ['a later purchase, as the page is made', '/checkout/sessions', true]]) {
+    const id = `cross${++crossed}`;
+    client(id);
+    if (before) await buy(id);
+    let go, there;
+    const wait = new Promise(r => { go = r; }), arrived = new Promise(r => { there = r; });
+    S.gate = async (c) => { if (c.path === path) { S.gate = null; there(); await wait; } };
+    const buying = buy(id);
+    await arrived;
+    [st] = await call('admin', 'DELETE', `/api/admin/clients/${id}`, { confirm: id });
+    go();
+    const [bought, answer] = await buying;
+    const open = [...S.sessions.values()].filter(x => x.status === 'open' && S.calls.some(c => c.path === '/checkout/sessions' && c.form.client_reference_id === id && c.form.customer === x.customer));
+    ok(`deleting a client during ${label}, leaves nothing to pay`, st === 200 && bought !== 200 && !answer.url && !open.length && !row(id) && !planOf(id), `${st} ${bought} open:${open.length} ${JSON.stringify(row(id))}`);
+}
+// The same, finishing while the delete is half done
+{
+    client('halfway'); await buy('halfway');
+    let go, there, done;
+    const wait = new Promise(r => { go = r; }), arrived = new Promise(r => { there = r; });
+    S.gate = async (c) => { if (c.path === '/checkout/sessions') { S.gate = null; there(); await wait; } };
+    const buying = buy('halfway');
+    await arrived;
+    onRun = async (sql) => { if (/^DELETE FROM lead_messages/.test(sql)) { onRun = null; go(); done = await buying; } };
+    [st] = await call('admin', 'DELETE', '/api/admin/clients/halfway', { confirm: 'halfway' });
+    onRun = null;
+    ok('nor when the purchase finishes while the delete is half done', st === 200 && done?.[0] === 409 && !done[1].url && [...S.sessions.values()].at(-1).status === 'expired', `${st} ${done?.[0]} ${[...S.sessions.values()].at(-1).status}`);
+}
 // Cancelling makes Stripe send its message while the rest of the client is still being deleted
 let lookups = -1, sent = null;
 onRun = async (sql) => { if (/^DELETE FROM lead_messages/.test(sql)) { onRun = null; S.calls.length = 0; sent = await hook('customer.subscription.deleted', { customer: cAll }); lookups = S.calls.length; } };
