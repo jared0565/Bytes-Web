@@ -11,6 +11,7 @@ export function makeSiteForm(page) {
 
     // True once the website form holds its saved values (see the save handler)
     let siteFormLoaded = false;
+    const hasEdits = () => !!document.getElementById('site-card')?.classList.contains('cb-dirty');
 
     async function loadSiteSettings() {
         loadPlatformModels();
@@ -28,6 +29,9 @@ export function makeSiteForm(page) {
             ]);
             if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
             const d = await res.json();
+            // Coming back to this page, or Refresh, loads it again: changes not saved yet stay. Not on the first
+            // load, or a half-typed field would stand in for settings that were never shown
+            if (siteFormLoaded && hasEdits()) { status.textContent = ''; return; }
             document.getElementById('site-company-name').value = d.companyName || '';
             document.getElementById('site-mode').value = cbMode(d.mode);
             servicesFill('site-services', d.services);

@@ -1357,7 +1357,7 @@ function mcbRefreshUI() {
     const note = mcbEl('config-domains-note');
     note.classList.toggle('cb-warn', lim !== -1 && list.length > lim);
     note.textContent = !list.length
-        ? 'No website yet: the bot only works in the dashboard preview. The first website it\'s installed on is saved here automatically (the owner is emailed).'
+        ? 'No website yet: the bot answers only in the dashboard preview. Add the client\'s website here to put it live.'
         : `${list.length} domain${list.length === 1 ? '' : 's'}${lim === -1 ? '' : ` of ${lim} on this plan`}. Only these sites can use the bot${lim !== -1 && list.length > lim ? '. Over the plan limit: the client won\'t be able to add more until they upgrade.' : '.'}`;
     // Install code + test link
     const safeId = (MCB.cid || '').replace(/[^a-z0-9_\-]/gi, '');
@@ -2599,6 +2599,8 @@ async function loadPlatformModels(fresh = false) {
         const res = await apiFetch(`${API_BASE}/api/admin/models`);
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
         const d = await res.json();
+        // Loaded again on every visit to the page: changes not saved yet stay (`fresh` is the load after a save)
+        if (!fresh && PM('pm-card').classList.contains('cb-dirty')) return;
         for (const key of ['chatDefault', 'emailDefault']) {
             const sel = PM(PM_SELECTS[key]);
             populateModelSelect(sel, d[key] || '');
@@ -2671,6 +2673,7 @@ siteForm.wireSiteSave();
 
 // ─── Website email sender (Settings): mail:default, with the server-secret and agency fallbacks ───
 let siteMailSavedKey = false;
+let siteMailLoaded = false; // the form holds the saved sender: before that, a save would replace it with an empty one
 const SM = (id) => document.getElementById(id);
 
 function siteMailProviderUI() {
@@ -2695,13 +2698,15 @@ function siteMailSource(d) {
     el.innerHTML = `<span class="cb-stat-dot" aria-hidden="true"></span><span>${text}</span>`;
 }
 
-async function loadSiteMail() {
+async function loadSiteMail(saved = false) {
     const st = SM('site-mail-status');
     if (!st) return;
     try {
         const res = await apiFetch(`${API_BASE}/api/mail-settings?site=1`);
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
         const d = await res.json();
+        // Changes not saved yet stay when the page is opened again (`saved` is the load after a save)
+        if (!saved && siteMailLoaded && SM('site-mail-card').classList.contains('cb-dirty')) return;
         SM('site-mail-provider').value = ['resend', 'sendgrid', 'mailgun'].includes(d.provider) ? d.provider : '';
         SM('site-mail-from-name').value = d.fromName || '';
         SM('site-mail-from-email').value = d.fromEmail || '';
@@ -2711,6 +2716,7 @@ async function loadSiteMail() {
         SM('site-mail-key-hint').textContent = d.apiKey ? `A key ending in ${d.apiKey.replace(/^•+/, '')} is saved. Leave this empty to keep it.` : (d._secretKey ? 'A Resend key is also saved as a server secret; it is used when no sender is saved here.' : '');
         siteMailSource(d);
         siteMailProviderUI();
+        siteMailLoaded = true;
         SM('site-mail-card').classList.remove('cb-dirty');
         st.textContent = '';
     } catch (e) {
@@ -2728,6 +2734,7 @@ SM('site-mail-save')?.addEventListener('click', async () => {
     const fromEmail = SM('site-mail-from-email').value.trim();
     const apiKey = SM('site-mail-api-key').value.trim();
     const fail = (msg, el) => { st.textContent = msg; st.style.color = 'var(--error)'; el?.focus(); };
+    if (!siteMailLoaded) return fail('Not saved: the email sender has not loaded. Press Refresh Data and try again.');
     if (provider) {
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(fromEmail)) return fail('Enter the From email, on a domain verified with the provider.', SM('site-mail-from-email'));
         if (!apiKey && !siteMailSavedKey) return fail('Paste the API key.', SM('site-mail-api-key'));
@@ -2741,7 +2748,7 @@ SM('site-mail-save')?.addEventListener('click', async () => {
     try {
         const res = await apiFetch(`${API_BASE}/api/mail-settings?site=1`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
-        await loadSiteMail();
+        await loadSiteMail(true);
         st.textContent = provider ? '✓ Email sender saved. Send a test email to check it.' : '✓ Saved. Website emails now use the fallback sender.';
         st.style.color = 'var(--success)';
         siteHealth();
@@ -2765,7 +2772,7 @@ SM('site-mail-test')?.addEventListener('click', async () => {
         st.textContent = `Test failed: ${e.message}`; st.style.color = 'var(--error)';
     } finally { btn.disabled = false; }
 });
-window.addEventListener('beforeunload', (e) => { if (SM('site-mail-card')?.classList.contains('cb-dirty')) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', (e) => { if (['site-mail-card', 'pm-card'].some(id => SM(id)?.classList.contains('cb-dirty'))) { e.preventDefault(); e.returnValue = ''; } });
 
 // ─── Chat Logs: conversations inbox ───────────────────────────────────────────
 // /api/conversations groups messages into conversations (30-min inactivity rule), links captured
@@ -3532,11 +3539,8 @@ function siteModeChanged() {
 function siteDomainsCheck() {
     const warn = document.getElementById('site-domains-warn');
     const list = siteDomainList();
-    if (!list.length) { warn.hidden = true; return; }
-    const covers = (host) => list.some(d => d.startsWith('*.') ? (host === d.slice(2) || host.endsWith('.' + d.slice(2))) : (host === d || host === 'www.' + d));
-    const missing = ['bytesfx.com', 'www.bytesfx.com'].filter(h => !covers(h));
-    warn.hidden = false;
-    warn.textContent = `With a list set, the chatbot only answers on these domains (web.bytesfx.com always works).${missing.length ? ` Not covered: ${missing.join(', ')}. Add *.bytesfx.com to include every subdomain.` : ''}`;
+    warn.hidden = !list.length;
+    warn.textContent = 'These websites have no effect. The website\'s chatbot answers on web.bytesfx.com and nowhere else.';
 }
 
 function sitePromptCount() {
@@ -3585,7 +3589,9 @@ document.getElementById('site-prompt-template')?.addEventListener('click', () =>
     const mark = (e) => { if (e.isTrusted && !e.target.closest('.btn-primary, a')) card.classList.add('cb-dirty'); };
     card.addEventListener('input', mark);
     card.addEventListener('change', mark);
-    new MutationObserver(() => { if (/saved/i.test(st.textContent) && !/fail/i.test(st.textContent)) { card.classList.remove('cb-dirty'); siteHealth(); } })
+    // The two messages a save ends with. "Nothing was saved" is not one of them
+    const SITE_SAVED = /^(Website settings saved|Saved)\./;
+    new MutationObserver(() => { if (SITE_SAVED.test(st.textContent)) { card.classList.remove('cb-dirty'); siteHealth(); } })
         .observe(st, { childList: true, characterData: true, subtree: true });
     window.addEventListener('beforeunload', (e) => { if (card.classList.contains('cb-dirty')) { e.preventDefault(); e.returnValue = ''; } });
 })();
