@@ -105,6 +105,7 @@ const clientForms = (extra = {}) => {
   const out = makeClientForms(p.scope);
   out.wireChatbotSave();
   out.wireCampaignSave();
+  out.wireMailSave();
   return { out, ...p };
 };
 
@@ -125,6 +126,79 @@ test('Chatbot settings (client): nothing is saved when the settings did not load
   await p.byId('settings-save-campaign-btn').listeners.click();
   assert.deepEqual(p.posts, [], 'empty follow-up settings are not posted');
 });
+
+// An empty email form saved over a working sender stopped every email the client sends
+test('Email sender (client): saving works after a good load, and not after a failed one', async () => {
+  let p = clientForms();
+  await p.out.loadChatbotView();
+  p.byId('settings-mail-provider').value = 'resend';
+  await p.byId('settings-save-mail-btn').listeners.click();
+  assert.deepEqual(p.posts.map(x => [x.url, x.body.provider]), [['/api/mail-settings', 'resend']]);
+
+  p = clientForms();
+  p.state.fail = ['/api/mail-settings'];
+  await p.out.loadChatbotView();
+  await p.byId('settings-save-mail-btn').listeners.click();
+  assert.deepEqual(p.posts, []);
+  assert.match(p.byId('settings-mail-status').textContent, /^Not saved/);
+});
+
+test('Chatbot page (client): what did not load is named, and Try again clears it', async () => {
+  const p = clientForms();
+  p.state.fail = ['/api/mail-settings', '/api/config'];
+  await p.out.loadChatbotView();
+  assert.equal(p.byId('cb-load-error').hidden, false);
+  assert.match(p.byId('cb-load-error-text').textContent, /^Couldn't load your chatbot settings and your email sender\. /);
+  p.state.fail = [];
+  await p.out.loadChatbotView();
+  assert.equal(p.byId('cb-load-error').hidden, true);
+  // The first request failing means none of it is known
+  const q = clientForms();
+  q.state.fail = ['/api/installations'];
+  await q.out.loadChatbotView();
+  assert.equal(q.out.isLoaded('websites'), false);
+  assert.match(q.byId('cb-load-error-text').textContent, /your websites and plan, your chatbot settings, your campaign settings and your email sender/);
+});
+
+// Leaving the page and coming back loads it again, which used to replace what was typed and not saved
+test('Chatbot page (client): unsaved changes are still there after leaving the page and coming back', async () => {
+  const filled = [];
+  const p = clientForms({
+    populateChatbotSettings: () => filled.push('chatbot'), populateCampaignSettings: () => filled.push('campaign'),
+    populateMailSettings: () => filled.push('mail'), salesFill: async () => { filled.push('sales'); },
+  });
+  const dirty = (card, on) => { p.byId(card).classList.contains = () => on; };
+  // Typed before anything had loaded: the saved values must still be shown, or a save would wipe them
+  dirty('chatbot-settings-card', true);
+  await p.out.loadChatbotView();
+  assert.deepEqual(filled.sort(), ['campaign', 'chatbot', 'mail', 'sales']);
+  for (const [card, kept] of [['chatbot-settings-card', ['chatbot']], ['cb-campaigns', ['campaign', 'sales']], ['cb-email', ['mail']]]) {
+    for (const c of ['chatbot-settings-card', 'cb-campaigns', 'cb-email']) dirty(c, c === card);
+    filled.length = 0;
+    await p.out.loadChatbotView();
+    assert.deepEqual(filled.sort(), ['campaign', 'chatbot', 'mail', 'sales'].filter(x => !kept.includes(x)), card);
+  }
+});
+
+// The campaigns card is filled by two requests and has one "Unsaved changes" mark
+for (const [failed, filledNow] of [['/api/config', 'sales'], ['/api/crm-settings', 'campaign']]) {
+  test(`Campaign settings (client): Try again after ${failed} failed keeps the changes made in the other half, and their mark`, async () => {
+    const filled = [];
+    let marked = false;
+    const p = clientForms({
+      populateCampaignSettings: () => { filled.push('campaign'); marked = false; }, // as the page's own does
+      salesFill: async () => { filled.push('sales'); },
+    });
+    p.byId('cb-campaigns').classList = { contains: () => marked, add: () => { marked = true; }, remove: () => { marked = false; } };
+    p.state.fail = [failed];
+    await p.out.loadChatbotView();
+    filled.length = 0; marked = true; p.state.fail = [];
+    await p.out.loadChatbotView();
+    await new Promise(r => setTimeout(r));
+    assert.deepEqual(filled, [filledNow]);
+    assert.equal(marked, true);
+  });
+}
 
 // The save is merged into what is stored, so a field left out keeps its old value. A custom branding
 // field the owner empties must be sent empty, or the old name, colour or avatar stays on the widget

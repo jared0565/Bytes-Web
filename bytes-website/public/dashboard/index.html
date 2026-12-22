@@ -673,6 +673,9 @@
             <section id="chatbot-view" class="view hidden">
                 <div class="settings-layout">
 
+                    <!-- Shown when part of this page did not load -->
+                    <div class="ld-error" id="cb-load-error" role="alert" hidden><span id="cb-load-error-text"></span><button type="button" class="cl-btn" id="cb-load-retry">Try again</button></div>
+
                     <!-- Health at a glance -->
                     <div class="cb-status" id="cb-status" aria-live="polite"></div>
                     <nav class="cb-nav" aria-label="Chatbot sections">
@@ -1420,9 +1423,12 @@
         style="position: fixed; inset: 0; background: rgba(0,0,0,0.8); z-index: 1000; display: flex; align-items: center; justify-content: center;">
         <div class="modal-content glass-panel"
             style="max-width: 800px; width: 90%; max-height: 90vh; overflow-y: auto; padding: 2rem;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
-                <h2 style="margin: 0;">Email Sequence Campaign</h2>
-                <div style="display: flex; align-items: center; gap: 1rem;">
+            <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem 1rem; margin-bottom: 1.5rem;">
+                <div style="min-width: 0;">
+                    <h2 style="margin: 0;">Email Sequence Campaign</h2>
+                    <p id="sequence-lead" style="margin: 0.25rem 0 0; font-size: 0.85rem; color: var(--text-secondary); overflow-wrap: anywhere;"></p>
+                </div>
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1rem;">
                     <!-- Campaign Type Toggle -->
                     <div class="campaign-toggle" style="display: flex; background: rgba(0,0,0,0.3); border-radius: 8px; padding: 0.25rem;">
                         <button id="toggle-ai" class="btn btn-sm active" style="padding: 0.25rem 0.75rem; border-radius: 6px; font-size: 0.8rem; background: var(--accent-color); color: white; border: none; cursor: pointer;">✨ AI Auto <span id="toggle-ai-lock" style="display:none;font-size:0.7rem;opacity:0.8;">🔒</span></button>
@@ -1545,8 +1551,8 @@
         <p class="sg-note">You can open this again any time from Setup guide in the menu.</p>
     </dialog>
 
-    <script type="module" src="modules.js?v=6"></script>
-    <script defer src="main.js?v=13"></script>
+    <script type="module" src="modules.js?v=7"></script>
+    <script defer src="main.js?v=14"></script>
 
     <!-- Starfield background — mirrors home page for brand consistency -->
     <script src="stars.js"></script>
