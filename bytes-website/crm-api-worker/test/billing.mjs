@@ -14,7 +14,7 @@ const price = (plan, amount, over = {}) => ({
     id: `price_${plan}`, object: 'price', lookup_key: `bytesfx_${plan}_monthly`, unit_amount: amount, currency: 'usd', active: true,
     type: 'recurring', recurring: { interval: 'month', interval_count: 1 }, metadata: { plan }, livemode: true, ...over,
 });
-const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {} };
+const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set() };
 const resetPrices = () => { S.prices = { starter: price('starter', 2900), pro: price('pro', 7900), business: price('business', 14900) }; };
 resetPrices();
 const sub = (id, customer, plan, status = 'active') => S.subs.set(id, {
@@ -38,6 +38,7 @@ globalThis.fetch = async (url, init = {}) => {
     }
     if (method === 'POST' && path === '/customers') return J({ id: `cus_${++S.customers}`, object: 'customer' });
     if (method === 'GET' && path === '/subscriptions') {
+        if (S.gone.has(u.searchParams.get('customer'))) return missing('customer');
         const all = u.searchParams.get('status') === 'all';
         const data = [...S.subs.values()].filter(s => s.customer === u.searchParams.get('customer') && (all || s.status !== 'canceled')).map(s => structuredClone(s));
         if (!S.oldestFirst) data.reverse();
@@ -77,7 +78,7 @@ CREATE TABLE leads (id INTEGER PRIMARY KEY, client_id TEXT, name TEXT, email TEX
 CREATE TABLE email_sequences (id INTEGER PRIMARY KEY, lead_id INTEGER, client_id TEXT, email_number INTEGER, subject TEXT, body TEXT, status TEXT, scheduled_for INTEGER);
 CREATE TABLE chat_logs (id INTEGER PRIMARY KEY, client_id TEXT, user_message TEXT, bot_response TEXT, timestamp INTEGER, session_id TEXT);
 CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, social_id TEXT UNIQUE, provider TEXT, email TEXT UNIQUE, name TEXT, picture TEXT, created_at INTEGER);`);
-let onSql = null;
+let onSql = null, onRun = null;
 const prep = (sql) => {
     let a = [];
     onSql?.(sql);
@@ -85,7 +86,7 @@ const prep = (sql) => {
         bind: (...x) => { a = x; return o; },
         all: async () => ({ results: db.prepare(sql).all(...a) }),
         first: async () => db.prepare(sql).get(...a) ?? null,
-        run: async () => { const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
+        run: async () => { await onRun?.(sql); const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
     };
     return o;
 };
@@ -378,6 +379,26 @@ await check();
 S.fail = null;
 ok('Stripe being down takes no plan away', planOf('missed') === 'starter');
 
+// Clients whose own lookup always fails come first in line, as they are never brought up to date
+for (const id of ['lost1', 'lost2', 'lost3']) { S.gone.add(await joined(id)); db.prepare('UPDATE billing SET updated_at = 0 WHERE client_id = ?').run(id); }
+const cBehind = await joined('behind');
+sub('sub_b', cBehind, 'pro');
+await check();
+ok('clients Stripe does not know do not stop the check for the rest', planOf('behind') === 'pro', planOf('behind'));
+S.fail = c => c.path === '/subscriptions'; S.calls.length = 0;
+await check();
+S.fail = null;
+ok('but it gives up early when Stripe itself is down', S.calls.length === 3, S.calls.length);
+
+// ── A first purchase, as Stripe sends it: four messages at once ──────────────
+const cAll = await joined('burst', 'free', {}, now + 5 * DAY);
+sub('sub_all', cAll, 'pro');
+const burst = await Promise.all([
+    hook('checkout.session.completed', { customer: cAll, client_reference_id: 'burst' }), hook('customer.subscription.created', { customer: cAll }),
+    hook('customer.subscription.updated', { customer: cAll }), hook('invoice.paid', { customer: cAll }),
+]);
+ok('all four are accepted and leave the plan on, finished', burst.join() === '200,200,200,200' && planOf('burst') === 'pro' && cfgOf('burst').mode === 'ai' && row('burst').pending === 0, `${burst} ${planOf('burst')} ${row('burst')?.pending}`);
+
 // ── Admins ───────────────────────────────────────────────────────────────────
 [st, j] = await call('admin', 'POST', '/api/admin/clients/missed/plan', { plan: 'pro' });
 ok('an admin cannot change the plan of a paying client, and is told where to', st === 409 && planOf('missed') === 'starter' && j.error.includes('https://dashboard.stripe.com/subscriptions/sub_m'), `${st} ${j.error}`);
@@ -400,6 +421,14 @@ if (row('missed')) db.exec("UPDATE billing SET checkout_id = 'cs_open' WHERE cli
 ok('deleting a client cancels their subscription and closes an open payment page', st === 200 && S.subs.get('sub_m').status === 'canceled' && S.sessions.get('cs_open').status === 'expired' && !planOf('missed') && !row('missed'), `${st} ${S.subs.get('sub_m').status}`);
 await hook('customer.subscription.deleted', { customer: c3 });
 ok('a late message does not bring them back', !planOf('missed') && !kv.has('client:missed'));
+
+// Cancelling makes Stripe send its message while the rest of the client is still being deleted
+let lookups = -1, sent = null;
+onRun = async (sql) => { if (/^DELETE FROM lead_messages/.test(sql)) { onRun = null; S.calls.length = 0; sent = await hook('customer.subscription.deleted', { customer: cAll }); lookups = S.calls.length; } };
+[st] = await call('admin', 'DELETE', '/api/admin/clients/burst', { confirm: 'burst' });
+onRun = null;
+const left = db.prepare("SELECT field, new_value FROM settings_history WHERE client_id = 'burst'").all();
+ok('the message about the cancellation finds nothing to do during a delete', st === 200 && sent === 200 && lookups === 0 && !kv.has('client:burst') && !planOf('burst') && left.length === 1 && left[0].field === 'client', `${st} ${sent} ${lookups} ${JSON.stringify(left)}`);
 
 // ── Practice ─────────────────────────────────────────────────────────────────
 env = { ...ON, PAYMENTS: 'test', STRIPE_SECRET_KEY: TEST_KEY, STRIPE_TEST_CLIENTS: 'try1, try2' };

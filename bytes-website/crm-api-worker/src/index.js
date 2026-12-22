@@ -1302,8 +1302,12 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
     if (!clientId || clientId === HOUSE_CLIENT_ID) return c.json({ error: 'The Bytes website can\'t be deleted.' }, 400);
     let body = {}; try { body = await c.req.json(); } catch (_) {}
     if (body.confirm !== clientId) return c.json({ error: 'Type the client ID to confirm.' }, 400);
-    // Before anything is deleted: nobody may go on being charged for an account that is gone
-    try { await endBilling(c.env, clientId); }
+    // Before anything is deleted: nobody may go on being charged for an account that is gone. The billing row
+    // goes at once, so Stripe's message about the cancellation finds no client to change while this runs
+    try {
+        await endBilling(c.env, clientId);
+        await c.env.DB.prepare('DELETE FROM billing WHERE client_id = ?').bind(clientId).run();
+    }
     catch (err) {
         console.error('[Admin] Delete client: billing not ended:', clientId, err);
         return c.json({ error: 'Could not cancel this client\'s subscription in Stripe, so nothing was deleted. Try again in a minute.' }, 502);
@@ -1322,7 +1326,6 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
         // Plan and campaign settings, chatbot config and email sender, with their change history
         // (one row is kept: deleted, when, by which admin)
         counts.crm_settings = await deleteClientSettings(c.env, clientId, await changedBy(c));
-        await c.env.DB.prepare('DELETE FROM billing WHERE client_id = ?').bind(clientId).run();
         // The owners, found before their sign-in keys are deleted below (they are found through those keys)
         await ensureAccountSchema(c.env);
         const owners = await clientOwnerIds(c.env, clientId);
@@ -1637,7 +1640,10 @@ async function reconcileBilling(env) {
         try { await syncBilling(env, row); failedInARow = 0; }
         catch (err) {
             console.error('[Billing check]', row.client_id, err);
-            if (++failedInARow >= 3) break; // Stripe or the key is the problem, not the client
+            // Stripe or the key at fault: the rest would fail too. A fault of one client's own never stops the rest
+            const general = err instanceof StripeError && ([0, 401, 403, 429].includes(err.status) || err.status >= 500);
+            failedInARow = general ? failedInARow + 1 : 0;
+            if (failedInARow >= 3) break;
         }
     }
 }

@@ -260,7 +260,7 @@ visitor's network, on purpose, so a phone that changes network keeps its chat.
   and cut the saved website list to the new plan's limit (the first websites are kept). The list is also cut when an
   admin saves a client's websites, and an hourly pass (at :07, with the other hourly jobs) cuts any list left over
   from an earlier downgrade.
-- **Plan changes are manual:** there is **no payment integration**. Admins change plans in Manage Clients. "Choose
+- **Plan changes are manual** while payments are off (built, see `docs/how-to/set-up-stripe.md`). Admins change plans in Manage Clients. "Choose
   <plan>" on the Pricing section pre-fills the contact form.
 
 ---
@@ -611,7 +611,8 @@ gitignored).
 
 ## 11. Open items and ideas (not built)
 
-1. **Payments:** a Stripe checkout so Pricing and upgrades are self-serve. Plans are admin-set today.
+1. **Payments:** the server side of Stripe is built and switched off (`docs/how-to/set-up-stripe.md`). Still to do: a
+   Plan & billing page in the dashboard, practice runs in a Stripe sandbox, and the terms. Plans are admin-set today.
 2. **Test clients: nothing left to delete.** (Rewritten 3 Nov 2026; the old list of 7 was stale.)
    - `fb-mac-114dc095`, `fb-mac-23d780b3`: **deleted 2 Nov 2026** with the Delete client button, which
      removed their D1 rows, R2 files and KV keys. The `users` table was untouched (4 admin accounts

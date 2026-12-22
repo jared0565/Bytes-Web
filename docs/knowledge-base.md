@@ -551,7 +551,7 @@ tied to the visitor's network, on purpose, so a phone that changes network keeps
 - **Plan changes:** the bot moves to the new plan's top mode. A downgrade forces the badge on, strips white-label
   fields and cuts the saved website list to what the new plan allows (the first websites are kept). The list is also
   cut when an admin saves a client's websites, and an hourly pass cuts any list left over from an earlier downgrade.
-- **Plan changes are manual.** There is **no payment integration**. Admins change plans in Manage Clients. "Choose
+- **Plan changes are manual** while payments are off (see "Payments" above). Admins change plans in Manage Clients. "Choose
   <plan>" on the Pricing section pre-fills the contact form.
 
 ---
@@ -1061,7 +1061,8 @@ model-catalogue requests mocked. Never point a UI check at production.
 
 The owner's full list, with the detail, is in `HANDOVER.md` section 11. The main points:
 
-- **Payments.** There is no payment integration. Plans are set by admins. A Stripe checkout is an idea, not built.
+- **Payments.** The server side of Stripe is built and switched off (section 6, "Payments"). The dashboard has no page
+  for it, and it has not been tried against Stripe. Plans are set by admins until then.
 - **Test clients.** On 12 Oct 2026 `HANDOVER.md` listed seven test clients to delete with the Delete client button
   (not re-checked here: that needs the live dashboard).
 - **Lead-limit caps.** Paid plans say "unlimited". Caps would be added in `plans.json`; enforcement already reads them.

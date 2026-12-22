@@ -58,6 +58,11 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 - cancelling
 - a refund with no cancellation, and what it does to the plan
 - deleting the client
+- deleting a client whose customer was already deleted in Stripe. If Stripe answers with an error, the delete refuses
+  every time, and the code needs a change first
+
+Also confirm what the pretend Stripe could only assume: finding a price by its lookup key, the shape of an error reply,
+and a message that Stripe itself signed.
 
 Before going live, set each test client's plan by hand: a practice subscription no longer counts once live keys are set.
 
