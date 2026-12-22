@@ -34,6 +34,8 @@ for (const p of plans.plans) {
     const t = text(card);
     check(t.includes(p.name), `the ${p.name} card does not name the plan`);
     check(t.includes(p.tagline), `the ${p.name} card does not show its tagline from plans.json`);
+    // No plan change gives a bot a premium model, so no plan may promise one
+    check(!/premium/i.test(t), `the ${p.name} card promises something premium: "${t.match(/.{0,30}premium.{0,20}/i)?.[0]}"`);
     if (p.price !== null) check(t.includes(`${plans.currency}${p.price}`), `the ${p.name} card does not show ${plans.currency}${p.price}`);
 }
 

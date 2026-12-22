@@ -42,6 +42,6 @@ Before you change it, read the plan table and the rules in the
 
 ## Things that are not in the file
 
-- **Premium models.** Business and Enterprise say "premium AI models". The code refuses premium models below AI Plus,
-  but nothing gives a bot one. See `HANDOVER.md` section 11, item 11, before you change that wording.
+- **Premium models.** No plan may promise them, and the build fails if a plan card does. AI Plus only allows a premium
+  model: an admin has to choose it for the bot, and a plan change does not.
 - **Plan changes are manual.** There is no payment integration. Admins change a client's plan in Manage Clients.

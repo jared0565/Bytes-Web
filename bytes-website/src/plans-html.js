@@ -21,7 +21,6 @@ function planFeatures(data, p) {
     p.aiFollowUps ? yes('AI email follow-ups, proposals and campaigns') : no('AI email campaigns'),
     p.removeBadge ? yes('Remove the “Powered by BytesFX” badge') : no('Remove the “Powered by BytesFX” badge'),
     p.whiteLabel ? yes('Custom bot name, colour and avatar') : no('Custom bot name, colour and avatar'),
-    ...(p.mode === 'ai_plus' ? [yes('Premium AI models')] : []),
   ].join('');
 }
 
