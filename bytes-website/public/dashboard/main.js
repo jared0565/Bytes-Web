@@ -16,7 +16,7 @@ function apiFetch(url, opts = {}) {
 }
 
 // --- Plan / Trial state ---
-let planStatus = { plan: 'free', inTrial: true, trialDaysLeft: 7 };
+let planStatus = { plan: 'free', inTrial: true, trialDaysLeft: 0 }; // until loadPlanStatus answers
 
 // C3: HTML-escape user data before rendering to prevent XSS
 function escapeHtml(str) {
@@ -708,14 +708,20 @@ document.getElementById('mail-banner-btn')?.addEventListener('click', async () =
 
 async function loadPlanStatus() {
     // Agency admins aren't on a client plan: no trial banner, no Free-plan locks
-    if (userRole === 'admin') { planStatus = { plan: 'agency', inTrial: false, trialDaysLeft: 0, trialEndsAt: 0 }; return; }
+    if (userRole === 'admin') { planStatus = { plan: 'agency', inTrial: false, trialDaysLeft: 0, trialEndsAt: 0 }; renderUpgradeItem(); return; }
     try {
         const res = await apiFetch(`${API_BASE}/api/crm-settings`);
         if (!res.ok) return;
         const data = await res.json();
-        planStatus = { plan: data.plan || 'free', inTrial: data.inTrial || false, trialDaysLeft: data.trialDaysLeft || 0, trialEndsAt: data.trialEndsAt || 0 };
+        planStatus = { plan: data.plan || 'free', inTrial: data.inTrial || false, trialDaysLeft: data.trialDaysLeft || 0, trialEndsAt: data.trialEndsAt || 0, clientId: data.client_id || '' };
         renderPlanBanner();
+        renderUpgradeItem();
     } catch (_) {}
+}
+
+// "Upgrade Plan" in the avatar menu: nothing to offer an admin, or a client on the top plan
+function renderUpgradeItem() {
+    document.getElementById('dd-upgrade').hidden = !upgradeTarget(planStatus.plan);
 }
 
 function renderPlanBanner() {
@@ -726,12 +732,12 @@ function renderPlanBanner() {
         banner.style.background = 'linear-gradient(90deg, rgba(245,158,11,0.15) 0%, rgba(245,158,11,0.05) 100%)';
         banner.style.color = '#f59e0b';
         const days = planStatus.trialDaysLeft;
-        banner.innerHTML = `⚡ <strong>Free Trial Active</strong>: ${days} day${days !== 1 ? 's' : ''} remaining. Your bot uses AI replies and AI email campaigns; websites and the badge follow Free limits until you choose a plan.`;
+        banner.innerHTML = `⚡ <strong>Free Trial Active</strong>: ${days} day${days !== 1 ? 's' : ''} remaining. Your bot uses AI replies and AI email campaigns; websites and the badge follow Free limits until you choose a plan. <a href="${escapeHtml(upgradeUrl('starter'))}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline;margin-left:8px;">See plans →</a>`;
     } else if (planStatus.plan === 'free') {
         banner.style.display = 'block';
         banner.style.background = 'linear-gradient(90deg, rgba(239,68,68,0.12) 0%, rgba(239,68,68,0.04) 100%)';
         banner.style.color = '#f87171';
-        banner.innerHTML = `🔒 <strong>Free Plan</strong>: Scripted chatbot, no AI replies or AI campaigns. Max 10 leads a day · 50 contacts. <a href="${upgradeUrl('starter')}" target="_blank" rel="noopener" style="color:#fb923c;text-decoration:underline;margin-left:8px;">See plans →</a>`;
+        banner.innerHTML = `🔒 <strong>Free Plan</strong>: Scripted chatbot, no AI replies or AI campaigns. Max 10 leads a day · 50 contacts. <a href="${escapeHtml(upgradeUrl('starter'))}" target="_blank" rel="noopener" style="color:#fb923c;text-decoration:underline;margin-left:8px;">See plans →</a>`;
     }
 }
 
@@ -785,8 +791,7 @@ const avatarMenu = wireAvatarMenu({ document });
 
 // Dropdown actions
 document.getElementById('dd-upgrade').addEventListener('click', () => {
-    const plan = planStatus.plan || 'free';
-    window.open(upgradeUrl(plan), '_blank');
+    window.open(upgradeUrl(upgradeTarget(planStatus.plan)), '_blank');
     document.getElementById('user-dropdown-menu').classList.remove('open');
 });
 // Settings (sidebar cog) is the Bytes website's own chatbot, separate from every client. Admin only;
@@ -1170,8 +1175,9 @@ function renderLeads(leads) {
     document.querySelectorAll('.manage-campaign-btn').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openSequenceModal(btn.getAttribute('data-id')); }));
     const open = document.getElementById('ld-drawer').dataset.leadId;
     // Don't redraw the open lead while the owner is writing a reply in it
-    // …or editing a proposal draft
-    const busy = ['ld-compose-text', 'ld-prop-text'].some(id => { const ta = document.getElementById(id); return ta && (document.activeElement === ta || (id === 'ld-compose-text' && ta.value.trim())); });
+    // …or editing a proposal draft, or typing the amount or the reason for a won or lost lead
+    const busy = ['ld-compose-text', 'ld-prop-text'].some(id => { const ta = document.getElementById(id); return ta && (document.activeElement === ta || (id === 'ld-compose-text' && ta.value.trim())); })
+        || !!document.activeElement?.closest('.ld-outcome-form');
     if (open && !document.getElementById('ld-drawer').hidden && !busy) openLeadDrawer(open, true);
 }
 
@@ -1267,6 +1273,8 @@ function openLeadDrawer(id, keepFocus = false) {
             const res = await apiFetch(`${API_BASE}/api/leads/${l.id}`, { method: 'DELETE' });
             if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
             window.allLeads = window.allLeads.filter(x => x.id !== l.id);
+            proposalEdits.forget(l.id);
+            outcomeDrafts.delete(l.id);
             closeLeadDrawer();
             renderLeads(window.allLeads);
         } catch (err) { e.target.disabled = false; alert(`Could not delete: ${err.message}`); }
@@ -1466,74 +1474,7 @@ simulateBtn.addEventListener('click', async () => {
 
 // --- Modal Logic ---
 const sequenceModal = document.getElementById('sequence-modal');
-const closeSequenceModalBtn = document.getElementById('close-sequence-modal');
-const sequenceLoading = document.getElementById('sequence-loading');
-const sequenceEditorContainer = document.getElementById('sequence-editor-container');
-const saveSequenceBtn = document.getElementById('save-sequence-btn');
-const approveSequenceBtn = document.getElementById('approve-sequence-btn');
-const sequenceStatus = document.getElementById('sequence-status');
-
 const toggleAiBtn = document.getElementById('toggle-ai');
-const toggleManualBtn = document.getElementById('toggle-manual');
-const toggleRuleBtn = document.getElementById('toggle-rule');
-const addManualStepBtn = document.getElementById('add-manual-step-btn');
-const templateSelectorContainer = document.getElementById('template-selector-container');
-const templateSelect = document.getElementById('template-select');
-
-let currentLeadId = null;
-let currentSequences = [];
-let campaignMode = 'ai';
-let availableTemplates = [];
-
-function updateModeUI(mode) {
-    if (toggleAiBtn) {
-        toggleAiBtn.style.background = mode === 'ai' ? 'var(--accent-color)' : 'transparent';
-        toggleAiBtn.style.color = mode === 'ai' ? 'white' : 'var(--text-secondary)';
-    }
-    if (toggleManualBtn) {
-        toggleManualBtn.style.background = mode === 'manual' ? 'var(--accent-color)' : 'transparent';
-        toggleManualBtn.style.color = mode === 'manual' ? 'white' : 'var(--text-secondary)';
-    }
-    if (toggleRuleBtn) {
-        toggleRuleBtn.style.background = mode === 'rule' ? 'var(--accent-color)' : 'transparent';
-        toggleRuleBtn.style.color = mode === 'rule' ? 'white' : 'var(--text-secondary)';
-    }
-
-    if (addManualStepBtn) {
-        if (mode === 'manual') addManualStepBtn.classList.remove('hidden');
-        else addManualStepBtn.classList.add('hidden');
-    }
-
-    if (templateSelectorContainer) {
-        if (mode === 'rule') templateSelectorContainer.classList.remove('hidden');
-        else templateSelectorContainer.classList.add('hidden');
-    }
-}
-
-async function loadTemplates() {
-    if (availableTemplates.length > 0) return;
-    try {
-        const res = await apiFetch(`${API_BASE}/api/templates`);
-        availableTemplates = await res.json();
-        
-        if (templateSelect) {
-            templateSelect.innerHTML = '<option value="">-- Choose a predefined sequence --</option>' +
-                availableTemplates.map(t => `<option value="${Number(t.id)}">${escapeHtml(t.name)}</option>`).join('');
-        }
-    } catch (e) { console.error('Error loading templates', e); }
-}
-
-if (templateSelect) {
-    templateSelect.addEventListener('change', (e) => {
-        const tId = e.target.value;
-        if (!tId) return;
-        const template = availableTemplates.find(t => t.id == tId);
-        if (template) {
-            currentSequences = JSON.parse(template.steps_json).map(s => ({...s, status: 'draft'}));
-            renderSequenceEditor();
-        }
-    });
-}
 
 // ─── Upgrade Gate Modal ───────────────────────────────────────────────────────
 
@@ -1552,7 +1493,7 @@ const UPGRADE_FEATURES = {
             '🤖 AI chatbot replies (Scripted on Free)',
             '📝 AI-drafted proposals for your review',
         ],
-        plan: 'Starter',
+        plan: 'starter',
     },
     approve_deploy: {
         title: 'Approve & Deploy Campaigns',
@@ -1562,7 +1503,7 @@ const UPGRADE_FEATURES = {
             '⏱️ Automated drip scheduling',
             '🛑 Stops automatically when the lead replies',
         ],
-        plan: 'Starter',
+        plan: 'starter',
     },
     remove_branding: {
         title: 'Remove "Powered by BytesFX" Badge',
@@ -1572,7 +1513,7 @@ const UPGRADE_FEATURES = {
             '🎨 Custom bot name, colour and avatar on Business and Enterprise',
             '📎 Free and Starter plans keep the badge',
         ],
-        plan: 'Pro',
+        plan: 'pro',
     },
     more_domains: {
         title: 'More Installation Domains',
@@ -1581,10 +1522,11 @@ const UPGRADE_FEATURES = {
             '🌐 Websites: PLAN_DOMAINS',
             '🔄 Manage all installations from one dashboard',
         ],
-        plan: 'Starter',
+        plan: 'starter',
     },
 };
 
+let upgradeModalPlan = 'starter'; // the plan the open prompt offers
 function showUpgradeModal(featureKey) {
     const feature = UPGRADE_FEATURES[featureKey] || UPGRADE_FEATURES.ai_campaigns;
     const modal = document.getElementById('upgrade-modal');
@@ -1592,7 +1534,8 @@ function showUpgradeModal(featureKey) {
 
     document.getElementById('upgrade-modal-title').textContent = `Unlock: ${feature.title}`;
     document.getElementById('upgrade-modal-subtitle').textContent = feature.subtitle;
-    document.getElementById('upgrade-modal-plan-badge').textContent = `Requires ${feature.plan} plan or above`;
+    upgradeModalPlan = upgradeTarget(planStatus.plan, feature.plan) || feature.plan;
+    document.getElementById('upgrade-modal-plan-badge').textContent = `Requires ${upgradeModalPlan[0].toUpperCase()}${upgradeModalPlan.slice(1)} plan or above`;
 
     const featureList = document.getElementById('upgrade-modal-features');
     featureList.innerHTML = feature.features.map(f =>
@@ -1617,8 +1560,7 @@ document.getElementById('upgrade-modal')?.addEventListener('click', (e) => {
     if (e.target === document.getElementById('upgrade-modal')) hideUpgradeModal();
 });
 document.getElementById('upgrade-modal-cta')?.addEventListener('click', () => {
-    const plan = planStatus.plan || 'free';
-    window.open(upgradeUrl(plan), '_blank');
+    window.open(upgradeUrl(upgradeModalPlan), '_blank');
     hideUpgradeModal();
 });
 // Remove the old inline banner button
@@ -1641,262 +1583,13 @@ function applyModalPlanState() {
     }
 }
 
-if (toggleAiBtn) {
-    toggleAiBtn.addEventListener('click', () => {
-        if (isFreeLocked()) {
-            showUpgradeModal('ai_campaigns');
-            return;
-        }
-        campaignMode = 'ai';
-        updateModeUI('ai');
-        if (!currentSequences || currentSequences.length === 0 || (currentSequences.length > 0 && !currentSequences[0].id)) {
-            if (currentLeadId) openSequenceModal(currentLeadId);
-        }
-    });
-}
-
-if (toggleManualBtn) {
-    toggleManualBtn.addEventListener('click', () => {
-        campaignMode = 'manual';
-        updateModeUI('manual');
-        if (!currentSequences || currentSequences.length === 0) {
-            currentSequences = [{ email_number: 1, subject: '', body: '', status: 'draft' }];
-            renderSequenceEditor();
-        }
-    });
-}
-
-if (toggleRuleBtn) {
-    toggleRuleBtn.addEventListener('click', async () => {
-        campaignMode = 'rule';
-        updateModeUI('rule');
-        await loadTemplates();
-        
-        if (!currentSequences[0]?.id) {
-            currentSequences = [];
-            renderSequenceEditor();
-        }
-    });
-}
-
-if (addManualStepBtn) {
-    addManualStepBtn.addEventListener('click', () => {
-        const nextNum = currentSequences.length + 1;
-        // make sure to preserve any changes user already typed in
-        for (let i = 0; i < currentSequences.length; i++) {
-            const subjEl = document.getElementById(`seq-subject-${i}`);
-            const bodyEl = document.getElementById(`seq-body-${i}`);
-            if (subjEl) currentSequences[i].subject = subjEl.value;
-            if (bodyEl) currentSequences[i].body = bodyEl.value;
-        }
-        currentSequences.push({ email_number: nextNum, subject: '', body: '', status: 'draft' });
-        renderSequenceEditor();
-    });
-}
-
-closeSequenceModalBtn.addEventListener('click', () => {
-    sequenceModal.classList.add('hidden');
+// The campaign window is built in campaign-window.js (see modules.js) from this page's own pieces
+const campaignWindow = makeCampaignWindow({
+    document, API_BASE, apiFetch, applyModalPlanState, escapeHtml, isFreeLocked, loadLeads, showUpgradeModal,
+    confirm: (text) => confirm(text), leadById: (id) => window.allLeads?.find(l => l.id == id),
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !sequenceModal.classList.contains('hidden')) sequenceModal.classList.add('hidden'); });
-
-async function openSequenceModal(leadId) {
-    currentLeadId = Number(leadId); // API requires a numeric leadId
-    // Free plan (post-trial): default to manual mode — AI is locked
-    const startMode = isFreeLocked() ? 'manual' : 'ai';
-    campaignMode = startMode;
-    updateModeUI(startMode);
-
-    sequenceModal.classList.remove('hidden');
-    sequenceEditorContainer.innerHTML = '';
-    saveSequenceBtn.classList.add('hidden');
-    approveSequenceBtn.classList.add('hidden');
-    sequenceStatus.innerText = '';
-
-    // Apply lock state for the plan
-    applyModalPlanState();
-
-    // Get context on the current lead
-    const lead = window.allLeads?.find(l => l.id == leadId);
-    if (lead && lead.is_verified === 0) {
-        sequenceStatus.innerText = '⚠️ Lead Email Unverified. You can draft sequences, but you cannot approve/send them yet.';
-        sequenceStatus.style.color = '#F44336';
-        approveSequenceBtn.disabled = true;
-        approveSequenceBtn.style.opacity = '0.5';
-        approveSequenceBtn.style.cursor = 'not-allowed';
-    } else {
-        approveSequenceBtn.disabled = false;
-        approveSequenceBtn.style.opacity = '1';
-        approveSequenceBtn.style.cursor = 'pointer';
-    }
-
-    // Fetch existing sequences
-    sequenceLoading.classList.remove('hidden');
-    try {
-        const res = await apiFetch(`${API_BASE}/api/sequences?leadId=${leadId}`);
-        const data = await res.json();
-
-        if (data && data.length > 0) {
-            currentSequences = data;
-
-            if (addManualStepBtn && campaignMode === 'manual') {
-                addManualStepBtn.classList.remove('hidden');
-            }
-
-            renderSequenceEditor();
-        } else {
-            if (campaignMode === 'ai') {
-                await generateSequence(leadId);
-            } else {
-                currentSequences = [{ email_number: 1, subject: '', body: '', status: 'draft' }];
-                renderSequenceEditor();
-            }
-        }
-    } catch (e) {
-        sequenceStatus.innerText = 'Error loading sequence.';
-    } finally {
-        sequenceLoading.classList.add('hidden');
-    }
-}
-
-async function generateSequence(leadId) {
-    sequenceStatus.innerText = '';
-
-    // Block AI generation for post-trial free accounts
-    if (!planStatus.inTrial && planStatus.plan === 'free') {
-        sequenceStatus.innerText = '🔒 AI generation is not available on the Free plan. Upgrade to unlock this feature.';
-        sequenceStatus.style.color = 'var(--warning, #f59e0b)';
-        return;
-    }
-
-    try {
-        const res = await apiFetch(`${API_BASE}/api/generate-sequence`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ leadId: Number(leadId) })
-        });
-        if (res.ok) {
-            const seqRes = await apiFetch(`${API_BASE}/api/sequences?leadId=${leadId}`);
-            currentSequences = await seqRes.json();
-            renderSequenceEditor();
-        } else {
-            const errData = await res.json().catch(() => ({}));
-            sequenceStatus.innerText = errData.planLimited
-                ? '🔒 AI generation is not available on the Free plan. Upgrade to unlock this feature.'
-                : 'Failed to generate sequence via AI.';
-            sequenceStatus.style.color = 'var(--error)';
-        }
-    } catch (e) {
-        sequenceStatus.innerText = 'Network error generating sequence.';
-        sequenceStatus.style.color = 'var(--error)';
-    }
-}
-
-function renderSequenceEditor() {
-    if (!currentSequences || currentSequences.length === 0) return;
-
-    // Check global status of this lead's sequence
-    const isApproved = currentSequences.some(s => s.status !== 'draft');
-
-    sequenceEditorContainer.innerHTML = currentSequences.map((seq, index) => `
-        <div class="sequence-step" style="margin-bottom: 2rem; padding: 1.5rem; border: 1px solid var(--border-color); border-radius: 8px; background: rgba(0,0,0,0.2);">
-            <h4 style="margin-top: 0; margin-bottom: 1rem; color: var(--accent-color); font-size: 1.1rem;">Email ${Number(seq.email_number)} <span style="font-size: 0.8rem; font-weight: 400; color: var(--text-secondary);">(Sends approx ${Number(seq.email_number)} day${seq.email_number > 1 ? 's' : ''} after approval)</span></h4>
-            <div class="form-group" style="margin-bottom: 1rem;">
-                <label style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 0.25rem; display: block;">Subject Line</label>
-                <input type="text" id="seq-subject-${index}" value="${escapeHtml(seq.subject)}" ${isApproved ? 'disabled' : ''} style="width: 100%; padding: 0.5rem; background: var(--bg-secondary); border: 1px solid var(--border-color); color: white; border-radius: 4px;">
-            </div>
-            <div class="form-group">
-                <label style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 0.25rem; display: block;">Body</label>
-                <textarea id="seq-body-${index}" style="width: 100%; min-height: 200px; padding: 0.5rem; background: var(--bg-secondary); border: 1px solid var(--border-color); color: white; border-radius: 4px; resize: vertical;" ${isApproved ? 'disabled' : ''}>${escapeHtml(seq.body)}</textarea>
-            </div>
-        </div>
-    `).join('');
-
-    if (!isApproved) {
-        saveSequenceBtn.classList.remove('hidden');
-        approveSequenceBtn.classList.remove('hidden');
-    } else {
-        sequenceStatus.innerText = 'Campaign is already Approved/Active and cannot be edited.';
-        sequenceStatus.style.color = 'var(--text-secondary)';
-    }
-}
-
-// Returns true when every draft saved, so Approve can wait for it
-async function saveDrafts() {
-    sequenceStatus.innerText = 'Saving drafts...';
-    sequenceStatus.style.color = 'white';
-
-    try {
-        for (let i = 0; i < currentSequences.length; i++) {
-            const seq = currentSequences[i];
-            const subject = document.getElementById(`seq-subject-${i}`).value;
-            const body = document.getElementById(`seq-body-${i}`).value;
-
-            const res = await apiFetch(`${API_BASE}/api/sequences`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    id: seq.id,
-                    leadId: currentLeadId,
-                    email_number: seq.email_number,
-                    subject,
-                    body
-                })
-            });
-            if (!res.ok) throw new Error('Save failed');
-        }
-        
-        // Re-fetch to get any newly assigned IDs from manual insertion
-        const seqRes = await apiFetch(`${API_BASE}/api/sequences?leadId=${currentLeadId}`);
-        currentSequences = await seqRes.json();
-        renderSequenceEditor();
-        sequenceStatus.innerText = 'Drafts saved successfully.';
-        sequenceStatus.style.color = 'var(--success)';
-        return true;
-    } catch (e) {
-        sequenceStatus.innerText = 'Error saving drafts.';
-        sequenceStatus.style.color = 'var(--error)';
-        return false;
-    }
-}
-
-saveSequenceBtn.addEventListener('click', saveDrafts);
-
-approveSequenceBtn.addEventListener('click', async () => {
-    if (isFreeLocked()) { showUpgradeModal('approve_deploy'); return; }
-    if (!confirm('Are you sure you want to approve this sequence? It will be drip-fed to the lead automatically.')) return;
-
-    // Save first so every step exists as a draft before approval
-    if (!(await saveDrafts())) return;
-
-    sequenceStatus.innerText = 'Approving Campaign...';
-    try {
-        const res = await apiFetch(`${API_BASE}/api/sequences/approve`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ leadId: Number(currentLeadId) })
-        });
-
-        if (res.ok) {
-            sequenceStatus.innerText = 'Campaign Approved & Deployed! 🚀';
-            sequenceStatus.style.color = 'var(--success)';
-            saveSequenceBtn.classList.add('hidden');
-            approveSequenceBtn.classList.add('hidden');
-
-            // disable inputs
-            document.querySelectorAll('input[id^="seq-subject-"], textarea[id^="seq-body-"]').forEach(el => el.disabled = true);
-
-            // Refresh underlying leads table
-            loadLeads();
-        } else {
-            const err = await res.json().catch(() => ({}));
-            sequenceStatus.innerText = err.error ? `Could not approve: ${err.error}` : 'Failed to approve campaign.';
-            sequenceStatus.style.color = 'var(--error)';
-        }
-    } catch (e) {
-        sequenceStatus.innerText = 'Network error approving campaign.';
-        sequenceStatus.style.color = 'var(--error)';
-    }
-});
+campaignWindow.wireCampaignWindow();
+function openSequenceModal(leadId) { return campaignWindow.openSequenceModal(leadId); }
 
 // ─── Chatbot & Installations View ────────────────────────────────────────────
 
@@ -1913,7 +1606,7 @@ fetch('/plans.json').then(r => (r.ok ? r.json() : null)).then(d => {
 }).catch(() => {});
 const planDomainsLine = () => ['starter', 'pro', 'business', 'enterprise'].map(id => `${PLAN_INSTALL_LIMITS[id].maxDomains === -1 ? 'unlimited' : PLAN_INSTALL_LIMITS[id].maxDomains} on ${id[0].toUpperCase()}${id.slice(1)}`).join(', ');
 // Upgrade links open the website's Pricing on that plan, with the client ID so the request is quick
-const upgradeUrl = (plan) => `https://web.bytesfx.com/ai-chatbot/?upgrade=${encodeURIComponent(plan || 'starter')}${installationData?.clientId ? `&client=${encodeURIComponent(installationData.clientId)}` : ''}#pricing`;
+const upgradeUrl = (plan) => `https://web.bytesfx.com/ai-chatbot/?upgrade=${encodeURIComponent(plan || 'starter')}${installationData?.clientId || planStatus.clientId ? `&client=${encodeURIComponent(installationData?.clientId || planStatus.clientId)}` : ''}#pricing`;
 
 let installationData = { clientId: '', allowedDomains: [], maxInstalls: 1, maxDomains: 1, plan: 'free', inTrial: true };
 
@@ -1933,13 +1626,22 @@ function cbAdminNote() {
 // The client's Chatbot page forms are built in client-forms.js (see modules.js) from this page's own pieces.
 // servicesOf is declared further down, so it is passed as a call.
 const clientForms = makeClientForms({
-    document, API_BASE, apiFetch, cbAdminNote, loadChatbotStatus, loadModelCatalog, populateCampaignSettings, populateChatbotSettings,
-    populateMailSettings, renderChatbotView, salesCollect, salesFill, servicesOf: (id) => servicesOf(id),
+    document, API_BASE, apiFetch, cbAdminNote, loadChatbotStatus, loadMailBanner, loadModelCatalog, renderChatbotView, salesCollect, salesFill, servicesOf: (id) => servicesOf(id),
+    // As calls: these three are replaced further down with ones that also clear the "Unsaved changes" mark
+    populateCampaignSettings: (d) => populateCampaignSettings(d), populateChatbotSettings: (d) => populateChatbotSettings(d), populateMailSettings: (d) => populateMailSettings(d),
     get installationData() { return installationData; }, set installationData(d) { installationData = d; },
     // The sidebar's company name comes from the signed-in account: read it again after a save
     chatbotSaved: () => loadUserProfile(),
 });
 function loadChatbotView() { return clientForms.loadChatbotView(); }
+document.getElementById('cb-load-retry').addEventListener('click', () => { chatbotViewLoad = loadChatbotView(); });
+
+// The list of websites is built in domain-list.js (see modules.js)
+const domainList = makeDomainList({
+    document, API_BASE, apiFetch, escapeHtml, loadChatbotStatus, showUpgradeModal, isLoaded: () => clientForms.isLoaded('websites'),
+    get installationData() { return installationData; }, set installationData(d) { installationData = d; },
+});
+domainList.wireDomainList();
 
 // ─── AI model picker (catalog + prices come from the chatbot service) ─────────
 let modelCatalog = null;
@@ -2194,6 +1896,19 @@ function renderChatbotView() {
     const allowedDomains = installationData.allowedDomains || [];
     const plan = installationData.plan || 'free';
 
+    // Nothing is known about this client yet: show that, not the Free plan's limits and a new trial
+    document.getElementById('dash-copy-embed-btn').disabled = !clientForms.isLoaded('websites');
+    document.getElementById('dash-copy-embed-btn').style.opacity = clientForms.isLoaded('websites') ? '' : '0.5';
+    if (!clientForms.isLoaded('websites')) {
+        document.getElementById('dash-embed-code').textContent = 'Not loaded';
+        document.getElementById('dash-install-plan-badge').textContent = 'Not loaded';
+        for (const id of ['dash-max-installs', 'dash-max-domains']) document.getElementById(id).textContent = '–';
+        document.getElementById('dash-install-limit-note').textContent = '';
+        document.getElementById('dash-upgrade-install-btn').style.display = 'none';
+        domainList.renderDomainList([], 0);
+        return;
+    }
+
     // Embed code
     const embedEl = document.getElementById('dash-embed-code');
     if (embedEl && clientId) {
@@ -2202,7 +1917,7 @@ function renderChatbotView() {
 
     // Plan badge
     const planBadge = document.getElementById('dash-install-plan-badge');
-    if (planBadge) planBadge.textContent = userRole === 'admin' ? 'Agency' : inTrial ? `Trial · ${planStatus.trialDaysLeft || 0}d left` : (plan.charAt(0).toUpperCase() + plan.slice(1));
+    if (planBadge) planBadge.textContent = userRole === 'admin' ? 'Agency' : inTrial ? `Trial${planStatus.trialDaysLeft ? ` · ${planStatus.trialDaysLeft}d left` : ''}` : (plan.charAt(0).toUpperCase() + plan.slice(1));
 
     // Limits
     const maxInstallsEl = document.getElementById('dash-max-installs');
@@ -2228,101 +1943,7 @@ function renderChatbotView() {
     }
 
     // Domain list
-    renderDomainList(allowedDomains, maxDomains);
-}
-
-function renderDomainList(domains, maxDomains) {
-    const list = document.getElementById('dash-domain-list');
-    const countEl = document.getElementById('dash-domain-count');
-    const limitEl = document.getElementById('dash-domain-limit');
-    if (!list) return;
-
-    if (countEl) countEl.textContent = domains.length;
-    if (limitEl) limitEl.textContent = maxDomains === -1 ? '∞' : maxDomains;
-
-    list.innerHTML = '';
-    if (domains.length === 0) {
-        list.innerHTML = '<p style="color:#f59e0b;font-size:0.82rem;margin:0;"><strong>Add your website to go live.</strong> Until then the chatbot only works in this dashboard\'s preview (the first website you install it on is saved automatically).</p>';
-        return;
-    }
-    domains.forEach((domain, i) => {
-        const row = document.createElement('div');
-        row.style.cssText = 'display:flex;align-items:center;gap:0.75rem;background:rgba(0,0,0,0.25);border-radius:10px;padding:0.55rem 1rem;';
-        row.innerHTML = `<span style="flex:1;font-size:0.85rem;color:#e2e8f0;">${escapeHtml(domain)}</span>
-            <button data-index="${i}" class="domain-remove-btn" style="background:none;border:none;color:#f87171;cursor:pointer;font-size:0.8rem;padding:0.15rem 0.4rem;border-radius:4px;" title="Remove">✕</button>`;
-        list.appendChild(row);
-    });
-    list.querySelectorAll('.domain-remove-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const idx = parseInt(btn.dataset.index, 10);
-            const removed = installationData.allowedDomains.splice(idx, 1)[0];
-            renderDomainList(installationData.allowedDomains, installationData.maxDomains);
-            saveDomains(`Removed ${removed}.`);
-        });
-    });
-}
-
-document.getElementById('dash-add-domain-btn').addEventListener('click', () => {
-    const input = document.getElementById('dash-new-domain');
-    let val = input.value.trim().toLowerCase();
-    if (!val) return;
-    // Accept pasted URLs: https://www.site.com/page → www.site.com
-    val = val.replace(/^[a-z]+:\/\//, '').split(/[/?#]/)[0].replace(/:\d+$/, '').replace(/\.$/, '');
-    const domainRe = /^(\*\.)?[a-zA-Z0-9][a-zA-Z0-9\-\.]{0,252}[a-zA-Z0-9]$/;
-    if (!domainRe.test(val)) {
-        document.getElementById('dash-domains-status').textContent = 'Invalid domain format.';
-        document.getElementById('dash-domains-status').style.color = '#f87171';
-        return;
-    }
-    const { maxDomains, allowedDomains } = installationData;
-    if (maxDomains !== -1 && allowedDomains.length >= maxDomains) {
-        // The top plan has no upgrade to offer: say what the limit is
-        if (installationData.plan === 'enterprise') {
-            document.getElementById('dash-domains-status').textContent = `Your plan allows up to ${maxDomains} websites. Remove one to add another.`;
-            document.getElementById('dash-domains-status').style.color = '#f59e0b';
-            return;
-        }
-        showUpgradeModal('more_domains');
-        return;
-    }
-    if (allowedDomains.includes(val)) {
-        document.getElementById('dash-domains-status').textContent = 'Domain already in list.';
-        document.getElementById('dash-domains-status').style.color = '#f59e0b';
-        return;
-    }
-    installationData.allowedDomains.push(val);
-    input.value = '';
-    renderDomainList(installationData.allowedDomains, installationData.maxDomains);
-    saveDomains(`Added ${val}.`);
-});
-
-document.getElementById('dash-new-domain').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); document.getElementById('dash-add-domain-btn').click(); }
-});
-
-// Domains save as soon as they're added or removed
-async function saveDomains(doneMsg) {
-    const status = document.getElementById('dash-domains-status');
-    status.textContent = 'Saving…';
-    status.style.color = 'var(--text-secondary)';
-    try {
-        const res = await apiFetch(`${API_BASE}/api/installations`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ allowedDomains: installationData.allowedDomains }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-        installationData.allowedDomains = data.allowedDomains;
-        renderDomainList(installationData.allowedDomains, installationData.maxDomains);
-        status.textContent = `✓ ${doneMsg} Saved.`;
-        status.style.color = 'var(--success)';
-        loadChatbotStatus();
-    } catch (err) {
-        status.textContent = `${err.message || 'Network error.'} Not saved; showing your saved list.`;
-        status.style.color = 'var(--error)';
-        try { const r = await apiFetch(`${API_BASE}/api/installations`); if (r.ok) { installationData = await r.json(); renderDomainList(installationData.allowedDomains, installationData.maxDomains); } } catch (_) {}
-    }
+    domainList.renderDomainList(allowedDomains, maxDomains);
 }
 
 document.getElementById('dash-copy-embed-btn').addEventListener('click', () => {
@@ -2370,48 +1991,7 @@ document.getElementById('settings-mail-provider').addEventListener('change', (e)
     updateMailProviderUI(e.target.value);
 });
 
-document.getElementById('settings-save-mail-btn').addEventListener('click', async () => {
-    const statusEl = document.getElementById('settings-mail-status');
-    const provider  = document.getElementById('settings-mail-provider')?.value || '';
-    const fromName  = document.getElementById('settings-mail-from-name')?.value.trim() || '';
-    const fromEmail = document.getElementById('settings-mail-from-email')?.value.trim() || '';
-
-    const body = { provider, fromName, fromEmail };
-
-    if (provider === 'smtp') {
-        body.smtpHost     = document.getElementById('settings-mail-smtp-host')?.value.trim() || '';
-        body.smtpPort     = document.getElementById('settings-mail-smtp-port')?.value.trim() || '587';
-        body.smtpSecurity = document.getElementById('settings-mail-smtp-security')?.value || 'tls';
-        body.smtpUser     = document.getElementById('settings-mail-smtp-user')?.value.trim() || '';
-        const smtpPass    = document.getElementById('settings-mail-smtp-pass')?.value;
-        if (smtpPass && smtpPass !== '••••••••') body.smtpPass = smtpPass;
-    } else if (provider) {
-        const apiKey = document.getElementById('settings-mail-api-key')?.value;
-        if (apiKey && !apiKey.startsWith('••••')) body.apiKey = apiKey;
-        if (provider === 'mailgun') {
-            body.mailgunDomain = document.getElementById('settings-mail-mailgun-domain')?.value.trim() || '';
-        }
-    }
-
-    statusEl.textContent = 'Saving…'; statusEl.style.color = 'var(--text-secondary)';
-    try {
-        const res = await apiFetch(`${API_BASE}/api/mail-settings`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-        });
-        if (res.ok) {
-            statusEl.textContent = '✓ Saved!'; statusEl.style.color = 'var(--success)';
-            setTimeout(() => { if (statusEl.textContent.startsWith('✓')) statusEl.textContent = ''; }, 3000);
-            // The banner and the status tile follow the new settings straight away
-            loadMailBanner();
-            loadChatbotStatus();
-        } else {
-            const err = await res.json().catch(() => ({}));
-            statusEl.textContent = err.error || 'Save failed.'; statusEl.style.color = 'var(--error)';
-        }
-    } catch { statusEl.textContent = 'Network error.'; statusEl.style.color = 'var(--error)'; }
-});
+clientForms.wireMailSave();
 
 document.getElementById('settings-test-mail-btn').addEventListener('click', async () => {
     const statusEl = document.getElementById('settings-mail-status');
@@ -3617,7 +3197,8 @@ CB_CARDS.forEach(({ card, status }) => {
     c.addEventListener('change', mark);
     c.addEventListener('click', (e) => { if (e.isTrusted && e.target.closest('.sett-mode-btn')) c.classList.add('cb-dirty'); });
     new MutationObserver(() => {
-        if (st.textContent.trim().startsWith('✓') || /saved/i.test(st.textContent) && !/not saved|failed/i.test(st.textContent)) c.classList.remove('cb-dirty');
+        // Only a save clears it: a sent test email also starts with ✓, and a save that half worked says "saved"
+        if (st.textContent.trim().startsWith('✓ Saved')) c.classList.remove('cb-dirty');
     }).observe(st, { childList: true, characterData: true, subtree: true });
 });
 window.addEventListener('beforeunload', (e) => {
@@ -4211,12 +3792,17 @@ function ldProposalHtml(l) {
                 <button type="button" class="cl-btn ld-primary" data-prop="send">Send proposal</button>
                 <button type="button" class="cl-btn" data-prop="save">Save draft</button>
                 <button type="button" class="cl-btn" data-prop="draft">Redraft with AI</button>
+                <button type="button" class="cl-btn" data-prop-discard hidden>Discard my changes</button>
                 <span class="cb-hint" id="ld-prop-status" role="status"></span>
             </div>`;
     }
     if (!l.email || l.unsubscribed || l.outcome) return '';
     return `<h4>Proposal</h4><div class="ld-row-inline"><button type="button" class="cl-btn" data-prop="draft">Draft a proposal</button><span class="cb-hint" id="ld-prop-status" role="status">Writes one from what they've told you, for you to review before anything is sent.</span></div>`;
 }
+
+// Edits to a draft that are not saved yet: kept while the page is open (proposal-edits.js)
+const proposalEdits = makeProposalEdits();
+window.addEventListener('beforeunload', (e) => { if (proposalEdits.any()) { e.preventDefault(); e.returnValue = ''; } });
 
 function ldWireProposal(l, body) {
     const ta = body.querySelector('#ld-prop-text'), st = () => body.querySelector('#ld-prop-status');
@@ -4226,7 +3812,23 @@ function ldWireProposal(l, body) {
         el.classList.toggle('ld-prop-ready', !b.length);
         body.querySelector('[data-prop="send"]').setAttribute('aria-disabled', String(!!b.length));
     };
-    if (ta) { blanks(); ta.addEventListener('input', blanks); }
+    if (!ta) proposalEdits.forget(l.id); // sent or withdrawn elsewhere: there is no draft left to edit
+    const discard = body.querySelector('[data-prop-discard]');
+    const edited = (note) => { discard.hidden = !proposalEdits.get(l.id, ta.defaultValue); if (note) st().textContent = note; };
+    if (ta) {
+        const kept = proposalEdits.get(l.id, ta.defaultValue);
+        if (kept) { ta.value = kept.text; edited(kept.changed ? 'Your unsaved changes. The saved draft has changed since you made them.' : 'Your unsaved changes. Press Save draft to keep them.'); }
+        blanks();
+        ta.addEventListener('input', () => { blanks(); proposalEdits.note(l.id, ta.value, ta.defaultValue); edited(); });
+        discard.addEventListener('click', () => {
+            if (!confirm('Discard your changes and go back to the saved draft?')) return;
+            proposalEdits.forget(l.id);
+            ta.value = ta.defaultValue;
+            blanks();
+            edited('Back to the saved draft.');
+            ta.focus();
+        });
+    }
     body.querySelectorAll('[data-prop]').forEach(btn => btn.addEventListener('click', async () => {
         const action = btn.dataset.prop;
         if (action === 'send') {
@@ -4238,10 +3840,29 @@ function ldWireProposal(l, body) {
         btn.disabled = true;
         if (st()) st().textContent = action === 'draft' ? 'Drafting… (up to a minute)' : action === 'send' ? 'Sending…' : 'Saving…';
         try {
-            const d = await ldPost(`/api/leads/${l.id}/proposal`, { action, body: ta ? ta.value : '' });
-            l.proposal = JSON.stringify(d.proposal);
-            if (action === 'save') { st().textContent = '✓ Draft saved'; btn.disabled = false; return; }
+            const sent = ta ? ta.value : '';
+            const d = await ldPost(`/api/leads/${l.id}/proposal`, { action, body: sent });
+            // The leads may have been loaded again since this one was drawn: the list has its own copy of it
+            for (const x of [l, window.allLeads.find(x => x.id === l.id)]) if (x) x.proposal = JSON.stringify(d.proposal);
+            proposalEdits.forget(l.id); // saved, sent or replaced: the lead is drawn from the server's copy again
+            if (action === 'save') {
+                ta.defaultValue = sent;
+                proposalEdits.note(l.id, ta.value, sent); // typed while it was saving
+                edited();
+                st().textContent = '✓ Draft saved'; btn.disabled = false; return;
+            }
             await loadLeads();
+            if (!btn.isConnected) return;
+            // An unfinished reply kept the lead from being drawn again: show what happened here
+            if (action === 'draft' && ta) {
+                ta.value = ta.defaultValue = d.proposal.body || '';
+                blanks(); edited();
+                btn.disabled = false;
+            } else {
+                if (ta) ta.readOnly = true;
+                body.querySelectorAll('[data-prop]').forEach(b => { b.disabled = true; });
+            }
+            if (st()) st().textContent = action === 'send' ? '✓ Sent' : ta ? '✓ New draft' : '✓ Drafted. Close and open this lead to see it.';
         } catch (err) { btn.disabled = false; if (st()) st().textContent = `Not ${action === 'send' ? 'sent' : action === 'save' ? 'saved' : 'drafted'}: ${err.message}`; }
     }));
 }
@@ -4271,22 +3892,28 @@ async function ldPost(path, payload) {
     return d;
 }
 
+const outcomeDrafts = new Map(); // a won or lost form left open, by lead: it is put back when the lead is drawn again
+
 function ldWireSales(l, body) {
     ldWireProposal(l, body);
     const form = body.querySelector('.ld-outcome-form');
-    body.querySelectorAll('[data-outcome-form]').forEach(b => b.addEventListener('click', () => {
-        const kind = b.dataset.outcomeForm;
+    const openOutcome = (kind, text) => {
         form.dataset.outcomeKind = kind;
         form.querySelector('.ld-outcome-label').textContent = kind === 'won' ? 'Deal amount (optional, e.g. £4,500)' : 'Reason (optional, e.g. went with a cheaper quote)';
         form.hidden = false;
-        form.querySelector('input').value = '';
-        form.querySelector('input').focus();
-    }));
-    body.querySelector('[data-outcome-cancel]')?.addEventListener('click', () => { form.hidden = true; });
+        form.querySelector('input').value = text;
+        outcomeDrafts.set(l.id, { kind, text });
+    };
+    const closeOutcome = () => { outcomeDrafts.delete(l.id); form.querySelector('input').blur(); form.hidden = true; };
+    if (!form) outcomeDrafts.delete(l.id);
+    else if (outcomeDrafts.has(l.id)) openOutcome(outcomeDrafts.get(l.id).kind, outcomeDrafts.get(l.id).text);
+    form?.addEventListener('input', () => outcomeDrafts.set(l.id, { kind: form.dataset.outcomeKind, text: form.querySelector('input').value }));
+    body.querySelectorAll('[data-outcome-form]').forEach(b => b.addEventListener('click', () => { openOutcome(b.dataset.outcomeForm, ''); form.querySelector('input').focus(); }));
+    body.querySelector('[data-outcome-cancel]')?.addEventListener('click', closeOutcome);
     form?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const kind = form.dataset.outcomeKind, v = form.querySelector('input').value.trim();
-        try { await ldPost(`/api/leads/${l.id}/outcome`, kind === 'won' ? { outcome: 'won', dealValue: v } : { outcome: 'lost', reason: v }); await loadLeads(); }
+        try { await ldPost(`/api/leads/${l.id}/outcome`, kind === 'won' ? { outcome: 'won', dealValue: v } : { outcome: 'lost', reason: v }); closeOutcome(); await loadLeads(); }
         catch (err) { alert(`Could not save: ${err.message}`); }
     });
     body.querySelector('[data-outcome="open"]')?.addEventListener('click', async () => {

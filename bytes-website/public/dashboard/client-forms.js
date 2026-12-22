@@ -1,32 +1,45 @@
 // The client's own Chatbot page: loading its forms, and the two save buttons (chatbot settings, and
-// campaign automation with the follow-up settings). A module, so the tests import it. main.js is a plain
+// campaign automation with the follow-up settings) and the email sender's. A module, so the tests import it. main.js is a plain
 // script: it calls makeClientForms (handed over by modules.js) with the pieces of the page this code uses,
 // and the tests call it with stand-ins.
 export function makeClientForms(page) {
     // The signed-in client (`installationData`) is not among these: main.js holds it and other code there
     // reads it, so it is read and replaced through `page`
     const {
-        document, API_BASE, apiFetch, cbAdminNote, chatbotSaved, loadChatbotStatus, loadModelCatalog, populateCampaignSettings, populateChatbotSettings,
+        document, API_BASE, apiFetch, cbAdminNote, chatbotSaved, loadChatbotStatus, loadMailBanner, loadModelCatalog, populateCampaignSettings, populateChatbotSettings,
         populateMailSettings, renderChatbotView, salesCollect, salesFill, servicesOf,
     } = page;
 
     // Which of the Chatbot page's forms hold their saved values. A form posts every field it shows, so
     // one that never loaded must not be saved: it would replace the stored values with empty ones.
-    const cbFormLoaded = { config: false, campaign: false };
-    const FORM_NOT_LOADED = 'Your settings have not loaded, so nothing was saved. Reload the page and try again.';
+    const cbFormLoaded = { websites: false, config: false, campaign: false, mail: false };
+    const FORM_NOT_LOADED = 'Not saved: these settings have not loaded. Press Try again at the top of the page.';
+    const FORM_NAMES = { websites: 'your websites and plan', config: 'your chatbot settings', campaign: 'your campaign settings', mail: 'your email sender' };
+
+    // Coming back to this page loads it again. A card with unsaved changes keeps them: only one whose saved
+    // values have been shown once, so a half-typed field can never stand in for settings that did not load.
+    const keepsEdits = (form, card) => cbFormLoaded[form] && !!document.getElementById(card)?.classList.contains('cb-dirty');
+
+    function showLoadError() {
+        const missing = Object.keys(FORM_NAMES).filter(k => !cbFormLoaded[k]).map(k => FORM_NAMES[k]);
+        const el = document.getElementById('cb-load-error');
+        if (!el) return;
+        el.hidden = !missing.length;
+        if (missing.length) document.getElementById('cb-load-error-text').textContent = `Couldn't load ${missing.join(', ').replace(/, ([^,]*)$/, ' and $1')}. Nothing there can be saved until it loads.`;
+    }
 
     async function loadChatbotView() {
         // Load installations first so we have clientId
         try {
             const res = await apiFetch(`${API_BASE}/api/installations`);
-            if (res.ok) page.installationData = await res.json();
+            if (res.ok) { page.installationData = await res.json(); cbFormLoaded.websites = true; }
         } catch { /* use cached */ }
         renderChatbotView();
         const status = loadChatbotStatus();
         cbAdminNote();
 
         const cid = page.installationData.clientId;
-        if (!cid) return status;
+        if (!cid) { showLoadError(); return status; }
 
         // Fetch chatbot config, CRM settings, and mail settings in parallel
         const [configResult, crmResult, mailResult] = await Promise.allSettled([
@@ -35,22 +48,32 @@ export function makeClientForms(page) {
             apiFetch(`${API_BASE}/api/mail-settings`),
         ]);
 
+        // The campaigns card is filled by two of these requests and has one "Unsaved changes" mark, so whether
+        // each half keeps its changes is settled before either is filled
+        const campaigns = document.getElementById('cb-campaigns');
+        const keepSales = keepsEdits('config', 'cb-campaigns'), keepCampaign = keepsEdits('campaign', 'cb-campaigns');
+        const markCampaigns = () => campaigns?.classList[keepSales || keepCampaign ? 'add' : 'remove']('cb-dirty');
+
         if (configResult.status === 'fulfilled' && configResult.value.ok) {
             const cfg = await configResult.value.json();
-            populateChatbotSettings(cfg);
+            if (!keepsEdits('config', 'chatbot-settings-card')) populateChatbotSettings(cfg);
             // The model list holds every model's name and price, so it is loaded only for a client an
             // admin has switched "Show the AI model" on for (the server says so in modelShown)
             if (cfg.modelShown === true) loadModelCatalog();
-            salesFill('cb-sales', cfg).then(() => document.getElementById('cb-campaigns')?.classList.remove('cb-dirty'));
+            if (!keepSales) salesFill('cb-sales', cfg).then(markCampaigns);
             cbFormLoaded.config = true;
         }
         if (crmResult.status === 'fulfilled' && crmResult.value.ok) {
-            populateCampaignSettings(await crmResult.value.json());
+            const crm = await crmResult.value.json();
+            if (!keepCampaign) { populateCampaignSettings(crm); markCampaigns(); }
             cbFormLoaded.campaign = true;
         }
         if (mailResult.status === 'fulfilled' && mailResult.value.ok) {
-            populateMailSettings(await mailResult.value.json());
+            const mail = await mailResult.value.json();
+            if (!keepsEdits('mail', 'cb-email')) populateMailSettings(mail);
+            cbFormLoaded.mail = true;
         }
+        showLoadError();
         await status;
     }
 
@@ -141,5 +164,51 @@ export function makeClientForms(page) {
         });
     }
 
-    return { loadChatbotView, wireChatbotSave, wireCampaignSave };
+    function wireMailSave() {
+        document.getElementById('settings-save-mail-btn').addEventListener('click', async () => {
+            const statusEl = document.getElementById('settings-mail-status');
+            if (!cbFormLoaded.mail) { statusEl.textContent = FORM_NOT_LOADED; statusEl.style.color = 'var(--error)'; return; }
+            const provider  = document.getElementById('settings-mail-provider')?.value || '';
+            const fromName  = document.getElementById('settings-mail-from-name')?.value.trim() || '';
+            const fromEmail = document.getElementById('settings-mail-from-email')?.value.trim() || '';
+
+            const body = { provider, fromName, fromEmail };
+
+            if (provider === 'smtp') {
+                body.smtpHost     = document.getElementById('settings-mail-smtp-host')?.value.trim() || '';
+                body.smtpPort     = document.getElementById('settings-mail-smtp-port')?.value.trim() || '587';
+                body.smtpSecurity = document.getElementById('settings-mail-smtp-security')?.value || 'tls';
+                body.smtpUser     = document.getElementById('settings-mail-smtp-user')?.value.trim() || '';
+                const smtpPass    = document.getElementById('settings-mail-smtp-pass')?.value;
+                if (smtpPass && smtpPass !== '••••••••') body.smtpPass = smtpPass;
+            } else if (provider) {
+                const apiKey = document.getElementById('settings-mail-api-key')?.value;
+                if (apiKey && !apiKey.startsWith('••••')) body.apiKey = apiKey;
+                if (provider === 'mailgun') {
+                    body.mailgunDomain = document.getElementById('settings-mail-mailgun-domain')?.value.trim() || '';
+                }
+            }
+
+            statusEl.textContent = 'Saving…'; statusEl.style.color = 'var(--text-secondary)';
+            try {
+                const res = await apiFetch(`${API_BASE}/api/mail-settings`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                });
+                if (res.ok) {
+                    statusEl.textContent = '✓ Saved!'; statusEl.style.color = 'var(--success)';
+                    setTimeout(() => { if (statusEl.textContent.startsWith('✓')) statusEl.textContent = ''; }, 3000);
+                    // The banner and the status tile follow the new settings straight away
+                    loadMailBanner();
+                    loadChatbotStatus();
+                } else {
+                    const err = await res.json().catch(() => ({}));
+                    statusEl.textContent = err.error || 'Save failed.'; statusEl.style.color = 'var(--error)';
+                }
+            } catch { statusEl.textContent = 'Network error.'; statusEl.style.color = 'var(--error)'; }
+        });
+    }
+
+    return { loadChatbotView, wireChatbotSave, wireCampaignSave, wireMailSave, isLoaded: (form) => cbFormLoaded[form] };
 }

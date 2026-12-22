@@ -1266,7 +1266,8 @@ app.get('/api/chatbot/status', requireAuth, async (c) => {
         const mailIssue = !mail?.provider ? 'No email provider selected'
             : mail.provider === 'smtp' ? 'Custom SMTP is not supported yet'
             : !mail.fromEmail ? (clientId === HOUSE_CLIENT_ID && c.env.RESEND_API_KEY ? 'Sender address missing: set the WEBSITE_MAIL_FROM secret' : 'From Email is missing')
-            : !mail.apiKey ? 'API key is missing'
+            : !mailKey(mail) ? 'API key is missing'
+            : !MAIL_KEY.test(mailKey(mail)) ? 'API key has a character it cannot contain'
             : (mail.provider === 'mailgun' && !mail.mailgunDomain) ? 'Mailgun domain is missing' : null;
         const cfg = cfgRaw ? JSON.parse(cfgRaw) : {};
         return c.json({
@@ -4209,12 +4210,16 @@ app.put('/api/sequences', requireAuth, async (c) => {
             if (typeof id !== 'number') return c.json({ error: 'Invalid sequence id' }, 400);
             const seq = await c.env.DB.prepare('SELECT lead_id FROM email_sequences WHERE id = ?').bind(id).first();
             if (!seq || !await accessibleLead(c, seq.lead_id)) return c.json({ error: 'Sequence not found' }, 404);
+            // A page still holding another lead's emails must not save them over that lead's
+            if (leadId !== undefined && Number(leadId) !== seq.lead_id) return c.json({ error: 'These emails belong to another lead, so nothing was saved. Close this window and open the lead again.' }, 409);
             await c.env.DB.prepare('UPDATE email_sequences SET subject = ?, body = ? WHERE id = ?').bind(subject, emailBody, id).run();
         } else if (leadId && email_number) {
             const lead = await accessibleLead(c, leadId);
             if (!lead) return c.json({ error: 'Lead not found' }, 404);
-            await c.env.DB.prepare("INSERT INTO email_sequences (lead_id, client_id, email_number, subject, body, status, scheduled_for) VALUES (?, ?, ?, ?, ?, 'draft', ?)")
-                .bind(leadId, lead.client_id, email_number, subject, emailBody, Date.now() + email_number * 24 * 60 * 60 * 1000).run();
+            // The new email's id goes back to the page: without it, saving again would add the same email again
+            const added = await c.env.DB.prepare("INSERT INTO email_sequences (lead_id, client_id, email_number, subject, body, status, scheduled_for) VALUES (?, ?, ?, ?, ?, 'draft', ?) RETURNING id")
+                .bind(leadId, lead.client_id, email_number, subject, emailBody, Date.now() + email_number * 24 * 60 * 60 * 1000).first();
+            return c.json({ success: true, id: added.id });
         } else {
             return c.json({ error: 'Missing id or (leadId and email_number)' }, 400);
         }
@@ -4438,34 +4443,62 @@ async function handleVerificationCron(env) {
     // Verification follow-up emails
     try {
         const { results: unverified } = await env.DB.prepare(
-            'SELECT id, client_id, name, email, verification_token, timestamp, v_email_2_sent, v_email_3_sent FROM leads WHERE is_verified = 0 AND verification_token IS NOT NULL'
+            'SELECT * FROM leads WHERE is_verified = 0 AND verification_token IS NOT NULL'
         ).all();
 
         if (!unverified.length) return;
 
         const now = new Date();
-        const stmts = [];
+        await ensureReminderColumns(env);
 
-        for (const lead of unverified) {
+        for (const lead of unverified) try { // one lead's failure is its own: the others still get theirs
             const captureDate = new Date(lead.timestamp);
             const elapsed = now.getTime() - captureDate.getTime();
             const isNextDayOrLater = elapsed > 12 * 60 * 60 * 1000 && now.getDate() !== captureDate.getDate();
             if (!isNextDayOrLater) continue;
 
-            // Only mark a follow-up sent once it really went out, so it retries after mail is configured
             const due = (now.getHours() >= 8 && lead.v_email_2_sent === 0) ? 'v_email_2_sent'
                 : (now.getHours() >= 18 && lead.v_email_3_sent === 0) ? 'v_email_3_sent' : null;
-            if (!due || !lead.email) continue;
+            if (!due || !lead.email || lead.v_email_next > now.getTime()) continue;
+            // No sender that can send yet: nothing is written, and the reminder waits for one
+            const settings = await getMailSettings(env, lead.client_id);
+            if (mailNotReady(settings)) continue;
+            // Claimed just before it is sent. A run that stops half-way, or a second one at the same moment,
+            // cannot send it again. If the send throws, the claim stays: the email may have gone out
+            const claimed = await env.DB.prepare(`UPDATE leads SET ${due} = 1 WHERE id = ? AND ${due} = 0 AND is_verified = 0 RETURNING id`).bind(lead.id).first();
+            if (!claimed) continue;
             const { subject, html } = verificationEmail(env, lead.name, lead.verification_token, true);
-            const result = await sendMail(await getMailSettings(env, lead.client_id), lead.email, subject, html);
-            if (result.ok) stmts.push(env.DB.prepare(`UPDATE leads SET ${due} = 1 WHERE id = ?`).bind(lead.id));
-            else console.warn(`[Mail] Follow-up to lead ${lead.id} not sent: ${result.error}`);
+            const result = await sendMail(settings, lead.email, subject, html);
+            if (!result.ok) await reminderRefused(env, lead, due, result.error);
+            // It went out after some refusals: the lead's next reminder starts its own count
+            else if (lead.v_email_tries) await env.DB.prepare('UPDATE leads SET v_email_tries = 0, v_email_next = 0 WHERE id = ?').bind(lead.id).run();
+        } catch (err) {
+            console.error(`[Mail] Reminder to lead ${lead.id}:`, err);
         }
-
-        if (stmts.length) await env.DB.batch(stmts);
     } catch (err) {
         console.error('[Cron] Verification email error:', err);
     }
+}
+
+// A reminder the mail service refuses is tried again after the same waits as a campaign email
+// (DRIP_RETRY_MS), and the fifth refusal is the last. The tries are counted in two columns added here;
+// if the database refuses them, reminders still go out.
+let reminderReady = false;
+async function ensureReminderColumns(env) {
+    if (reminderReady) return;
+    let added = 0;
+    for (const col of ['v_email_tries', 'v_email_next']) {
+        try { await env.DB.prepare(`ALTER TABLE leads ADD COLUMN ${col} INTEGER DEFAULT 0`).run(); added++; }
+        catch (e) { if (/duplicate column/i.test(String(e?.message || e))) added++; }
+    }
+    reminderReady = added === 2;
+}
+async function reminderRefused(env, lead, due, error) {
+    console.warn(`[Mail] Follow-up to lead ${lead.id} not sent: ${error}`);
+    const tries = (lead.v_email_tries || 0) + 1;
+    // Given up: it stays marked as done, and the lead's next reminder starts its own count
+    if (tries >= DRIP_MAX_TRIES) await env.DB.prepare('UPDATE leads SET v_email_tries = 0, v_email_next = 0 WHERE id = ?').bind(lead.id).run();
+    else await env.DB.prepare(`UPDATE leads SET ${due} = 0, v_email_tries = ?, v_email_next = ? WHERE id = ?`).bind(tries, Date.now() + DRIP_RETRY_MS[tries - 1], lead.id).run();
 }
 
 // ─── Email sending ───────────────────────────────────────────────────────────
@@ -4508,12 +4541,28 @@ async function sendMail(s, to, subject, html, opts = {}) {
 // The name an email shows as its sender. The confirmed screen shows the same one (confirmedNext).
 const senderName = (s) => s.fromName || 'BytesFX';
 
+// A key travels in a request header, which carries only plain characters: any other one makes the
+// request throw before it leaves. Keys stored before they were checked can have a space at either end
+const MAIL_KEY = /^[\x21-\x7e]+$/;
+const mailKey = (s) => String(s.apiKey || '').trim();
+
+// Why these settings cannot send anything, or null when they can
+function mailNotReady(s) {
+    if (!s || !s.provider) return 'Select an email provider first.';
+    if (!s.fromEmail) return 'From Email is required.';
+    if (s.provider === 'smtp') return 'SMTP sending is not supported yet. Use Resend, SendGrid or Mailgun.';
+    if (!mailKey(s)) return 'API Key is required.';
+    if (!MAIL_KEY.test(mailKey(s))) return MAIL_KEY_ERROR;
+    if (s.provider === 'mailgun' && !s.mailgunDomain) return 'Mailgun domain is required.';
+    return null;
+}
+const MAIL_KEY_ERROR = 'The API key has a space or a character that keys never contain. Copy it again from your email provider.';
+
 async function sendMailOnce(s, to, subject, html, opts = {}) {
     const headers = opts.headers || {};
-    if (!s || !s.provider) return { ok: false, error: 'Select an email provider first.' };
-    if (!s.fromEmail) return { ok: false, error: 'From Email is required.' };
-    if (s.provider === 'smtp') return { ok: false, error: 'SMTP sending is not supported yet. Use Resend, SendGrid or Mailgun.' };
-    if (!s.apiKey) return { ok: false, error: 'API Key is required.' };
+    const problem = mailNotReady(s);
+    if (problem) return { ok: false, error: problem };
+    s = { ...s, apiKey: mailKey(s) };
     const from = `${senderName(s)} <${s.fromEmail}>`;
 
     if (s.provider === 'resend') {
@@ -4547,7 +4596,6 @@ async function sendMailOnce(s, to, subject, html, opts = {}) {
     }
 
     if (s.provider === 'mailgun') {
-        if (!s.mailgunDomain) return { ok: false, error: 'Mailgun domain is required.' };
         const res = await fetch(`https://api.mailgun.net/v3/${s.mailgunDomain}/messages`, {
             method: 'POST',
             headers: { 'Authorization': `Basic ${btoa(`api:${s.apiKey}`)}`, 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -4663,7 +4711,8 @@ app.post('/api/mail-settings', requireAuth, async (c) => {
     let body;
     try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
 
-    const { provider, fromName, fromEmail, apiKey, mailgunDomain, smtpHost, smtpPort, smtpSecurity, smtpUser, smtpPass } = body;
+    const { provider, fromName, fromEmail, mailgunDomain, smtpHost, smtpPort, smtpSecurity, smtpUser, smtpPass } = body;
+    const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : body.apiKey;
 
     if (fromEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fromEmail)) {
         return c.json({ error: 'Invalid from email address' }, 400);
@@ -4672,6 +4721,8 @@ app.post('/api/mail-settings', requireAuth, async (c) => {
     for (const [k, v] of Object.entries({ fromName, fromEmail, apiKey, mailgunDomain })) {
         if (v !== undefined && (typeof v !== 'string' || v.length > 300)) return c.json({ error: `${k} is too long` }, 400);
     }
+    // The page sends the masked key back ("••••1234") when it was not changed: that one is not a new key
+    if (apiKey && !apiKey.startsWith('••••') && !MAIL_KEY.test(apiKey)) return c.json({ error: MAIL_KEY_ERROR }, 400);
 
     const existing = await c.env.OAUTH_TOKENS.get(`mail:${t.clientId}`);
     const prev = existing ? JSON.parse(existing) : {};

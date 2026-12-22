@@ -44,3 +44,17 @@ ok('the rest are still waiting', db.prepare("SELECT COUNT(*) n FROM email_sequen
 r = await approve(2);
 rows = times(2);
 ok('an approval in good time keeps the times the draft was given', r.status === 200 && rows.every((x, i) => x.s === 'approved' && x.t === lead2Times[i]), JSON.stringify(rows));
+
+// ── A window still holding another lead's emails ─────────────────────────────
+// The campaign window could keep lead 1's emails while lead 2 was open. Saving then wrote over lead 1's.
+const put = async (body) => { const x = await mod.__app.fetch(new Request('http://x/api/sequences', { method: 'PUT', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env, ctx); return { status: x.status, ...(await x.json()) }; };
+const seqOf = (leadId) => db.prepare('SELECT id, subject, body FROM email_sequences WHERE lead_id = ? ORDER BY email_number LIMIT 1').get(leadId);
+const mine = seqOf(1);
+r = await put({ id: mine.id, leadId: 2, email_number: 1, subject: 'For Sam', body: 'Hi Sam' });
+ok('an email is not saved for a lead it does not belong to', r.status === 409 && /another lead/.test(r.error) && seqOf(1).subject === mine.subject, JSON.stringify([r.status, seqOf(1).subject]));
+r = await put({ id: mine.id, leadId: 1, email_number: 1, subject: 'For Priya', body: 'Hi Priya' });
+ok('it is saved for its own lead', r.status === 200 && seqOf(1).subject === 'For Priya', String(r.status));
+r = await put({ id: mine.id, subject: 'By its number alone', body: 'Hi Priya' });
+ok('and by its number alone, without its lead', r.status === 200 && seqOf(1).subject === 'By its number alone', String(r.status));
+r = await put({ leadId: 1, email_number: 9, subject: 'A ninth', body: 'Hi' });
+ok('a new email comes back with its number, so the next save changes it', db.prepare('SELECT id FROM email_sequences WHERE lead_id = 1 AND email_number = 9').get()?.id === r.id && r.id > 0, JSON.stringify(r));
