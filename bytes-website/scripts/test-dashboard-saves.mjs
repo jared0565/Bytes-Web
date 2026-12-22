@@ -296,6 +296,32 @@ test('Bytes website settings: saving works after a good load, and not after a fa
   assert.deepEqual(p.posts, [], 'an empty website form is not posted');
 });
 
+test('Bytes website settings: unsaved changes are still there after leaving the page and coming back', async () => {
+  const p = siteForm();
+  let dirty = true;
+  p.byId('site-card').classList = { contains: () => dirty, add() {}, remove() { dirty = false; } };
+  // Typed before anything had loaded: the saved values must be shown, or a save would wipe them
+  p.byId('site-prompt').value = 'Half typed';
+  await p.out.loadSiteSettings();
+  assert.equal(p.byId('site-prompt').value, '');
+  p.byId('site-prompt').value = 'My new prompt'; dirty = true;
+  await p.out.loadSiteSettings();
+  assert.equal(p.byId('site-prompt').value, 'My new prompt');
+  assert.equal(dirty, true);
+  assert.equal(p.byId('site-status').textContent, '');
+  dirty = false;
+  await p.out.loadSiteSettings();
+  assert.equal(p.byId('site-prompt').value, '', 'with nothing unsaved it loads again as before');
+});
+
+test('Bytes website settings: only a save clears "Unsaved changes", not every message with "saved" in it', () => {
+  const rule = source.match(/const SITE_SAVED = (\/.*\/);/);
+  assert.ok(rule, 'main.js names the rule');
+  const re = new RegExp(rule[1].slice(1, -1));
+  for (const t of ['Website settings saved.', 'Saved. 2 invalid domains were skipped.']) assert.ok(re.test(t), t);
+  for (const t of ['The website settings have not loaded, so nothing was saved. Reload the page and try again.', 'Save failed: HTTP 500', 'Saving…']) assert.ok(!re.test(t), t);
+});
+
 // "Show the AI model to this client" is per client and off unless an admin turns it on for that client
 test('Manage Clients: the "show the AI model" switch is off by default and saved as showModel', async () => {
   const p = clientEditor();

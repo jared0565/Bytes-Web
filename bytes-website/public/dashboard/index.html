@@ -581,7 +581,7 @@
                                     </div>
                                 </div>
                                 <div class="form-group">
-                                    <label for="config-domains">Allowed domains <span class="site-hint">One per line; empty allows any site. Full URLs are fine.</span></label>
+                                    <label for="config-domains">Allowed domains <span class="site-hint">One per line. The bot answers only on these. Full URLs are fine.</span></label>
                                     <textarea id="config-domains" rows="3" placeholder="clientsite.com&#10;*.clientsite.com" aria-describedby="config-domains-note"></textarea>
                                     <p id="config-domains-note" class="cb-hint"></p>
                                 </div>
@@ -717,7 +717,7 @@
                             <h4 style="margin:0;flex:1;font-size:0.95rem;font-weight:600;">Allowed Domains</h4>
                             <span style="font-size:0.75rem;color:var(--text-secondary);"><span id="dash-domain-count">0</span> / <span id="dash-domain-limit">1</span> used</span>
                         </div>
-                        <p style="color:var(--text-secondary);font-size:0.8rem;margin:0 0 1rem;line-height:1.5;">Only these sites can use your chatbot (leave empty to allow any). Changes save automatically; you can paste a full URL. Wildcards like <code style="background:rgba(255,255,255,0.08);padding:0.1rem 0.35rem;border-radius:4px;">*.example.com</code> are supported.</p>
+                        <p style="color:var(--text-secondary);font-size:0.8rem;margin:0 0 1rem;line-height:1.5;">Your chatbot answers only on these websites. Changes save automatically; you can paste a full URL. Wildcards like <code style="background:rgba(255,255,255,0.08);padding:0.1rem 0.35rem;border-radius:4px;">*.example.com</code> are supported.</p>
                         <div id="dash-domain-list" style="display:flex;flex-direction:column;gap:0.5rem;margin-bottom:1rem;"></div>
                         <div style="display:flex;gap:0.75rem;align-items:center;">
                             <input type="text" id="dash-new-domain" placeholder="e.g. yoursite.com or *.yoursite.com" style="flex:1;background:rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:0.65rem 1rem;color:white;font-size:0.85rem;outline:none;">
@@ -1145,7 +1145,7 @@
 
                     <h4 class="site-section">Who can use it</h4>
                     <div class="form-group">
-                        <label for="site-domains">Allowed Domains <span class="site-hint">One per line; leave empty to allow any site. Full URLs are fine.</span></label>
+                        <label for="site-domains">Allowed Domains <span class="site-hint">Has no effect: the website's chatbot answers only on web.bytesfx.com</span></label>
                         <textarea id="site-domains" rows="3" placeholder="web.bytesfx.com&#10;bytesfx.com" aria-describedby="site-domains-warn"></textarea>
                         <p id="site-domains-warn" class="cb-warn" hidden></p>
                     </div>
@@ -1551,8 +1551,8 @@
         <p class="sg-note">You can open this again any time from Setup guide in the menu.</p>
     </dialog>
 
-    <script type="module" src="modules.js?v=7"></script>
-    <script defer src="main.js?v=14"></script>
+    <script type="module" src="modules.js?v=8"></script>
+    <script defer src="main.js?v=15"></script>
 
     <!-- Starfield background — mirrors home page for brand consistency -->
     <script src="stars.js"></script>

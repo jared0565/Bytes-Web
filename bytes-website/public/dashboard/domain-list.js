@@ -34,14 +34,14 @@ export function makeDomainList(page) {
             return;
         }
         if (domains.length === 0) {
-            list.innerHTML = '<p style="color:#f59e0b;font-size:0.82rem;margin:0;"><strong>Add your website to go live.</strong> Until then the chatbot only works in this dashboard\'s preview (the first website you install it on is saved automatically).</p>';
+            list.innerHTML = '<p style="color:#f59e0b;font-size:0.82rem;margin:0;"><strong>Add your website to go live.</strong> Until then the chatbot answers only in this dashboard\'s preview.</p>';
             return;
         }
         domains.forEach((domain, i) => {
             const row = document.createElement('div');
             row.style.cssText = 'display:flex;align-items:center;gap:0.75rem;background:rgba(0,0,0,0.25);border-radius:10px;padding:0.55rem 1rem;';
             row.innerHTML = `<span style="flex:1;font-size:0.85rem;color:#e2e8f0;">${escapeHtml(domain)}</span>
-            <button data-index="${i}" class="domain-remove-btn" style="background:none;border:none;color:#f87171;cursor:pointer;font-size:0.8rem;padding:0.15rem 0.4rem;border-radius:4px;" title="Remove">✕</button>`;
+            <button data-index="${i}" class="domain-remove-btn" aria-label="Remove ${escapeHtml(domain)}" style="background:none;border:none;color:#f87171;cursor:pointer;font-size:0.8rem;padding:0.15rem 0.4rem;border-radius:4px;" title="Remove">✕</button>`;
             list.appendChild(row);
         });
         list.querySelectorAll('.domain-remove-btn').forEach(btn => {
@@ -79,7 +79,20 @@ export function makeDomainList(page) {
 
     async function removeDomain(domain) {
         if (!isLoaded()) return;
-        await saveDomains(page.installationData.allowedDomains.filter(d => d !== domain), `Removed ${domain}.`);
+        const at = page.installationData.allowedDomains.indexOf(domain);
+        const left = page.installationData.allowedDomains.filter(d => d !== domain);
+        if (!await saveDomains(left, left.length ? `Removed ${domain}.` : `Removed ${domain}. Your chatbot no longer answers on any website.`)) return;
+        // It is live at once, so a slip can be put right at once. The next message here takes the button away
+        const undo = document.createElement('button');
+        undo.type = 'button';
+        undo.className = 'cl-btn';
+        undo.style.margin = '0.35rem 0 0 0.6rem';
+        undo.textContent = 'Undo';
+        undo.addEventListener('click', () => {
+            const now = page.installationData.allowedDomains;
+            return saveDomains([...now.slice(0, at), domain, ...now.slice(at)], `${domain} is back.`);
+        });
+        document.getElementById('dash-domains-status').append(undo);
     }
 
     async function addDomain() {
@@ -108,5 +121,5 @@ export function makeDomainList(page) {
         });
     }
 
-    return { renderDomainList, wireDomainList };
+    return { removeDomain, renderDomainList, wireDomainList };
 }

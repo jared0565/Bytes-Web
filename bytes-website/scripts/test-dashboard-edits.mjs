@@ -16,6 +16,7 @@ const dash = (f) => readFileSync(new URL(`../public/dashboard/${f}`, import.meta
 function element() {
   const classes = new Set();
   return {
+    append(x) { this.children.push(x); },
     value: '', disabled: false, innerText: '', textContent: '', innerHTML: '', style: {}, dataset: {}, listeners: {}, children: [],
     classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c), toggle(c, on) { (on ?? !classes.has(c)) ? classes.add(c) : classes.delete(c); } },
     addEventListener(type, f) { this.listeners[type] = f; }, appendChild(x) { this.children.push(x); }, querySelectorAll: () => [],
@@ -343,7 +344,9 @@ function domains({ loaded = true, list = ['a.com', 'b.com'], answer } = {}) {
   const out = makeDomainList(page);
   out.wireDomainList();
   const add = (d) => { p.byId('dash-new-domain').value = d; return p.byId('dash-add-domain-btn').listeners.click(); };
-  return { ...p, page, posts, out, add, status: () => p.byId('dash-domains-status').textContent };
+  const remove = (name) => out.removeDomain(name);
+  const undoButton = () => p.byId('dash-domains-status').children.at(-1);
+  return { ...p, page, posts, out, add, remove, get undo() { return undoButton() ? () => undoButton().listeners.click() : null; }, status: () => p.byId('dash-domains-status').textContent };
 }
 
 test('websites: one is added to the saved list', async () => {
@@ -352,6 +355,41 @@ test('websites: one is added to the saved list', async () => {
   assert.deepEqual(d.posts, [['a.com', 'b.com', 'www.c.com']]);
   assert.deepEqual(d.page.installationData.allowedDomains, ['a.com', 'b.com', 'www.c.com']);
   assert.equal(d.byId('dash-new-domain').value, '');
+});
+
+test('websites: a removed one can be put back where it was', async () => {
+  const d = domains({ list: ['a.com', 'b.com', 'c.com'] });
+  await d.remove('b.com');
+  assert.deepEqual(d.page.installationData.allowedDomains, ['a.com', 'c.com']);
+  await d.undo();
+  assert.deepEqual(d.posts, [['a.com', 'c.com'], ['a.com', 'b.com', 'c.com']]);
+  assert.match(d.status(), /b\.com is back/);
+});
+
+test('websites: removing the last one says the chatbot is off everywhere, and can be undone', async () => {
+  const d = domains({ list: ['a.com'] });
+  await d.remove('a.com');
+  assert.match(d.status(), /no longer answers on any website/);
+  assert.match(d.byId('dash-domain-list').innerHTML, /Add your website to go live/);
+  await d.undo();
+  assert.deepEqual(d.page.installationData.allowedDomains, ['a.com']);
+});
+
+test('websites: a removal that failed offers no Undo', async () => {
+  const d = domains({ answer: () => reply(500, { error: 'Failed' }) });
+  await d.remove('a.com');
+  assert.equal(d.undo, null);
+});
+
+// A bot with no saved website answers nowhere (chatbot-api, siteGate), and nothing is added by itself. The
+// page used to say the opposite. The Bytes website's own bot answers on web.bytesfx.com whatever its list says.
+test('websites: no text says that an empty list allows every site, or that one is added by itself', () => {
+  for (const f of ['index.html', 'main.js', 'domain-list.js']) {
+    assert.doesNotMatch(dash(f), /empty to allow any|empty allows any|saved (here )?automatically/i, f);
+  }
+  const gate = readFileSync(new URL('../../chatbot-api/src/index.ts', import.meta.url), 'utf8');
+  assert.match(gate, /HOUSE_DOMAINS = \['web\.bytesfx\.com'\]/);
+  assert.match(dash('index.html'), /for="site-domains">[^\n]*web\.bytesfx\.com/);
 });
 
 test('websites: nothing is sent when the saved list did not load', async () => {
