@@ -27,7 +27,7 @@ export function makeCampaignWindow(page) {
     let availableTemplates = [];
     const drafting = new Map(); // AI drafts on their way, by lead: closing and reopening must not order a second
 
-    const saving = new Set(); // leads whose drafts are being saved: a second save would add new emails twice
+    const saving = new Map(); // drafts being saved, by lead: until a new email has its id, a second save would add it twice
     let visit = 0; // goes up each time the window opens, so an answer knows if it is still wanted
 
     const isOpen = (v) => visit === v;
@@ -116,6 +116,7 @@ export function makeCampaignWindow(page) {
         // Fetch existing sequences
         sequenceLoading.classList.remove('hidden');
         try {
+            await saving.get(leadId);
             const data = await fetchSequences(leadId);
             if (!isOpen(mine)) return;
             if (data.length) show(data);
@@ -199,6 +200,12 @@ export function makeCampaignWindow(page) {
         });
     }
 
+    function stillSaving() {
+        if (!saving.has(currentLeadId)) return false;
+        say('Still saving. Try again in a moment.', 'var(--text-secondary)');
+        return true;
+    }
+
     const approved = () => currentSequences.some(s => s.status !== 'draft');
 
     // Returns true when every draft saved, so Approve can wait for it
@@ -208,11 +215,12 @@ export function makeCampaignWindow(page) {
         const leadId = currentLeadId, mine = visit;
         if (!currentSequences.length) { say('There are no emails to save yet.', 'var(--text-secondary)'); return false; }
         if (approved()) return false;
-        if (saving.has(leadId)) { say('Still saving. Try again in a moment.', 'var(--text-secondary)'); return false; }
+        if (stillSaving()) return false;
         const rows = currentSequences.map((seq, i) => ({ seq, subject: el(`seq-subject-${i}`).value, body: el(`seq-body-${i}`).value }));
         say('Saving drafts...', 'white');
 
-        saving.add(leadId);
+        let done;
+        saving.set(leadId, new Promise(r => { done = r; }));
         try {
             for (const { seq, subject, body } of rows) {
                 const res = await apiFetch(`${API_BASE}/api/sequences`, {
@@ -227,7 +235,7 @@ export function makeCampaignWindow(page) {
         } catch (e) {
             if (isOpen(mine)) say('Error saving drafts.', 'var(--error)');
             return false;
-        } finally { saving.delete(leadId); }
+        } finally { saving.delete(leadId); done(); }
 
         if (rows.some(({ seq }) => !seq.id)) {
             if (isOpen(mine)) showNotLoaded('Your drafts are saved, but they could not be shown again.');
@@ -273,6 +281,7 @@ export function makeCampaignWindow(page) {
         templateSelect.addEventListener('change', (e) => {
             const template = availableTemplates.find(t => t.id == e.target.value);
             if (!template || !loaded || approved()) return;
+            if (stillSaving()) { templateSelect.value = ''; return; }
             keepTyped();
             // It takes the place of the lead's drafts, number by number. A draft past its end stays
             const steps = JSON.parse(template.steps_json).map(s => ({ ...s, id: currentSequences.find(x => x.email_number === s.email_number)?.id, status: 'draft' }));

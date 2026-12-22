@@ -274,6 +274,53 @@ test('campaign window: Approve pressed while a save is running says so', async (
   assert.equal(c.calls.filter(x => x.url === 'sequences/approve').length, 0);
 });
 
+// The first save of a new email is still on its way, so the page does not know its number yet
+function slowFirstSave() {
+  const rows = [];
+  let release;
+  const c = campaign({ freeLocked: true, answer: (call) => {
+    if (call.url === 'templates') return reply(200, [TEMPLATE]);
+    if (call.method === 'GET') return reply(200, rows.map(r => ({ ...r })));
+    if (call.method !== 'PUT') return null;
+    const added = () => { const row = { id: 900 + rows.length, status: 'draft', ...JSON.parse(JSON.stringify(call.body)) }; rows.push(row); return reply(200, { success: true, id: row.id }); };
+    if (call.body.id) return null;
+    return rows.length || release ? added() : new Promise(r => { release = () => r(added()); });
+  } });
+  return { c, rows, release: () => release() };
+}
+
+test('campaign window: a template chosen while a new email is being saved does not add it twice', async () => {
+  const { c, rows, release } = slowFirstSave();
+  const choose = () => { c.byId('template-select').value = '1'; c.byId('template-select').listeners.change({ target: c.byId('template-select') }); };
+  await c.win.openSequenceModal(1);
+  await c.click('toggle-rule');
+  c.type('By hand', 'Body');
+  const first = c.click('save-sequence-btn');
+  await settle();
+  choose();
+  assert.match(c.status(), /Still saving/);
+  assert.equal(c.byId('template-select').value, '', 'so the same template can be chosen again');
+  release(); await first;
+  choose();
+  c.type('Template 1', 'Hi'); c.type('Template 2', 'Hi', 1);
+  await c.click('save-sequence-btn');
+  assert.deepEqual(rows.map(r => r.email_number), [1, 2]);
+});
+
+test('campaign window: reopening a lead waits for its emails that are still being saved', async () => {
+  const { c, rows, release } = slowFirstSave();
+  await c.win.openSequenceModal(1);
+  c.type('By hand', 'Body');
+  const first = c.click('save-sequence-btn');
+  await settle();
+  const again = c.win.openSequenceModal(1);
+  await settle();
+  release(); await Promise.all([first, again]);
+  assert.match(c.shown(), /By hand/);
+  await c.click('save-sequence-btn');
+  assert.equal(rows.length, 1);
+});
+
 test('campaign window: with no emails, Save and Approve do nothing and say so', async () => {
   const c = campaign({ answer: (call) => (call.url === 'generate-sequence' ? reply(500, {}) : call.method === 'GET' ? reply(200, []) : null) });
   await c.win.openSequenceModal(1);
