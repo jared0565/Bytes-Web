@@ -1,0 +1,75 @@
+# Set up Stripe
+
+How to switch on payment for Starter, Pro and Business. Do it all in a Stripe **sandbox** (the practice area) first, then
+again in live mode. How it works is in the [knowledge base, section 6](../knowledge-base.md#6-plans-bot-modes-and-limits).
+
+**Not yet tried against Stripe.** The tests use a pretend Stripe. Finish "Practise" below before any live key is set.
+
+## In Stripe
+
+1. **Prices.** Make one product each for Starter, Pro and Business. Give each a monthly price in US dollars that matches
+   `bytes-website/public/plans.json`, and set on the **price**:
+
+   | Plan | Lookup key | Metadata |
+   |---|---|---|
+   | Starter | `bytesfx_starter_monthly` | `plan` = `starter` |
+   | Pro | `bytesfx_pro_monthly` | `plan` = `pro` |
+   | Business | `bytesfx_business_monthly` | `plan` = `business` |
+
+2. **Public details.** Set the address of the terms of service. The payment page asks clients to accept them, and Stripe
+   refuses to open it without an address.
+3. **Customer portal.** Let clients update their card, see invoices, switch between the three prices, and cancel **at the
+   end of the billing period**. Charge the difference for a move up straight away. Schedule a move down for the end of
+   the billing period.
+4. **Failed payments.** Retry for two weeks, then **cancel the subscription**. Switch on Stripe's own emails for failed
+   payments and expiring cards.
+5. **Webhook endpoint.** `https://crm-api.bmorris0565.workers.dev/api/webhooks/stripe`, with these events:
+   `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, and `customer.subscription.` followed by
+   `created`, `updated`, `deleted`, `paused` and `resumed`.
+6. **A restricted key** that can write Customers, Checkout Sessions, Customer portal and Subscriptions, and read Prices.
+   Nothing else.
+
+## In Cloudflare
+
+The owner types the two secrets, from `bytes-website/crm-api-worker`. Never put them in a file, a command or a chat:
+
+```
+npx wrangler secret put STRIPE_SECRET_KEY --config wrangler.toml
+npx wrangler secret put STRIPE_WEBHOOK_SECRET --config wrangler.toml
+```
+
+Then change `PAYMENTS` in `wrangler.toml` in a pull request:
+
+- `"test"` with sandbox keys. Only the client IDs in `STRIPE_TEST_CLIENTS` can buy.
+- `"on"` with live keys. Every client on the Free plan can buy.
+- `"off"` stops new purchases. Subscribers can still manage and cancel, as long as the keys stay set.
+
+A key that doesn't match the setting sells nothing.
+
+## Practise
+
+With a test client, Stripe's test cards and a test clock, check each of these in the dashboard:
+
+- buying, and the plan switching on
+- a renewal
+- a move up and a move down
+- a failed payment, then a paid one
+- a failed payment that is never paid
+- cancelling
+- a refund with no cancellation, and what it does to the plan
+- deleting the client
+
+Before going live, set each test client's plan by hand: a practice subscription no longer counts once live keys are set.
+
+## Change a price
+
+Prices in Stripe can't be edited. Make a new price on the same product, move the lookup key to it, and set the same
+`plan` metadata. Leave the metadata on the old price: existing subscribers stay on it, and it is how their plan is known.
+Add the new price to the customer portal. Then change `plans.json`
+([Change plans and prices](change-plans-and-prices.md)). Until both match, that plan can't be bought.
+
+## Good to know
+
+- Refund in Stripe. Refunding and cancelling are separate choices there.
+- Don't delete a customer in Stripe while their client exists: they could not buy again.
+- Change a paying client's plan in Stripe, on their subscription. Manage Clients refuses to.

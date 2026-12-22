@@ -1,0 +1,116 @@
+// Talking to Stripe, and deciding what a client's subscription means for their plan. No database and no
+// settings here: index.js keeps the billing table and changes plans through its own save functions.
+
+// ── Whether payments run ─────────────────────────────────────────────────────
+// The key says which Stripe this is: 1 = real money, 0 = Stripe's practice area, null = no usable key.
+export function paymentsMode(env) {
+    const key = String(env.STRIPE_SECRET_KEY || '');
+    return key.includes('_live_') ? 1 : key.includes('_test_') ? 0 : null;
+}
+// Whether this client can buy a plan now. PAYMENTS (wrangler.toml) is the switch for new purchases only:
+// everything an existing subscriber needs depends on the keys alone. In practice anyone can "pay" with
+// Stripe's public test card, so only the clients named in STRIPE_TEST_CLIENTS can buy.
+export function sellingTo(env, clientId) {
+    const mode = paymentsMode(env);
+    if (mode === null || !env.STRIPE_WEBHOOK_SECRET) return false;
+    if (env.PAYMENTS === 'on') return mode === 1;
+    return env.PAYMENTS === 'test' && mode === 0
+        && String(env.STRIPE_TEST_CLIENTS || '').split(',').map(s => s.trim()).filter(Boolean).includes(clientId);
+}
+
+// ── Requests ─────────────────────────────────────────────────────────────────
+// Fixed, so a change to the account's own version never changes what these replies look like
+const API_VERSION = '2026-12-16.endive';
+// Carries Stripe's status, code and request id, never its message: that can quote an email or a card
+export class StripeError extends Error {
+    constructor(status, error, requestId) {
+        super(`Stripe ${status || 'not reached'} ${[error?.type, error?.code, error?.param, requestId].filter(Boolean).join(' ')}`.trim());
+        this.status = status;
+        this.code = error?.code || '';
+    }
+}
+export async function stripe(env, method, path, params = {}, idempotencyKey = '') {
+    const form = new URLSearchParams(params).toString();
+    const inUrl = method === 'GET' && form;
+    let res, body = null;
+    try {
+        res = await fetch(`https://api.stripe.com/v1${path}${inUrl ? `?${form}` : ''}`, {
+            method, signal: AbortSignal.timeout(15000), body: method === 'POST' ? form : undefined,
+            headers: {
+                Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'Stripe-Version': API_VERSION,
+                ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+                ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+            },
+        });
+        body = await res.json();
+    } catch (err) { throw new StripeError(res?.status || 0, { type: err?.name }); }
+    if (!res.ok) throw new StripeError(res.status, body?.error, res.headers.get('Request-Id'));
+    return body;
+}
+
+// ── Messages from Stripe ─────────────────────────────────────────────────────
+// Stripe-Signature: "t=<seconds>,v1=<hex>[,v1=<hex>]": an HMAC-SHA256 of "<t>.<raw body>" with the endpoint's
+// secret. There are two v1 values while a secret is being replaced. Anything else is refused.
+const MAX_AGE_SECONDS = 5 * 60;
+export async function signedByStripe(rawBody, header, secret) {
+    const parts = String(header || '').split(',').map(p => p.trim().split('='));
+    const t = parts.find(([k]) => k === 't')?.[1] || '';
+    if (!secret || !/^\d+$/.test(t) || Math.abs(Date.now() / 1000 - Number(t)) > MAX_AGE_SECONDS) return false;
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+    for (const [k, v] of parts) {
+        if (k !== 'v1' || !/^[0-9a-f]{64}$/.test(v || '')) continue;
+        const bytes = Uint8Array.from(v.match(/../g), h => parseInt(h, 16));
+        if (await crypto.subtle.verify('HMAC', key, bytes, enc.encode(`${t}.${rawBody}`))) return true;
+    }
+    return false;
+}
+// The messages that can mean a plan has to change. Each one only says whose subscription to look up.
+export const BILLING_EVENTS = new Set([
+    'checkout.session.completed', 'invoice.paid', 'invoice.payment_failed',
+    'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted',
+    'customer.subscription.paused', 'customer.subscription.resumed',
+]);
+
+// ── Prices ───────────────────────────────────────────────────────────────────
+// Each price in Stripe has a lookup key, by which it is found for a new sale, and names its plan in its
+// metadata (plan=starter). The plan is read from the metadata: a lookup key moves to the new price when a
+// price changes, and existing subscribers stay on the old one.
+export async function priceFor(env, plan) {
+    const { data } = await stripe(env, 'GET', '/prices', { 'lookup_keys[]': `bytesfx_${plan.id}_monthly`, active: 'true', limit: '1' });
+    const p = data?.[0];
+    const right = p && p.active && p.currency === 'usd' && p.unit_amount === Math.round(plan.price * 100) && p.recurring?.interval === 'month'
+        && p.recurring.interval_count === 1 && p.metadata?.plan === plan.id && p.livemode === (paymentsMode(env) === 1);
+    return right ? p.id : null;
+}
+
+// ── What a customer's subscriptions mean ─────────────────────────────────────
+// Being charged, or can be again: no second purchase, no plan change by hand, cancelled before a delete
+export const LIVE = new Set(['active', 'trialing', 'past_due', 'unpaid', 'paused']);
+const PAID_FOR = new Set(['active', 'trialing', 'past_due']);
+export const ENDED = new Set(['canceled', 'incomplete_expired']);
+
+// subs: every subscription the customer has. row: what the billing table says now. order: plan ids, smallest
+// first. Returns { sub, plan } to record (plan null = no paid plan), or { sub: null } when there is nothing to
+// record. `problem` is for the log; whatever the reason, it never takes a plan away.
+export function readSubscriptions(subs, row, order) {
+    const live = subs.filter(s => LIVE.has(s.status)).sort((a, b) => b.created - a.created);
+    const sub = live.find(s => PAID_FOR.has(s.status)) || live[0];
+    if (!sub) {
+        // The plan goes only when the subscription it came from is seen to have ended
+        const last = subs.find(s => s.id === row.subscription_id);
+        if (last && ENDED.has(last.status)) return { sub: last, plan: null };
+        return { sub: null, problem: row.subscription_id ? 'their subscription was not in Stripe\'s answer' : '' };
+    }
+    const problem = live.length > 1 ? `${live.length} subscriptions at once` : '';
+    if (!PAID_FOR.has(sub.status)) return { sub, plan: null, problem };
+    const plan = sub.items?.data?.[0]?.price?.metadata?.plan;
+    if (!order.includes(plan)) return { sub, plan: row.plan, problem: 'the price names no plan' };
+    // While a payment is overdue the client keeps what they had, and does not move up
+    const overdueRise = sub.status === 'past_due' && order.indexOf(plan) > order.indexOf(row.plan);
+    return { sub, plan: overdueRise ? row.plan : plan, problem };
+}
+export function subscriptionDates(sub) {
+    const end = (sub.items?.data?.[0]?.current_period_end || 0) * 1000;
+    return { periodEnd: end, cancelAt: sub.cancel_at ? sub.cancel_at * 1000 : sub.cancel_at_period_end ? end : 0 };
+}

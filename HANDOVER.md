@@ -145,9 +145,10 @@ website worker instead.
 | `GEMINI_API_KEY` | Fallback when the `LLM` binding is unavailable |
 | `RESEND_API_KEY`, `WEBSITE_MAIL_FROM`, `WEBSITE_MAIL_NAME` | Bytes website email sender (a sender saved in Settings takes priority) |
 | `WEBHOOK_SECRET` | **Set the same value in chatbot-api.** Checks the signature on the calls chatbot-api makes to the webhook routes |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Not set yet. Payment through Stripe (`docs/how-to/set-up-stripe.md`) |
 
 Vars in `wrangler.toml`: `ALLOWED_ORIGINS`, `AUTH_REDIRECT_URL`, `FRONTEND_*_URL`, `REPLY_DOMAIN=reply.bytesfx.com`,
-`ADMIN_EMAILS`.
+`ADMIN_EMAILS`, `PAYMENTS` (`off`), `STRIPE_TEST_CLIENTS`.
 - `ALLOWED_ORIGINS` includes `http://localhost:5173` and `http://localhost:3000` so a dev server can reach crm-api.
   Since 27 Oct 2026 the **session cookie is ignored for a local origin** (only the JWT in the `Authorization` header
   counts there), so a page served by any local process cannot act as the signed-in owner. The dashboard still works
