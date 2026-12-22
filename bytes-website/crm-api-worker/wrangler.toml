@@ -13,6 +13,11 @@ FRONTEND_DASHBOARD_URL  = "https://web.bytesfx.com/dashboard/"
 # reply@REPLY_DOMAIN → this worker, with subaddressing on). Reply tracking switches itself on
 # once that domain's MX records point at Cloudflare.
 REPLY_DOMAIN = "reply.bytesfx.com"
+# Buying a plan through Stripe: "off", "test" (Stripe's practice keys, and only the client IDs listed in
+# STRIPE_TEST_CLIENTS, comma-separated) or "on" (live keys). It stops new purchases only: existing
+# subscribers can still manage or cancel. Set-up: docs/how-to/set-up-stripe.md
+PAYMENTS = "off"
+STRIPE_TEST_CLIENTS = ""
 # Only these emails can sign in to the dashboard (comma-separated)
 ADMIN_EMAILS = "fbmacagba@gmail.com,fbm2k11@gmail.com,jared0565@gmail.com"
 
@@ -79,3 +84,5 @@ crons = ["* * * * *"]
 # FACEBOOK_CLIENT_SECRET
 # LINKEDIN_CLIENT_ID
 # LINKEDIN_CLIENT_SECRET
+# STRIPE_SECRET_KEY       (a restricted key; practice or live)
+# STRIPE_WEBHOOK_SECRET   (the signing secret of the webhook endpoint)

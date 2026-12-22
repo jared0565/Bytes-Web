@@ -44,4 +44,8 @@ Before you change it, read the plan table and the rules in the
 
 - **Premium models.** No plan may promise them, and the build fails if a plan card does. AI Plus only allows a premium
   model: an admin has to choose it for the bot, and a plan change does not.
-- **Plan changes are manual.** There is no payment integration. Admins change a client's plan in Manage Clients.
+- **Stripe's prices.** They are kept in Stripe as well, and a plan whose price there differs from `plans.json` can't be
+  bought. Once payments are on, change both on the same day (see [Set up Stripe](set-up-stripe.md#change-a-price)).
+  Existing subscribers stay on the price they signed up to.
+- **Who changes a plan.** Stripe does for a client with a subscription, and Manage Clients refuses to. Admins change
+  every other client's plan there.

@@ -145,9 +145,10 @@ website worker instead.
 | `GEMINI_API_KEY` | Fallback when the `LLM` binding is unavailable |
 | `RESEND_API_KEY`, `WEBSITE_MAIL_FROM`, `WEBSITE_MAIL_NAME` | Bytes website email sender (a sender saved in Settings takes priority) |
 | `WEBHOOK_SECRET` | **Set the same value in chatbot-api.** Checks the signature on the calls chatbot-api makes to the webhook routes |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Not set yet. Payment through Stripe (`docs/how-to/set-up-stripe.md`) |
 
 Vars in `wrangler.toml`: `ALLOWED_ORIGINS`, `AUTH_REDIRECT_URL`, `FRONTEND_*_URL`, `REPLY_DOMAIN=reply.bytesfx.com`,
-`ADMIN_EMAILS`.
+`ADMIN_EMAILS`, `PAYMENTS` (`off`), `STRIPE_TEST_CLIENTS`.
 - `ALLOWED_ORIGINS` includes `http://localhost:5173` and `http://localhost:3000` so a dev server can reach crm-api.
   Since 27 Oct 2026 the **session cookie is ignored for a local origin** (only the JWT in the `Authorization` header
   counts there), so a page served by any local process cannot act as the signed-in owner. The dashboard still works
@@ -259,7 +260,7 @@ visitor's network, on purpose, so a phone that changes network keeps its chat.
   and cut the saved website list to the new plan's limit (the first websites are kept). The list is also cut when an
   admin saves a client's websites, and an hourly pass (at :07, with the other hourly jobs) cuts any list left over
   from an earlier downgrade.
-- **Plan changes are manual:** there is **no payment integration**. Admins change plans in Manage Clients. "Choose
+- **Plan changes are manual** while payments are off (built, see `docs/how-to/set-up-stripe.md`). Admins change plans in Manage Clients. "Choose
   <plan>" on the Pricing section pre-fills the contact form.
 
 ---
@@ -610,7 +611,8 @@ gitignored).
 
 ## 11. Open items and ideas (not built)
 
-1. **Payments:** a Stripe checkout so Pricing and upgrades are self-serve. Plans are admin-set today.
+1. **Payments:** the server side of Stripe is built and switched off (`docs/how-to/set-up-stripe.md`). Still to do: a
+   Plan & billing page in the dashboard, practice runs in a Stripe sandbox, and the terms. Plans are admin-set today.
 2. **Test clients: nothing left to delete.** (Rewritten 3 Nov 2026; the old list of 7 was stale.)
    - `fb-mac-114dc095`, `fb-mac-23d780b3`: **deleted 2 Nov 2026** with the Delete client button, which
      removed their D1 rows, R2 files and KV keys. The `users` table was untouched (4 admin accounts

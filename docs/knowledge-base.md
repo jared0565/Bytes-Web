@@ -257,6 +257,7 @@ never committed. Neither worker has one today.
 - `settings_history`: every change to a client's settings (see "Settings change history" below)
 - `signup_claims`: the gate a sign-up goes through (see "Sign-up claims" below)
 - `website_trials`: which client has had which website (see "Sign-up claims" below)
+- `billing`: who a client is to Stripe, and what their subscription gives (see "Payments" in section 6)
 
 **Schema made by migrations.** `bytes-website/crm-api-worker/migrations/` holds three files:
 
@@ -280,6 +281,8 @@ never committed. Neither worker has one today.
   label for the message) and `visitor` (the scrambled visitor ID), plus indexes. It creates no tables. crm-api's
   `/api/logs` leaves `visitor` out of what it returns.
 - crm-api `ensureHistory()`: the `settings_history` table and its indexes, on the first settings change or history read.
+- crm-api `ensureBilling()`: the `billing` table and its index, on the first billing request, plan change or client
+  deletion.
 - crm-api `ensureClaims()`: the `signup_claims` and `website_trials` tables, on the first sign-up, saved website list,
   load of Manage Clients or release of a used email.
 
@@ -494,6 +497,28 @@ the filled button. Move the flag to change the recommended plan.
 
 Older mode names map across: `free` and `standard` become `scripted`; `pro` becomes `ai`; `elite` becomes `ai_plus`.
 
+**Payments (Stripe).** Built, and off: `PAYMENTS` in crm-api's `wrangler.toml` is `off`, no key is set, and the
+dashboard has no page for it yet. To switch it on, follow [Set up Stripe](how-to/set-up-stripe.md).
+
+| Route | What it does |
+|---|---|
+| `GET /api/billing` | The client's subscription, and whether they can buy |
+| `POST /api/billing/checkout` | `{ plan }`: the address of a Stripe page to pay on |
+| `POST /api/billing/portal` | The address of Stripe's page for card, plan, invoices and cancelling |
+| `POST /api/webhooks/stripe` | Signed messages from Stripe |
+
+- A message only says whose subscription to look up. `syncBilling` asks Stripe for the current state and moves the plan
+  to it, so repeated, late and out-of-order messages do no harm. A daily check at 03:07 UTC looks everyone up again.
+- `billing.plan` is the plan Stripe pays for. When it is null, the client's plan is set by hand and payment never
+  touches it.
+- A failed payment keeps the plan while Stripe retries. The plan goes to Free only when the subscription is seen to have
+  ended, or is unpaid or paused. A fault or an odd answer changes nothing and logs an error.
+- The chatbot's settings follow the plan only when it changes, so a renewal keeps a mode an admin chose.
+- Deleting a client closes their payment page and cancels their subscription first. If that fails, nothing is deleted.
+  Once a client has been to a real payment page, deleting them needs the live key, so keep the keys set even if payments
+  are switched off.
+- Practice keys work only for the client IDs in `STRIPE_TEST_CLIENTS`, because anyone can pay with Stripe's test card.
+
 **Chat limits** are the same on every plan. The first four are in `plans.json` under `chat`:
 
 | Limit | Value | Notes |
@@ -528,7 +553,7 @@ tied to the visitor's network, on purpose, so a phone that changes network keeps
 - **Plan changes:** the bot moves to the new plan's top mode. A downgrade forces the badge on, strips white-label
   fields and cuts the saved website list to what the new plan allows (the first websites are kept). The list is also
   cut when an admin saves a client's websites, and an hourly pass cuts any list left over from an earlier downgrade.
-- **Plan changes are manual.** There is **no payment integration**. Admins change plans in Manage Clients. "Choose
+- **Plan changes are manual** while payments are off (see "Payments" above). Admins change plans in Manage Clients. "Choose
   <plan>" on the Pricing section pre-fills the contact form.
 
 ---
@@ -921,6 +946,7 @@ crm-api's only cron trigger runs every minute (`wrangler.toml`). The hourly jobs
   three follow-ups after a proposal), and trial expiry (Free → scripted).
 - **Hourly, at :07 UTC:** page-view retention, lead-file cleanup (90 days after Lost, or after 90 quiet days; Won keeps
   its files), and the one-time mode migration.
+- **Daily, at 03:07 UTC:** the billing check (section 6, "Payments"). It does nothing without a Stripe key.
 
 chatbot-api also has an hourly cron trigger, but its handler does nothing on purpose: crm-api sends the drip emails, so
 the two workers never both work through a sequence.
@@ -1037,7 +1063,8 @@ model-catalogue requests mocked. Never point a UI check at production.
 
 The owner's full list, with the detail, is in `HANDOVER.md` section 11. The main points:
 
-- **Payments.** There is no payment integration. Plans are set by admins. A Stripe checkout is an idea, not built.
+- **Payments.** The server side of Stripe is built and switched off (section 6, "Payments"). The dashboard has no page
+  for it, and it has not been tried against Stripe. Plans are set by admins until then.
 - **Test clients.** On 12 Oct 2026 `HANDOVER.md` listed seven test clients to delete with the Delete client button
   (not re-checked here: that needs the live dashboard).
 - **Lead-limit caps.** Paid plans say "unlimited". Caps would be added in `plans.json`; enforcement already reads them.
