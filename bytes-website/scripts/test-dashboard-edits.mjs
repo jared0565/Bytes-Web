@@ -231,6 +231,49 @@ test('campaign window: a template takes the place of the lead\'s drafts, and lea
   assert.equal(c.canSave(), false);
 });
 
+test('campaign window: a template does not bring back the old text of a draft past its end', async () => {
+  const three = [1, 2, 3].map(n => ({ id: 10 + n, email_number: n, subject: `Old ${n}`, body: 'Old', status: 'draft' }));
+  const c = campaign({ answer: (call) => (call.url === 'templates' ? reply(200, [TEMPLATE]) : call.method === 'GET' ? reply(200, three) : null) });
+  const choose = () => c.byId('template-select').listeners.change({ target: { value: '1' } });
+  await c.win.openSequenceModal(1);
+  await c.click('toggle-rule');
+  c.type('Old 1', 'Old'); c.type('Old 2', 'Old', 1); c.type('Mine', 'Saved', 2);
+  await c.click('save-sequence-btn');
+  choose();
+  assert.match(c.shown(), /Template 2[\s\S]*Mine[\s\S]*Saved/);
+  assert.doesNotMatch(c.shown(), /Old 3/);
+  c.type('Mine', 'Typed, not saved', 2);
+  choose();
+  assert.match(c.shown(), /Typed, not saved/);
+});
+
+test('campaign window: once approved, nothing opens the emails for editing again', async () => {
+  const c = campaign({ answer: (call) => (call.url === 'templates' ? reply(200, [TEMPLATE]) : null) });
+  await c.win.openSequenceModal(1);
+  c.type('Final', 'Body');
+  await c.click('approve-sequence-btn');
+  const saved = c.puts().length;
+  await c.click('toggle-rule');
+  c.byId('template-select').listeners.change({ target: { value: '1' } });
+  assert.equal(c.canSave(), false);
+  c.click('toggle-manual'); c.click('add-manual-step-btn');
+  assert.equal(c.canSave(), false);
+  await c.click('save-sequence-btn');
+  assert.equal(c.puts().length, saved);
+});
+
+test('campaign window: Approve pressed while a save is running says so', async () => {
+  let release;
+  const c = campaign({ answer: (call) => (call.method === 'PUT' ? new Promise(r => { release = () => r(reply(200, { id: 10 })); }) : null) });
+  await c.win.openSequenceModal(1);
+  const first = c.click('save-sequence-btn');
+  await settle();
+  await c.click('approve-sequence-btn');
+  assert.match(c.status(), /Still saving/);
+  release(); await first;
+  assert.equal(c.calls.filter(x => x.url === 'sequences/approve').length, 0);
+});
+
 test('campaign window: with no emails, Save and Approve do nothing and say so', async () => {
   const c = campaign({ answer: (call) => (call.url === 'generate-sequence' ? reply(500, {}) : call.method === 'GET' ? reply(200, []) : null) });
   await c.win.openSequenceModal(1);

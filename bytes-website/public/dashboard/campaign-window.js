@@ -169,7 +169,7 @@ export function makeCampaignWindow(page) {
         if (!loaded || !currentSequences.length) return;
 
         // Check global status of this lead's sequence
-        const isApproved = currentSequences.some(s => s.status !== 'draft');
+        const isApproved = approved();
 
         sequenceEditorContainer.innerHTML = currentSequences.map((seq, index) => `
         <div class="sequence-step" style="margin-bottom: 2rem; padding: 1.5rem; border: 1px solid var(--border-color); border-radius: 8px; background: rgba(0,0,0,0.2);">
@@ -190,13 +190,25 @@ export function makeCampaignWindow(page) {
         if (isApproved) say('Campaign is already Approved/Active and cannot be edited.', 'var(--text-secondary)');
     }
 
+    // What is typed in the fields goes into the emails before they are drawn again
+    function keepTyped() {
+        currentSequences.forEach((seq, i) => {
+            const subjEl = el(`seq-subject-${i}`), bodyEl = el(`seq-body-${i}`);
+            if (subjEl) seq.subject = subjEl.value;
+            if (bodyEl) seq.body = bodyEl.value;
+        });
+    }
+
+    const approved = () => currentSequences.some(s => s.status !== 'draft');
+
     // Returns true when every draft saved, so Approve can wait for it
     async function saveDrafts() {
         if (!loaded) return false;
         // Read everything before the first wait: the fields may show another lead by the time it ends
         const leadId = currentLeadId, mine = visit;
         if (!currentSequences.length) { say('There are no emails to save yet.', 'var(--text-secondary)'); return false; }
-        if (saving.has(leadId)) return false;
+        if (approved()) return false;
+        if (saving.has(leadId)) { say('Still saving. Try again in a moment.', 'var(--text-secondary)'); return false; }
         const rows = currentSequences.map((seq, i) => ({ seq, subject: el(`seq-subject-${i}`).value, body: el(`seq-body-${i}`).value }));
         say('Saving drafts...', 'white');
 
@@ -245,6 +257,7 @@ export function makeCampaignWindow(page) {
             if (!isOpen(mine)) return;
             if (res.ok) {
                 say('Campaign Approved & Deployed! 🚀', 'var(--success)');
+                currentSequences.forEach(s => { s.status = 'approved'; });
                 saveSequenceBtn.classList.add('hidden');
                 approveSequenceBtn.classList.add('hidden');
 
@@ -259,10 +272,11 @@ export function makeCampaignWindow(page) {
     function wireCampaignWindow() {
         templateSelect.addEventListener('change', (e) => {
             const template = availableTemplates.find(t => t.id == e.target.value);
-            if (!template || !loaded || currentSequences.some(s => s.status !== 'draft')) return; // approved: not to be replaced
+            if (!template || !loaded || approved()) return;
+            keepTyped();
             // It takes the place of the lead's drafts, number by number. A draft past its end stays
             const steps = JSON.parse(template.steps_json).map(s => ({ ...s, id: currentSequences.find(x => x.email_number === s.email_number)?.id, status: 'draft' }));
-            show([...steps, ...currentSequences.filter(x => x.id && !steps.some(s => s.email_number === x.email_number))]);
+            show([...steps, ...currentSequences.filter(x => x.id && !steps.some(s => s.id === x.id))]);
         });
 
         toggleAiBtn.addEventListener('click', () => {
@@ -288,13 +302,8 @@ export function makeCampaignWindow(page) {
         });
 
         addManualStepBtn.addEventListener('click', () => {
-            if (!loaded) return;
-            // make sure to preserve any changes user already typed in
-            currentSequences.forEach((seq, i) => {
-                const subjEl = el(`seq-subject-${i}`), bodyEl = el(`seq-body-${i}`);
-                if (subjEl) seq.subject = subjEl.value;
-                if (bodyEl) seq.body = bodyEl.value;
-            });
+            if (!loaded || approved()) return;
+            keepTyped();
             show([...currentSequences, { ...blankStep(), email_number: currentSequences.length + 1 }]);
         });
 
