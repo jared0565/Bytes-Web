@@ -466,6 +466,22 @@ for (const [label, path, before] of [['a first purchase, before their customer i
     onRun = null;
     ok('nor when the purchase finishes while the delete is half done', st === 200 && done?.[0] === 409 && !done[1].url && [...S.sessions.values()].at(-1).status === 'expired', `${st} ${done?.[0]} ${[...S.sessions.values()].at(-1).status}`);
 }
+// A message that was already waiting for Stripe's answer when the delete began. Looked at half way: by the end
+// the delete has cleared whatever it wrote
+{
+    const c = await joined('waiting');
+    sub('sub_w', c, 'starter');
+    const cfg = kv.get('client:waiting');
+    let go, there, halfway;
+    const wait = new Promise(r => { go = r; }), arrived = new Promise(r => { there = r; });
+    S.before = async () => { S.before = null; there(); await wait; };
+    const message = changed(c);
+    await arrived;
+    onRun = async (sql) => { if (/^DELETE FROM lead_messages/.test(sql)) { onRun = null; go(); await message; halfway = [planOf('waiting'), kv.get('client:waiting') === cfg]; } };
+    [st] = await call('admin', 'DELETE', '/api/admin/clients/waiting', { confirm: 'waiting' });
+    onRun = null;
+    ok('a message that began before the delete changes nothing during it', st === 200 && halfway?.[0] === 'free' && halfway[1], `${st} ${halfway}`);
+}
 // Cancelling makes Stripe send its message while the rest of the client is still being deleted
 let lookups = -1, sent = null;
 onRun = async (sql) => { if (/^DELETE FROM lead_messages/.test(sql)) { onRun = null; S.calls.length = 0; sent = await hook('customer.subscription.deleted', { customer: cAll }); lookups = S.calls.length; } };

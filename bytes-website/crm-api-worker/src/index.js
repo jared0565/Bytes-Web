@@ -1619,13 +1619,14 @@ async function closeCheckout(env, id) {
 }
 
 // Before a client is deleted: marks them as closing, then closes their payment page and cancels every
-// subscription. Throws if it can't. A client who has been to a real payment page can only be deleted with the
+// subscription. Taking the claim away stops a message that is still waiting for Stripe's answer (syncBilling).
+// Throws if it can't. A client who has been to a real payment page can only be deleted with the
 // live key: what is recorded here may be behind, so only Stripe can say that they have nothing to pay.
 async function endBilling(env, clientId) {
     await ensureBilling(env);
     const mode = paymentsMode(env);
     if (mode !== null) {
-        await env.DB.prepare('INSERT INTO billing (client_id, live, closing_at) VALUES (?, ?, ?) ON CONFLICT(client_id, live) DO UPDATE SET closing_at = excluded.closing_at')
+        await env.DB.prepare('INSERT INTO billing (client_id, live, closing_at) VALUES (?, ?, ?) ON CONFLICT(client_id, live) DO UPDATE SET closing_at = excluded.closing_at, claim = NULL')
             .bind(clientId, mode, Date.now()).run();
     }
     try { await stopBilling(env, clientId, mode); }
