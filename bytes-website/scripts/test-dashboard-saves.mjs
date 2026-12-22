@@ -53,7 +53,7 @@ function standIn(extra = {}) {
     API_BASE: 'API', apiFetch, document: { getElementById: byId, querySelectorAll: () => [], querySelector: () => null },
     modelCatalog: null, userRole: 'admin', installationData: {},
     ensureModelCatalog: async () => {}, salesFill: async () => {}, loadChatbotStatus: async () => {},
-    salesCollect: () => ({ values: { bookingUrl: '', alertEmail: '' } }), servicesOf: () => [], domainListOf: () => [], siteDomainList: () => [],
+    salesCollect: () => ({ values: { bookingUrl: '', alertEmail: '' } }), servicesOf: () => [], domainListOf: () => [],
     cbMode: (m) => m || 'scripted', mcPlanName: () => 'Free', modelCostHtml: () => '',
     mcbEl: byId, ...extra,
   };
@@ -318,7 +318,7 @@ test('Bytes website settings: only a save clears "Unsaved changes", not every me
   const rule = source.match(/const SITE_SAVED = (\/.*\/);/);
   assert.ok(rule, 'main.js names the rule');
   const re = new RegExp(rule[1].slice(1, -1));
-  for (const t of ['Website settings saved.', 'Saved. 2 invalid domains were skipped.']) assert.ok(re.test(t), t);
+  for (const t of ['Website settings saved.']) assert.ok(re.test(t), t);
   for (const t of ['The website settings have not loaded, so nothing was saved. Reload the page and try again.', 'Save failed: HTTP 500', 'Saving…']) assert.ok(!re.test(t), t);
 });
 

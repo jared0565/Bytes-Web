@@ -6,7 +6,7 @@ export function makeSiteForm(page) {
     // The live model list is not among these: it is read from `page` when the form loads
     const {
         document, API_BASE, MODEL_TEST_STATUS, apiFetch, cbMode, choicesSaved, ensureModelCatalog, loadPlatformModels, loadSiteMail,
-        modelCostHtml, modelTestDue, populateModelSelect, salesCollect, salesFill, servicesFill, servicesOf, siteDomainList, siteHealth, siteRefreshUI,
+        modelCostHtml, modelTestDue, populateModelSelect, salesCollect, salesFill, servicesFill, servicesOf, siteHealth, siteRefreshUI,
     } = page;
 
     // True once the website form holds its saved values (see the save handler)
@@ -37,7 +37,6 @@ export function makeSiteForm(page) {
             servicesFill('site-services', d.services);
             document.getElementById('site-llm-effort').value = ['low', 'medium', 'high'].includes(d.llmEffort) ? d.llmEffort : 'medium';
             document.getElementById('site-llm-effort').dataset.saved = document.getElementById('site-llm-effort').value;
-            document.getElementById('site-domains').value = (d.allowedDomains || []).join('\n');
             document.getElementById('site-prompt').value = d.systemPrompt || '';
             document.querySelectorAll('#site-settings-view [data-social]').forEach(el => {
                 el.value = (d.socials || {})[el.dataset.social] || '';
@@ -63,14 +62,13 @@ export function makeSiteForm(page) {
             const btn = document.getElementById('site-save-btn');
             const modelSel = document.getElementById('site-llm-model');
             // The form posts every field: saved before it loaded, it would store an empty name, empty
-            // instructions and an empty website list for the Bytes site's own chatbot
+            // instructions for the Bytes site's own chatbot
             if (!siteFormLoaded) { status.textContent = 'The website settings have not loaded, so nothing was saved. Reload the page and try again.'; status.style.color = 'var(--error)'; return; }
             const body = {
                 companyName: document.getElementById('site-company-name').value.trim(),
                 mode: document.getElementById('site-mode').value,
                 services: servicesOf('site-services'),
                 llmEffort: document.getElementById('site-llm-effort').value,
-                allowedDomains: siteDomainList(),
                 systemPrompt: document.getElementById('site-prompt').value.trim(),
                 socials: Object.fromEntries([...document.querySelectorAll('#site-settings-view [data-social]')].map(el => [el.dataset.social, el.value.trim()])),
             };
@@ -97,9 +95,7 @@ export function makeSiteForm(page) {
                 }
                 choicesSaved(...siteChoices);
                 if (data.socials) document.querySelectorAll('#site-settings-view [data-social]').forEach(el => { el.value = data.socials[el.dataset.social] || ''; });
-                const dropped = body.allowedDomains.length - (data.allowedDomains || []).length;
-                if (data.allowedDomains) document.getElementById('site-domains').value = data.allowedDomains.join('\n');
-                status.textContent = dropped > 0 ? `Saved. ${dropped} invalid domain${dropped === 1 ? ' was' : 's were'} skipped.` : 'Website settings saved.';
+                status.textContent = 'Website settings saved.';
                 status.style.color = 'var(--success)';
             } catch (e) {
                 status.textContent = `Save failed: ${e.message}`;
