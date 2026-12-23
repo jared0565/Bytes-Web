@@ -2090,7 +2090,7 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
             expires_at: String(Math.floor(Date.now() / 1000) + 35 * 60),
             'adaptive_pricing[enabled]': 'false', // dollars, never the buyer's own currency
             // Cards only: a slower method could switch a plan on before the money arrives
-            'payment_method_types[0]': 'card', 'consent_collection[terms_of_service]': 'required',
+            'allowed_payment_method_types[0]': 'card', 'consent_collection[terms_of_service]': 'required',
             success_url: backToDashboard(env, 'done'), cancel_url: backToDashboard(env, 'cancelled'),
         });
         // The page is given out only if none was since this request began, so of two tabs one gets a page. A client
