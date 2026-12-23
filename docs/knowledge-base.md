@@ -505,8 +505,8 @@ the filled button. Move the flag to change the recommended plan.
 
 Older mode names map across: `free` and `standard` become `scripted`; `pro` becomes `ai`; `elite` becomes `ai_plus`.
 
-**Payments (Stripe).** Built, and off: `PAYMENTS` in crm-api's `wrangler.toml` is `off` and no key is set. To switch it
-on, follow [Set up Stripe](how-to/set-up-stripe.md).
+**Payments (Stripe).** Built, and being practised: `PAYMENTS` in crm-api's `wrangler.toml` is `test`, with practice keys, so
+only the test clients named there can buy. To go live, follow [Set up Stripe](how-to/set-up-stripe.md).
 
 | Route | What it does |
 |---|---|

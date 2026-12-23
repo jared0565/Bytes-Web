@@ -3,12 +3,14 @@
 How to switch on payment for Starter, Pro and Business. Do it all in a Stripe **sandbox** (the practice area) first, then
 again in live mode. How it works is in the [knowledge base, section 6](../knowledge-base.md#6-plans-bot-modes-and-limits).
 
-**Not yet tried against Stripe.** The tests use a pretend Stripe. Finish "Practise" below before any live key is set.
+**Not finished.** The tests use a pretend Stripe. Finish "Practise" below before any live key is set.
 
 ## In Stripe
 
-1. **Prices.** Make one product each for Starter, Pro and Business. Give each a monthly price in US dollars that matches
-   `bytes-website/public/plans.json`, and set on the **price**:
+1. **Prices.** Make one product each for Starter, Pro and Business. Give each a monthly price that matches
+   `bytes-website/public/plans.json`. Choose **USD** each time: the form starts in the account's own currency. The lookup key is
+   under "Additional options". The metadata goes on the **price**, not the product: save the product, open its price, then
+   "Edit metadata".
 
    | Plan | Lookup key | Metadata |
    |---|---|---|
@@ -16,18 +18,22 @@ again in live mode. How it works is in the [knowledge base, section 6](../knowle
    | Pro | `bytesfx_pro_monthly` | `plan` = `pro` |
    | Business | `bytesfx_business_monthly` | `plan` = `business` |
 
+   Give all three the same "Include tax in price" setting. Its default can differ from one form to the next.
+
 2. **Public details.** Set the address of the terms of service. The payment page asks clients to accept them, and Stripe
    refuses to open it without an address.
 3. **Customer portal.** Let clients update their card, see invoices, switch between the three prices, and cancel **at the
    end of the billing period**. Charge the difference for a move up straight away. Schedule a move down for the end of
-   the billing period.
-4. **Failed payments.** Retry for two weeks, then **cancel the subscription**. Switch on Stripe's own emails for failed
-   payments and expiring cards.
+   the billing period. Switch **Pause** off: it can start switched on.
+4. **Failed payments.** Retry for two weeks (the setting can start at three), then **cancel the subscription**. Switch on
+   Stripe's own emails for failed card payments and expiring cards. For updating a card, choose "Link to a Stripe-hosted page".
 5. **Webhook endpoint.** `https://crm-api.bmorris0565.workers.dev/api/webhooks/stripe`, with these events:
    `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, and `customer.subscription.` followed by
-   `created`, `updated`, `deleted`, `paused` and `resumed`.
-6. **A restricted key** that can write Customers, Checkout Sessions, Customer portal and Subscriptions, and read Prices.
-   Nothing else, unless reading a booked move needs one more (see "Practise").
+   `created`, `updated`, `deleted`, `paused` and `resumed`. Choose the **Snapshot** payload style, and the API version in
+   `src/stripe.js` (`API_VERSION`): the form starts on the account's own version, which can be years old.
+6. **A secret key with custom permissions** (Stripe used to call it a restricted key): write for Customers, Checkout Sessions,
+   Customer Portal and Subscriptions, read for Prices. Nothing else, and nothing under "In connected accounts".
+   Subscriptions covers the schedules that booked moves are kept on.
 
 ## In Cloudflare
 
@@ -66,8 +72,8 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 - what the page promises: a move up starts at once and shows the difference to pay before it is confirmed. A move down and
   a cancellation wait until the paid month ends, and can be taken back before then
 - a move up and a move down, from the buttons on "Plan & billing" and from Stripe's own page
-- a move down that is booked: the page shows the plan and the date. If it only says that a change is booked, the key may
-  not read subscription schedules: the log says so, and the key needs that permission
+- a move up whose payment fails: which plan the client has afterwards, and what they are charged
+- a move down that is booked: the page shows the plan and the date. If it only says that a change is booked, the log says why
 - taking a booked move back
 - buying in the trial: the payment page asks for the money that day
 - signing out while on Stripe's page, then coming back
@@ -84,7 +90,9 @@ pages, the `bytesfx_client_id` metadata on a `checkout.session.completed` messag
 that Stripe itself signed. The buttons for one move or a cancellation should open the page that confirms it. If Stripe's
 front page opens instead, the portal's settings don't offer that move, and the log says so.
 
-Before going live, set each test client's plan by hand: a practice subscription no longer counts once live keys are set.
+Before the live keys are set, cancel each practice subscription in Stripe and check that the client's plan is Free, or delete
+the test client. A practice subscription no longer counts once live keys are set, and the plan would stay on. It can't be set
+by hand while the subscription runs.
 
 ## Change a price
 

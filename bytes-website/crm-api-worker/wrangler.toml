@@ -16,8 +16,8 @@ REPLY_DOMAIN = "reply.bytesfx.com"
 # Buying a plan through Stripe: "off", "test" (Stripe's practice keys, and only the client IDs listed in
 # STRIPE_TEST_CLIENTS, comma-separated) or "on" (live keys). It stops new purchases only: existing
 # subscribers can still manage or cancel. Set-up: docs/how-to/set-up-stripe.md
-PAYMENTS = "off"
-STRIPE_TEST_CLIENTS = ""
+PAYMENTS = "test"
+STRIPE_TEST_CLIENTS = "stripe-practice-one-79422032"
 # Only these emails can sign in to the dashboard (comma-separated)
 ADMIN_EMAILS = "fbmacagba@gmail.com,fbm2k11@gmail.com,jared0565@gmail.com"
 
