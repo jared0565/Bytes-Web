@@ -547,6 +547,9 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
   mode is only fitted again if an earlier change of plan didn't reach the settings.
 - A failed payment keeps the plan while Stripe retries. The plan goes to Free only when the subscription is seen to have
   ended, or is unpaid or paused. A fault or an odd answer changes nothing and logs an error.
+- When a subscription has ended, the bills it left unpaid are voided in Stripe (`voidUnpaid`). So BytesFX gives up the last
+  bill. The client would otherwise still be asked to pay for a plan that is over. Bills made by hand stay. If it fails, the
+  plan still goes to Free, BytesFX gets an email, and the daily check tries again. The key needs "Write" for Invoices.
 - The chatbot's settings follow the plan only when it changes, so a renewal keeps a mode an admin chose. `fittedTo` in
   the saved settings is the plan they were last fitted to. If it isn't the plan Stripe pays for, they are fitted again.
 - An admin's plan or trial change works the same way without Stripe: it writes a new `plan_mark` in `crm_settings`, and

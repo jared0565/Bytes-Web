@@ -1760,6 +1760,7 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     const finished = async (row) => {
         await tellNews(env, saved, sub, problem !== NO_PLAN);
         await keepNotices(env, clientId, live, wrong);
+        if (ENDED.has(sub.status)) await voidUnpaid(env, row, sub);
         if (!booked) return row;
         let next;
         try { next = await bookedMove(env, sub, SOLD_ORDER); } catch (err) {
@@ -1783,6 +1784,25 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     // plan is then theirs, but the chatbot's settings may have been written last here: they are fitted again
     if (wrote && await clientLive(env, clientId)) await syncBotMode(env, clientId, true, byStripe);
     return outrun(null); // their finishing the step is enough, whenever it was
+}
+
+// The bills a plan left unpaid when it ended. Stripe keeps offering them to the client, and paying one would not bring
+// the plan back, so they are given up. Bills that BytesFX made by hand stay. The plan never waits for this: what fails is
+// told to BytesFX, and tried again at the next look (the daily check's, at the latest).
+async function voidUnpaid(env, { client_id: clientId, live, customer_id: customer }, sub) {
+    const unpaid = (i) => ['open', 'uncollectible'].includes(i.status);
+    try {
+        const { data } = await stripe(env, 'GET', '/invoices', { subscription: sub.id, limit: '100' });
+        for (const i of (data || []).filter(i => unpaid(i) && i.billing_reason !== 'manual')) {
+            // Another message may have done it already, or the client may have just paid it
+            try { await stripe(env, 'POST', `/invoices/${i.id}/void`); }
+            catch (err) { if (unpaid(await stripe(env, 'GET', `/invoices/${i.id}`))) throw err; }
+        }
+    } catch (err) {
+        console.error('[Billing] The unpaid bill of a plan that ended could not be cancelled:', clientId, err);
+        await keepNotices(env, clientId, live, [problemNotice(live, clientId, 'unpaid-bill', ['Their plan has ended, but Stripe did not let us check for an unpaid bill and cancel it. They may still be asked to pay it, and paying would not bring their plan back.',
+            'Void it in Stripe if they have one. The Stripe key may not be allowed to: it needs "Write" for Invoices. It is tried again every day.'], `customers/${customer}`)]);
+    }
 }
 
 // ── Emails to BytesFX about payments ──
@@ -1833,7 +1853,7 @@ async function tellNews(env, saved, sub, sure) {
     const add = (key, subject, ...lines) => news.push({ key: `${key}:${sub.id}`, subject, lines, link }), again = (kind) => `${kind}:${saved.claim}`;
     if (!LIVE.has(sub.status)) {
         const why = { payment_failed: 'The payment kept failing.', payment_disputed: 'A payment was disputed with their bank.' }[sub.cancellation_details?.reason] || 'It was cancelled.';
-        if (was.status !== sub.status) add('ended', 'Subscription ended: {who}', why, 'It no longer gives them a plan, so they are on Free.');
+        if (was.status !== sub.status) add('ended', 'Subscription ended: {who}', why, 'It no longer gives them a plan, so they are on Free.', 'An unpaid bill for it is cancelled too. If that can\'t be done, you get another email.');
     } else {
         if (now.plan && !was.plan) add('sale', `New subscription: {who} is on ${plan}`, `They bought ${plan} and it is switched on.`);
         else if (sub.status !== 'past_due' && paid && ['past_due', 'unpaid'].includes(was.status)) add(again('paid'), 'Paid after all: {who}', `The overdue payment went through. ${on}`);
