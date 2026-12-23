@@ -66,6 +66,8 @@ const answer = async (url, init) => {
         return J(s);
     }
     if (method === 'POST' && path === '/checkout/sessions') {
+        const unknown = Object.keys(form).map(k => k.split('[')[0]).find(k => !PAGE_TAKES.has(k));
+        if (unknown) return J({ error: { type: 'invalid_request_error', message: 'not taken', param: unknown } }, 400);
         const id = `cs_${S.sessions.size + 1}`;
         S.sessions.set(id, { id, object: 'checkout.session', created: Math.floor(Date.now() / 1000), status: 'open', customer: form.customer, client_reference_id: form.client_reference_id, metadata: { bytesfx_client_id: form['metadata[bytesfx_client_id]'] }, url: `https://checkout.stripe.com/c/${id}` });
         return J(S.sessions.get(id));
@@ -86,6 +88,10 @@ const answer = async (url, init) => {
     if (method === 'POST' && path === '/billing_portal/sessions') return J({ id: 'bps_1', url: 'https://billing.stripe.com/p/session/x' });
     return missing('path');
 };
+// What Stripe takes for a payment page in the version we ask for. It answers 400 to anything else, as it did to
+// payment_method_types, which was removed in 2026-09-30.endive
+const PAGE_TAKES = new Set(['mode', 'customer', 'client_reference_id', 'metadata', 'line_items', 'subscription_data', 'expires_at', 'adaptive_pricing',
+    'allowed_payment_method_types', 'consent_collection', 'success_url', 'cancel_url']);
 const made = (method, path) => S.calls.filter(c => c.method === method && c.path === path);
 const states = () => JSON.stringify([...S.sessions.values()].map(s => s.status));
 
@@ -211,7 +217,7 @@ ok('refused: a paid plan that BytesFX set by hand', st === 409 && planOf('byhand
 [st, j] = await buy('gate', 'pro');
 const first = made('POST', '/checkout/sessions')[0], cust = made('POST', '/customers')[0], f = first?.form || {};
 ok('buying returns Stripe\'s page', st === 200 && j.url === 'https://checkout.stripe.com/c/cs_1', `${st} ${JSON.stringify(j)}`);
-ok('the page sells one monthly subscription to that plan, by card', f.mode === 'subscription' && f['line_items[0][price]'] === 'price_pro' && f['line_items[0][quantity]'] === '1' && f['payment_method_types[0]'] === 'card', JSON.stringify(f));
+ok('the page sells one monthly subscription to that plan, by card', f.mode === 'subscription' && f['line_items[0][price]'] === 'price_pro' && f['line_items[0][quantity]'] === '1' && f['allowed_payment_method_types[0]'] === 'card' && !('allowed_payment_method_types[1]' in f), JSON.stringify(f));
 ok('it belongs to the client who is signed in', f.client_reference_id === 'gate' && f.customer === row('gate')?.customer_id && cust?.form['metadata[client_id]'] === 'gate' && cust.form.email === 'o@gate.com', JSON.stringify(cust?.form));
 ok('the terms must be accepted', f['consent_collection[terms_of_service]'] === 'required');
 const lasts = Number(f.expires_at) - Date.now() / 1000;
