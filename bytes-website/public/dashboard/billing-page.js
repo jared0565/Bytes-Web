@@ -77,7 +77,7 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
     else if (b.subscribed && b.status === 'paused') { alert = true; says = 'Your subscription is paused, so you\'re on the Free plan.'; action = manage() + stop; }
     else if (b.subscribed && ends) { says = `You keep ${name} until ${day(ends)}, then move to Free. To stay on ${name}, renew it in Manage billing.`; action = manage(); }
     else if (b.subscribed && b.next) {
-        says = moving + (b.next.plan ? ` To stay on ${name}, open Manage billing, choose Update plan, then Cancel change.` : '');
+        says = moving + (b.next.plan ? ` To stay on ${name}, open Manage billing, choose your plan, then Update plan, then Cancel change.` : '');
         action = manage();
     } else if (b.subscribed) { says = b.periodEnd ? `Renews on ${day(b.periodEnd)}.` : ''; action = manage(); }
     else {
