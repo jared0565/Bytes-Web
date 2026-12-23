@@ -44,7 +44,8 @@ BytesFX (Bytes Enterprises Ltd, London) is an agency website plus a small SaaS p
 | `https://crm-api.bmorris0565.workers.dev` | The CRM API worker (`crm-api`) |
 | `https://ai.bytesfx.com` | The chatbot API worker (`chatbot-api`) |
 
-Admins are listed in the `ADMIN_EMAILS` variable in `bytes-website/crm-api-worker/wrangler.toml`.
+Admins are listed in the `ADMIN_EMAILS` variable in `bytes-website/crm-api-worker/wrangler.toml`. The list is checked on
+every request: once a deploy takes an address off it, that admin's sessions stop working.
 
 The Bytes website's own chatbot has the client ID `default`. Its prompt and settings are treated as the "house" bot.
 
@@ -386,6 +387,11 @@ account's email is confirmed (`emailVerified` in `src/auth.js`).
   is shown only to a new account whose email is confirmed.
 - **No provider sign-in is proof for a sign-up.** It only fills the name and email in; the emailed link is the proof.
 - **Admins** need a provider-confirmed email and 2FA, so an admin cannot sign in with Facebook or by link.
+- **Wrong 2FA codes pause code entry.** An admin account: 3 in a row, for 24 hours. A client, and the login with the admin
+  access key: 5 in a row, for 15 minutes, then 1, 4 and 24 hours for each further pause without a success between. The
+  person is emailed (not for the access key). A remembered device is not asked for a code, so a pause doesn't stop it. The
+  counts are in D1 (`signin_fails`, `signin_paused_until` and `pause_level` in `user_2fa` and `admin_key_2fa`). To end a
+  pause early, set `signin_fails` and `signin_paused_until` to 0 on that row in the database console.
 - Tests: `test/maillink.mjs` (the three blocks at the end), `test/proof.mjs`, `test/offer.mjs`.
 
 **Showing the AI model to a client (per client, off by default since 8 Dec 2026).** A client does not see which
@@ -520,6 +526,8 @@ dashboard has no page for it yet. To switch it on, follow [Set up Stripe](how-to
   ended, or is unpaid or paused. A fault or an odd answer changes nothing and logs an error.
 - The chatbot's settings follow the plan only when it changes, so a renewal keeps a mode an admin chose. `fittedTo` in
   the saved settings is the plan they were last fitted to. If it isn't the plan Stripe pays for, they are fitted again.
+- An admin's plan or trial change works the same way without Stripe: it writes a new `plan_mark` in `crm_settings`, and
+  settings saved with an older `planMark` are fitted again. A client with no mark is left as they are.
 - Deleting a client closes their payment pages and cancels their subscription first. If that fails, nothing is deleted.
   A payment that still arrives for a deleted client is cancelled and logged as an error. Refund it in Stripe.
 - A message that arrives during a delete is answered 503, so Stripe sends it again. While a client is being deleted, their

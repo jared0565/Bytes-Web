@@ -319,21 +319,67 @@ const MODEL_FIELDS = ['llmModel', 'llmEffort', 'draftModel', 'readModel'];
 function modelShownTo(c, cfg) {
     return (c.get('user') || {}).role === 'admin' || cfg?.showModel === true;
 }
-// fittedTo is a note inside the record: the plan the settings were last fitted to (syncBotMode). While Stripe is
-// paying for a plan, a save that carries another plan's note began from settings read before the payment, so it
-// is fitted again: without that it would put a client who has just paid back on the scripted bot.
+// Two notes inside the record say which plan the settings were last fitted to (syncBotMode). A save whose notes are
+// behind began from settings read before the plan changed. Only what it changes is then put on top of the settings
+// as they are now, and those are fitted to the plan: saved as it was, it would put a client who has just been given
+// a better plan back on the scripted bot.
+//   fittedTo: the plan. Compared while Stripe is paying for one.
+//   planMark: the mark of an admin's plan or trial change (plan_mark in crm_settings, new with each change). A client
+//   with no mark in the plan row has had no such change since marks began: their mode is left as it is.
 async function saveClientConfig(env, clientId, prev, next, by) {
-    const paid = async () => { const plan = (await payingRow(env, clientId))?.plan; return plan && next.fittedTo !== plan ? plan : null; };
-    let plan = await paid();
+    const key = `client:${clientId}`, wanted = next;
+    const plan = async () => {
+        const paid = (await payingRow(env, clientId))?.plan;
+        // A fault here must not stop a save: the mark is then not compared
+        const mark = await planMarkOf(env, clientId).catch(err => { console.error('[Settings] Plan mark not read:', clientId, err); return ''; });
+        return { paid, mark };
+    };
+    const behind = (cfg, { paid, mark }) => !!(paid && cfg.fittedTo !== paid) || !!(mark && cfg.planMark !== mark);
+    let was = prev, now = await plan();
     for (let tries = 0; tries < 3; tries++) {
         if (tries) await new Promise(r => setTimeout(r, 1100)); // KV takes one write a second for a key
-        if (plan) next = fitToPlan(next, { plan }, true);
-        await env.CLIENT_SETTINGS.put(`client:${clientId}`, JSON.stringify(next));
-        if (!(plan = await paid())) break; // no payment landed while it was being saved
+        if (behind(next, now)) {
+            const stored = JSON.parse(await env.CLIENT_SETTINGS.get(key) || 'null');
+            if (stored && !tries) was = stored;
+            next = stored ? withChanges(stored, prev || {}, wanted) : wanted;
+            // Settings already fitted to the plan are only held to what it includes: an admin may have chosen their mode
+            next = fitToPlan(next, now.paid ? { plan: now.paid } : await getPlanStatus(env, clientId), behind(next, now), now.mark);
+        }
+        await env.CLIENT_SETTINGS.put(key, JSON.stringify(next));
+        if (!behind(next, now = await plan())) break; // the plan did not change while it was being saved
     }
-    const { fittedTo: _was, ...before } = prev || {}, { fittedTo: _is, ...after } = next;
+    const { fittedTo: _f, planMark: _m, ...before } = was || {}, { fittedTo: _g, planMark: _n, ...after } = next;
     await recordChanges(env, clientId, 'chatbot', before, after, by);
     await forgetIfDeleted(env, clientId);
+}
+// What a save changed (from `from` to `to`), put on top of `base`. Not the mode: it was chosen for the plan before
+function withChanges(base, from, to) {
+    const out = { ...base };
+    for (const k of new Set([...Object.keys(from), ...Object.keys(to)])) {
+        if (['mode', 'fittedTo', 'planMark'].includes(k)) continue;
+        if (JSON.stringify(from[k]) === JSON.stringify(to[k])) continue;
+        if (to[k] === undefined) delete out[k]; else out[k] = to[k];
+    }
+    return out;
+}
+// Adds a column to a table that is already there. An error counts as "already there" only when the column can be
+// read: after a fault, the next request tries again
+async function addColumn(env, table, column, type) {
+    const there = async () => { try { await env.DB.prepare(`SELECT ${column} FROM ${table} LIMIT 1`).first(); return true; } catch (_) { return false; } };
+    if (await there()) return;
+    try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).run(); }
+    catch (err) { if (!(await there())) throw err; }
+}
+let planMarkReady = false;
+async function ensurePlanMark(env) {
+    if (planMarkReady) return;
+    await addColumn(env, 'crm_settings', 'plan_mark', 'TEXT');
+    planMarkReady = true;
+}
+// Read before the plan it belongs to, never after: a change between the two then shows as a mark that is behind
+async function planMarkOf(env, clientId) {
+    await ensurePlanMark(env);
+    return (await env.DB.prepare('SELECT plan_mark FROM crm_settings WHERE client_id = ?').bind(clientId).first())?.plan_mark || '';
 }
 // The history row that says a client was deleted. It is written before anything is removed (deleteClientSettings),
 // so a save that began earlier can tell. A chatbot that never had a plan row has no such row either
@@ -368,8 +414,9 @@ async function savePlatformModels(env, prev, next, by) {
 // mode: 'upsert' (create or update, but never a client who was deleted), 'insert' (create only: sign-up claims the
 // client ID with it, so a second sign-up racing for the same ID is refused), 'update' (only an existing row, and
 // only while the billing row still carries `claim`: see syncBilling). Returns false if nothing was written.
+// mark: a new mark for the plan row, written with the plan (see saveClientConfig); not recorded in the history.
 const PLAN_COLUMNS = ['default_campaign_mode', 'auto_approve_campaigns', 'plan', 'trial_started_at', 'trial_ends_at'];
-async function savePlanRow(env, clientId, fields, by, mode = 'upsert', claim = '') {
+async function savePlanRow(env, clientId, fields, by, mode = 'upsert', { claim = '', mark = '' } = {}) {
     const cols = Object.keys(fields).filter(k => PLAN_COLUMNS.includes(k));
     if (!cols.length) return false;
     const read = async () => (await env.DB.prepare(`SELECT ${PLAN_COLUMNS.join(', ')} FROM crm_settings WHERE client_id = ?`).bind(clientId).first()) || {};
@@ -381,9 +428,10 @@ async function savePlanRow(env, clientId, fields, by, mode = 'upsert', claim = '
             AND EXISTS (SELECT 1 FROM billing WHERE billing.client_id = crm_settings.client_id AND claim = ?)`)
             .bind(...cols.map(k => fields[k]), clientId, claim).run()).meta?.changes > 0;
     } else {
-        const ins = { default_campaign_mode: 'ai', auto_approve_campaigns: 0, ...Object.fromEntries(cols.map(k => [k, fields[k]])) };
+        if (mark) await ensurePlanMark(env);
+        const ins = { default_campaign_mode: 'ai', auto_approve_campaigns: 0, ...Object.fromEntries(cols.map(k => [k, fields[k]])), ...(mark && { plan_mark: mark }) };
         const insCols = Object.keys(ins);
-        const onConflict = mode === 'insert' ? 'DO NOTHING' : `DO UPDATE SET ${cols.map(k => `${k} = excluded.${k}`).join(', ')}`;
+        const onConflict = mode === 'insert' ? 'DO NOTHING' : `DO UPDATE SET ${[...cols, ...(mark ? ['plan_mark'] : [])].map(k => `${k} = excluded.${k}`).join(', ')}`;
         const upsert = mode === 'upsert';
         if (upsert) await ensureHistory(env);
         written = (await env.DB.prepare(`INSERT INTO crm_settings (client_id, ${insCols.join(', ')}) SELECT ?${', ?'.repeat(insCols.length)}
@@ -472,17 +520,18 @@ function trimDomains(list, ps) {
 async function syncBotMode(env, clientId, bestForPlan = false, by = automatic('plan check')) {
     const raw = await env.CLIENT_SETTINGS.get(`client:${clientId}`);
     if (!raw) return null;
-    const prev = JSON.parse(raw), ps = await getPlanStatus(env, clientId), next = fitToPlan(prev, ps, bestForPlan);
+    const mark = bestForPlan ? await planMarkOf(env, clientId) : ''; // before the plan is read
+    const prev = JSON.parse(raw), ps = await getPlanStatus(env, clientId), next = fitToPlan(prev, ps, bestForPlan, mark);
     if (trimDomains(prev.allowedDomains, ps)) console.log(`[Plan] ${clientId}: website list cut from ${prev.allowedDomains.length} to ${next.allowedDomains.length} (${ps.plan} allows ${domainLimit(ps)})`);
     if (JSON.stringify(next) !== JSON.stringify(prev)) await saveClientConfig(env, clientId, prev, next, by);
     return next.mode;
 }
 // A copy of a chatbot's settings, fitted to what a plan includes
-function fitToPlan(saved, ps, bestForPlan) {
+function fitToPlan(saved, ps, bestForPlan, mark = '') {
     const cfg = { ...saved }, allowed = modesForPlan(ps), ent = entitlements(ps);
     const mode = bestForPlan ? allowed[allowed.length - 1] : effectiveMode(cfg.mode, ps);
     cfg.mode = mode;
-    if (bestForPlan) cfg.fittedTo = ps.plan;
+    if (bestForPlan) { cfg.fittedTo = ps.plan; if (mark) cfg.planMark = mark; }
     // Downgrades lose what the new plan doesn't include: badge back on, custom widget branding off
     if (!ent.removeBadge || mode === 'scripted') cfg.showBranding = true;
     if (!ent.whiteLabel) { delete cfg.widgetName; delete cfg.widgetAccentColor; delete cfg.widgetAvatar; }
@@ -642,6 +691,15 @@ async function trustFor(env, token) {
 // dashboard's own storage). The dashboard sends both, so it still works locally.
 const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 const isLocalOrigin = (origin) => LOCAL_ORIGIN_RE.test(String(origin || ''));
+// A session works only while what it stands for does: a client's while the client exists, an admin account's
+// while its address is on the admin list. The address is the one they signed in with, kept in the session; a
+// session from before it was kept goes by its user record. The admin access key has no address to look up.
+async function sessionStands(env, payload) {
+    if (payload.role !== 'admin') return clientLive(env, payload.clientId);
+    if (!payload.userId) return true;
+    const email = payload.email || (await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(payload.userId).first())?.email;
+    return isAdminEmail(env, String(email || '').trim().toLowerCase());
+}
 const requireAuth = async (c, next) => {
     let token = isLocalOrigin(c.req.header('Origin')) ? null : getCookie(c, 'session');
     // Accept Authorization: Bearer <jwt> as fallback (required for mobile where
@@ -668,10 +726,10 @@ const requireAuth = async (c, next) => {
     } catch {
         return c.json({ error: 'Session expired or invalid. Please log in again.' }, 401);
     }
-    // A session that is not an admin's works only while its client exists. A client's deletion ends its
-    // owners' sessions, but finds them through a KV list that can lag: one it misses ends here. Outside
-    // the catch above on purpose: a database fault is a 500, not a "session expired" that signs the owner out.
-    if (payload.role !== 'admin' && !(await clientLive(c.env, payload.clientId))) {
+    // A client's deletion ends its owners' sessions, but finds them through a KV list that can lag: one it
+    // misses ends here, and so does the session of an admin taken off the list. Outside the catch above on
+    // purpose: a database fault is a 500, not a "session expired" that signs them out.
+    if (!(await sessionStands(c.env, payload))) {
         deleteCookie(c, 'session', { httpOnly: true, secure: true, sameSite: 'None', path: '/' });
         return c.json({ error: 'Session expired or invalid. Please log in again.' }, 401);
     }
@@ -1263,13 +1321,13 @@ app.post('/api/installations', requireAuth, async (c) => {
     // Format check, wildcard check and the hard cap of 50: see cleanDomainList
     const clean = cleanDomainList(allowedDomains);
 
+    const kvRaw = await c.env.CLIENT_SETTINGS.get(`client:${clientId}`); // before the plan (see POST /api/config)
     const ps = await getPlanStatus(c.env, clientId);
     const limits = installLimits(ps);
     if (limits.maxDomains !== -1 && clean.length > limits.maxDomains) {
         return c.json({ error: `Your plan allows up to ${limits.maxDomains} website${limits.maxDomains === 1 ? '' : 's'}. Upgrade to add more.`, planLimited: true }, 400);
     }
 
-    const kvRaw = await c.env.CLIENT_SETTINGS.get(`client:${clientId}`);
     const config = kvRaw ? JSON.parse(kvRaw) : {};
     // A new address must be a domain that exists. One already on the list is not looked up again:
     // a domain that has since lapsed must not stop its owner saving other changes.
@@ -1580,11 +1638,11 @@ app.post('/api/admin/clients/:id/plan', requireAuth, async (c) => {
         let started = row?.trial_started_at || 0, ends = row?.trial_ends_at || 0;
         if (days !== null) { ends = Math.max(ends, now) + days * DAY_MS; if (!started) started = now; }
         if (body.endTrial) ends = Math.min(ends || now, now - 1);
-        const by = await changedBy(c);
+        const by = await changedBy(c), refit = setsPlan || !!body.endTrial || days !== null;
         // The look at Stripe above has finished any step left half done. Without a key there was none: it is dropped
         if (changes && billing) await c.env.DB.prepare('UPDATE billing SET pending = 0 WHERE client_id = ?').bind(clientId).run();
         // A plan that stays as it is is left out: it may be changing in Stripe at this moment
-        const saved = await savePlanRow(c.env, clientId, { ...(changes || !row ? { plan: body.plan ?? 'free' } : {}), trial_started_at: started, trial_ends_at: ends }, by);
+        const saved = await savePlanRow(c.env, clientId, { ...(changes || !row ? { plan: body.plan ?? 'free' } : {}), trial_started_at: started, trial_ends_at: ends }, by, 'upsert', { mark: refit ? crypto.randomUUID() : '' });
         if (!saved) return c.json({ error: 'This client was deleted.' }, 409);
         // No payment page is given out from here on (see checkout). One given out while this was saved is closed. If
         // it was paid first, they are on the plan they pay for
@@ -1600,7 +1658,7 @@ app.post('/api/admin/clients/:id/plan', requireAuth, async (c) => {
         const status = await getPlanStatus(c.env, clientId);
         // The bot moves to what the new plan includes (upgrade unlocks AI; downgrade caps it). Those changes are
         // recorded under the same admin.
-        const mode = await syncBotMode(c.env, clientId, body.plan !== undefined || !!body.endTrial || days !== null, by);
+        const mode = await syncBotMode(c.env, clientId, refit, by);
         return c.json({ success: true, clientId, ...status, mode, modesAllowed: modesForPlan(status) });
     } catch (err) {
         console.error('[Admin plan] Error:', err);
@@ -1685,7 +1743,7 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     // Any trial ends with the first payment. The settings move to what the plan includes only when it changes,
     // so a renewal never undoes a mode an admin chose. Only an existing client is updated, never made again.
     const endsTrial = saved.plan && settings.trial_ends_at > Date.now();
-    const wrote = await savePlanRow(env, clientId, { plan: saved.plan || 'free', ...(endsTrial ? { trial_ends_at: Date.now() - 1 } : {}) }, byStripe, 'update', claim);
+    const wrote = await savePlanRow(env, clientId, { plan: saved.plan || 'free', ...(endsTrial ? { trial_ends_at: Date.now() - 1 } : {}) }, byStripe, 'update', { claim });
     if (wrote) await syncBotMode(env, clientId, true, byStripe);
     const done = await env.DB.prepare('UPDATE billing SET pending = 0 WHERE client_id = ? AND live = ? AND claim = ?').bind(clientId, live, claim).run();
     if (done.meta?.changes) return { ...saved, pending: 0 };
@@ -2110,25 +2168,31 @@ app.post('/api/auth/totp', async (c) => {
     const pending = await c.env.OAUTH_TOKENS.get(pendingKey);
     if (!pending) return c.json({ error: 'Login expired. Enter your admin key again.' }, 401);
 
+    // One count for every login waiting for its code: whoever has the key can start as many as they like. The
+    // attempt takes its place in it before the code is checked (see codeSlot), and only after the key was right,
+    // so someone without the key can never pause it
+    const slot = await codeSlot(c, KEY_CODES, CODE_RULES.key);
+    if (slot.refused) return slot.refused;
     const step = await verifyTOTPStep(totpSecret, String(code));
     if (step === null) {
-        // 5 wrong codes end this pending login: the key has to be entered again
-        const p = JSON.parse(pending);
-        p.fails = (p.fails || 0) + 1;
-        if (p.fails >= 5) { await c.env.OAUTH_TOKENS.delete(pendingKey); return c.json({ error: 'Too many wrong codes. Enter your admin key again.' }, 401); }
-        await c.env.OAUTH_TOKENS.put(pendingKey, JSON.stringify(p), { expirationTtl: 300 });
-        return c.json({ error: 'Invalid code. Try again.' }, 401);
+        const until = await pauseIfLast(c.env, KEY_CODES, CODE_RULES.key, slot);
+        if (!until) return c.json({ error: 'Invalid code. Try again.' }, 401);
+        await c.env.OAUTH_TOKENS.delete(pendingKey);
+        return c.json({ error: `Too many wrong codes. ${tryAgainIn(until)}`, locked: true, pausedUntil: until }, 429);
     }
     // A code works once, as at every other sign-in. This login has no user record, so the step of the last
     // code taken is kept in its own row, and taken in one statement: the same code (or an older one) cannot
     // finish a second key login, not even at the same moment. The statement gives its row back only when it
     // wrote one, so "taken" is a row that came back, not a count. Not counted as a wrong code: the app shows
     // a code for up to 30 seconds after it was used. A database fault refuses the sign-in (it throws)
-    await ensureAccountSchema(c.env);
     const taken = await c.env.DB.prepare(`INSERT INTO admin_key_2fa (id, last_step) VALUES (1, ?)
         ON CONFLICT(id) DO UPDATE SET last_step = excluded.last_step WHERE excluded.last_step > admin_key_2fa.last_step
         RETURNING last_step`).bind(step).first();
-    if (!taken) return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
+    if (!taken) {
+        await giveSlotBack(c.env, KEY_CODES);
+        return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
+    }
+    await clearCodeCount(c.env, KEY_CODES);
     await c.env.OAUTH_TOKENS.delete(pendingKey);
 
     const { role, clientId } = JSON.parse(pending);
@@ -2695,8 +2759,9 @@ app.get('/api/auth/redeem-grant', async (c) => {
     if (!nonce || !(await safeEqual(cleanNonce(c.req.query('nonce')), nonce))) {
         return c.json({ error: 'This sign-in link was started in another browser. Please sign in again.' }, 401);
     }
-    // The grant lasts two minutes, and the client may have been deleted in that time: no session then
-    if (payload.role !== 'admin' && !(await clientLive(c.env, payload.clientId))) return c.json({ error: 'Grant expired or already used' }, 401);
+    // The grant lasts two minutes, and the client may have been deleted, or the admin taken off the list, in
+    // that time: no session then
+    if (!(await sessionStands(c.env, payload))) return c.json({ error: 'Grant expired or already used' }, 401);
     const sessionToken = await issueSession(c, payload, maxAge);
     return c.json({ success: true, sessionToken });
 });
@@ -2893,7 +2958,7 @@ app.get('/api/auth/:provider/callback', async (c) => {
             }
 
             if (trusted) {
-                const grant = await issueSessionGrant(c, { role: 'admin', clientId: 'agency_demo', provider, userId, nonce }, thirtyDays);
+                const grant = await issueSessionGrant(c, { role: 'admin', clientId: 'agency_demo', provider, userId, email, nonce }, thirtyDays);
                 return c.redirect(`${dashUrl}?session_grant=${grant}`);
             }
 
@@ -2982,7 +3047,7 @@ app.post('/api/auth/totp/user-enable', async (c) => {
     if (!pid || !code) return c.json({ error: 'Missing fields' }, 400);
     const { data, error } = await pendingTwoFactor(c, pid, nonce, 'setup');
     if (error) return error;
-    const { userId, provider } = data;
+    const { userId, provider, email } = data;
 
     const pendingSecret = await c.env.OAUTH_TOKENS.get(`totp:pending-secret:${userId}`);
     if (!pendingSecret) return c.json({ error: 'Setup session expired. Please log in again.' }, 401);
@@ -3000,43 +3065,60 @@ app.post('/api/auth/totp/user-enable', async (c) => {
     await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
 
     const thirtyDays = 30 * 24 * 3600;
-    const sessionToken = await issueSession(c, { role: 'admin', clientId: 'agency_demo', provider, userId }, thirtyDays);
+    const sessionToken = await issueSession(c, { role: 'admin', clientId: 'agency_demo', provider, userId, email }, thirtyDays);
     let deviceTrustToken = null;
     if (rememberDevice) deviceTrustToken = await issueDeviceToken(c, userId);
     return c.json({ success: true, role: 'admin', clientId: 'agency_demo', deviceTrustToken, sessionToken, recoveryCodes });
 });
 
-// A client's wrong codes at sign-in: 5 in a row pause code entry for 15 minutes, then 1 hour, 4 hours and
-// 24 hours for each further pause without a success between. The pause blocks code entry only: a remembered
-// device, or a sign-in with 2FA off, never comes here, so someone with only the first factor cannot keep
-// the owner out. Admins keep their own rules (3 wrong, then a 24-hour lock).
-const CLIENT_CODE_TRIES = 5;
-const CLIENT_PAUSES = [15 * 60000, 3600000, 4 * 3600000, 24 * 3600000];
+// Wrong codes at sign-in pause code entry. A client and the admin access key: 5 in a row pause it for 15
+// minutes, then 1 hour, 4 hours and 24 hours for each further pause without a success between. An admin
+// account: 3 in a row, 24 hours each time. The pause blocks code entry only: a remembered device, or a sign-in
+// with 2FA off, never comes here, so someone with only the first factor cannot keep the owner out.
+const LONGER_PAUSES = [15 * 60000, 3600000, 4 * 3600000, 24 * 3600000];
+const CODE_RULES = {
+    client: { tries: 5, pauses: LONGER_PAUSES },
+    admin: { tries: 3, pauses: [24 * 3600000] },
+    key: { tries: 5, pauses: LONGER_PAUSES },
+};
+// Where the count is kept: a user's 2FA row, or the one row of the admin access key
+const userCodes = (id) => ({ table: 'user_2fa', key: 'user_id', id });
+const KEY_CODES = { table: 'admin_key_2fa', key: 'id', id: 1 };
+const pauseFor = (rule, level) => rule.pauses[Math.min(level, rule.pauses.length - 1)];
 const tryAgainIn = (until) => {
     const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
     if (mins < 60) return `Try again in ${mins} minute${mins !== 1 ? 's' : ''}.`;
     const hours = Math.ceil(mins / 60);
     return `Try again in ${hours} hour${hours !== 1 ? 's' : ''}.`;
 };
-// The attempt is reserved before the code is checked, in one statement: refused while paused, or when the
+// The attempt is reserved before the code is checked, in one statement: { refused } while paused, or when the
 // tries are used up (codes sent at the same moment), else { fails, level } for this attempt
-async function clientCodeSlot(c, userId) {
-    // A secret still only in KV has no row yet: without one the count below finds nothing to reserve
-    await ensureTwoFactorRow(c.env, userId);
+async function codeSlot(c, { table, key, id }, rule) {
+    // The count needs a row: a secret still only in KV has none yet, nor has an access key never used
+    await ensureAccountSchema(c.env);
+    await c.env.DB.prepare(`INSERT OR IGNORE INTO ${table} (${key}) VALUES (?)`).bind(id).run();
     const now = Date.now();
-    const slot = await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = signin_fails + 1 WHERE user_id = ? AND signin_paused_until <= ? RETURNING signin_fails, pause_level').bind(userId, now).first();
-    if (slot && slot.signin_fails <= CLIENT_CODE_TRIES) return { fails: slot.signin_fails, level: slot.pause_level || 0 };
+    const slot = await c.env.DB.prepare(`UPDATE ${table} SET signin_fails = signin_fails + 1 WHERE ${key} = ? AND signin_paused_until <= ? RETURNING signin_fails, pause_level`).bind(id, now).first();
+    if (slot && slot.signin_fails <= rule.tries) return { fails: slot.signin_fails, level: slot.pause_level || 0 };
     if (slot) {
         // Past the limit with no pause running: codes sent at the same moment, or a fault between the count
-        // and the pause. It becomes a pause at the current level (once: the update is conditional), so the
-        // client is never stopped with no end
-        const until = now + CLIENT_PAUSES[Math.min(slot.pause_level || 0, CLIENT_PAUSES.length - 1)];
-        await c.env.DB.prepare('UPDATE user_2fa SET signin_paused_until = ?, signin_fails = 0 WHERE user_id = ? AND signin_paused_until <= ? AND signin_fails > ?')
-            .bind(until, userId, now, CLIENT_CODE_TRIES).run();
+        // and the pause. It becomes a pause at the current level (once: the update is conditional), so nobody
+        // is ever stopped with no end
+        await c.env.DB.prepare(`UPDATE ${table} SET signin_paused_until = ?, signin_fails = 0 WHERE ${key} = ? AND signin_paused_until <= ? AND signin_fails > ?`)
+            .bind(now + pauseFor(rule, slot.pause_level || 0), id, now, rule.tries).run();
     }
-    const row = await c.env.DB.prepare('SELECT signin_paused_until FROM user_2fa WHERE user_id = ?').bind(userId).first();
-    const until = row?.signin_paused_until || 0;
+    const until = (await c.env.DB.prepare(`SELECT signin_paused_until FROM ${table} WHERE ${key} = ?`).bind(id).first())?.signin_paused_until || 0;
     return { refused: c.json({ error: until > now ? `Too many wrong codes. ${tryAgainIn(until)}` : 'Too many wrong codes. Try again later.', locked: true, pausedUntil: until }, 429) };
+}
+// A code just used is not a wrong one: its place in the count is given back
+const giveSlotBack = (env, { table, key, id }) => env.DB.prepare(`UPDATE ${table} SET signin_fails = MAX(signin_fails - 1, 0) WHERE ${key} = ?`).bind(id).run();
+const clearCodeCount = (env, { table, key, id }) => env.DB.prepare(`UPDATE ${table} SET signin_fails = 0, pause_level = 0, signin_paused_until = 0 WHERE ${key} = ?`).bind(id).run();
+// A wrong code: null while there are tries left, else code entry pauses, and until when
+async function pauseIfLast(env, { table, key, id }, rule, slot) {
+    if (slot.fails < rule.tries) return null;
+    const until = Date.now() + pauseFor(rule, slot.level);
+    await env.DB.prepare(`UPDATE ${table} SET signin_paused_until = ?, pause_level = pause_level + 1, signin_fails = 0 WHERE ${key} = ?`).bind(until, id).run();
+    return until;
 }
 
 // 2FA verify — check code, enforce lockout, issue session
@@ -3047,85 +3129,42 @@ app.post('/api/auth/totp/user-verify', async (c) => {
     if (!pid || !code) return c.json({ error: 'Missing fields' }, 400);
     const { data, error } = await pendingTwoFactor(c, pid, nonce, 'verify');
     if (error) return error;
-    const { userId, provider } = data;
-    const thirtyDays = 30 * 24 * 3600;
+    const { userId, provider, role, clientId } = data;
+    const isClient = role === 'client', rule = CODE_RULES[role], codes = userCodes(userId);
 
-    // A client: no admin 24-hour lock (the client's own pauses follow); the session is the record's client
-    if (data.role === 'client') {
-        if (!(await readTwoFactor(c.env, userId)).secret) return c.json({ error: 'Session expired. Please log in again.' }, 401);
-        if (!(await clientLive(c.env, data.clientId))) return c.json({ error: 'Session expired. Please log in again.' }, 401);
-        // Wrong codes pause code entry: the attempt takes its place in the count before the code is checked,
-        // so codes sent at once cannot get past the limit (see clientCodeSlot)
-        const slot = await clientCodeSlot(c, userId);
-        if (slot.refused) return slot.refused;
-        const accepted = await acceptCode(c.env, userId, String(code));
-        if (accepted === 'used') {
-            await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = MAX(signin_fails - 1, 0) WHERE user_id = ?').bind(userId).run();
-            return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
-        }
-        if (!accepted) {
-            if (slot.fails < CLIENT_CODE_TRIES) return c.json({ error: 'Invalid code.' }, 401);
-            // The fifth wrong code in a row: code entry pauses, longer each time without a success between
-            const until = Date.now() + CLIENT_PAUSES[Math.min(slot.level, CLIENT_PAUSES.length - 1)];
-            await c.env.DB.prepare('UPDATE user_2fa SET signin_paused_until = ?, pause_level = pause_level + 1, signin_fails = 0 WHERE user_id = ?').bind(until, userId).run();
-            await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
-            await notify(c, userId, 'Sign-in paused',
-                `Someone entered wrong two-factor codes for your BytesFX sign-in, so code entry is paused until ${new Date(until).toUTCString()}.`,
-                'If this was not you, someone may know your Google or LinkedIn password: change it.');
-            return c.json({ error: `Too many wrong codes. ${tryAgainIn(until)}`, locked: true, pausedUntil: until }, 429);
-        }
-        await c.env.DB.prepare('UPDATE user_2fa SET signin_fails = 0, pause_level = 0, signin_paused_until = 0 WHERE user_id = ?').bind(userId).run();
-        await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
-        if (accepted === 'recovery') await notify(c, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
-        const sessionToken = await issueSession(c, { role: 'client', clientId: data.clientId, provider, userId }, thirtyDays);
-        const deviceTrustToken = rememberDevice ? await issueDeviceToken(c, userId) : null;
-        return c.json({ success: true, role: 'client', clientId: data.clientId, deviceTrustToken, sessionToken });
-    }
-
-    // Check lockout
-    const lockRaw = await c.env.OAUTH_TOKENS.get(`totp:locked:${userId}`);
-    if (lockRaw) {
-        const { until } = JSON.parse(lockRaw);
-        const mins = Math.ceil((until - Date.now()) / 60000);
-        return c.json({ error: `Account locked. Try again in ${mins} minute${mins !== 1 ? 's' : ''}.`, locked: true, lockoutEnds: until }, 403);
-    }
-
-    if (!(await readTwoFactor(c.env, userId)).secret) return c.json({ error: 'TOTP not configured.' }, 503);
-
+    if (!(await readTwoFactor(c.env, userId)).secret) return c.json({ error: 'Session expired. Please log in again.' }, 401);
+    if (isClient && !(await clientLive(c.env, clientId))) return c.json({ error: 'Session expired. Please log in again.' }, 401);
+    // Wrong codes pause code entry: the attempt takes its place in the count before the code is checked,
+    // so codes sent at once cannot get past the limit (see codeSlot)
+    const slot = await codeSlot(c, codes, rule);
+    if (slot.refused) return slot.refused;
     // A 6-digit code from the app, or a recovery code; either works once
     const accepted = await acceptCode(c.env, userId, String(code));
     // The right code, but already used (it stays on screen for up to 30 seconds): said so, never counted
-    if (accepted === 'used') return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
+    if (accepted === 'used') {
+        await giveSlotBack(c.env, codes);
+        return c.json({ error: 'That code was just used. Wait for the next one in your app.', used: true }, 401);
+    }
     if (!accepted) {
-        // A wrong code also ends this pending login after 3 tries (parallel guesses can't outrun it)
-        await c.env.OAUTH_TOKENS.put(`pending_2fa:${pid}`, JSON.stringify({ ...data, fails: (data.fails || 0) + 1 }), { expirationTtl: 600 });
-        if ((data.fails || 0) + 1 >= 3) await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
-        // Track attempts
-        const attRaw = await c.env.OAUTH_TOKENS.get(`totp:attempts:${userId}`);
-        const attempts = attRaw ? JSON.parse(attRaw) : { count: 0 };
-        attempts.count += 1;
-
-        if (attempts.count >= 3) {
-            const until = Date.now() + 24 * 3600 * 1000;
-            await c.env.OAUTH_TOKENS.put(`totp:locked:${userId}`, JSON.stringify({ until }), { expirationTtl: 24 * 3600 });
-            await c.env.OAUTH_TOKENS.delete(`totp:attempts:${userId}`);
-            return c.json({ error: 'Too many failed attempts. Account locked for 24 hours.', locked: true, lockoutEnds: until }, 403);
+        const until = await pauseIfLast(c.env, codes, rule, slot);
+        if (!until) {
+            const left = rule.tries - slot.fails;
+            return c.json({ error: isClient ? 'Invalid code.' : `Invalid code. ${left} attempt${left !== 1 ? 's' : ''} remaining.` }, 401);
         }
-
-        await c.env.OAUTH_TOKENS.put(`totp:attempts:${userId}`, JSON.stringify(attempts), { expirationTtl: 86400 });
-        const left = 3 - attempts.count;
-        return c.json({ error: `Invalid code. ${left} attempt${left !== 1 ? 's' : ''} remaining.` }, 401);
+        await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
+        await notify(c, userId, 'Sign-in paused',
+            `Someone entered wrong two-factor codes for your BytesFX sign-in, so code entry is paused until ${new Date(until).toUTCString()}.`,
+            'If this was not you, someone may know your Google or LinkedIn password: change it.');
+        return c.json({ error: `Too many wrong codes. ${tryAgainIn(until)}`, locked: true, pausedUntil: until }, 429);
     }
 
-    // Success — clear attempts, issue 30-day session
-    await c.env.OAUTH_TOKENS.delete(`totp:attempts:${userId}`);
+    // The session is the one the record names; an admin's keeps the address it was given for (see sessionStands)
+    await clearCodeCount(c.env, codes);
     await c.env.OAUTH_TOKENS.delete(`pending_2fa:${pid}`);
     if (accepted === 'recovery') await notify(c, userId, 'A recovery code was used to sign in', 'A recovery code was used to sign in to your BytesFX dashboard. Each code works once; you can make new ones in Account settings.');
-
-    const sessionToken = await issueSession(c, { role: 'admin', clientId: 'agency_demo', provider, userId }, thirtyDays);
-    let deviceTrustToken = null;
-    if (rememberDevice) deviceTrustToken = await issueDeviceToken(c, userId);
-    return c.json({ success: true, role: 'admin', clientId: 'agency_demo', deviceTrustToken, sessionToken });
+    const sessionToken = await issueSession(c, { role, clientId, provider, userId, ...(!isClient && { email: data.email }) }, 30 * 24 * 3600);
+    const deviceTrustToken = rememberDevice ? await issueDeviceToken(c, userId) : null;
+    return c.json({ success: true, role, clientId, deviceTrustToken, sessionToken });
 });
 
 // Leads
@@ -3740,7 +3779,7 @@ async function inAppCheck(c, userId, code) {
     const slot = await c.env.DB.prepare('UPDATE user_2fa SET inapp_fails = inapp_fails + 1 WHERE user_id = ? AND inapp_paused_until <= ? RETURNING inapp_fails').bind(userId, now).first();
     if (!slot) return paused();
     if (slot.inapp_fails > 5) {
-        // Past the limit with no pause running (see clientCodeSlot): it becomes a 15-minute pause, once
+        // Past the limit with no pause running (see codeSlot): it becomes a 15-minute pause, once
         await c.env.DB.prepare('UPDATE user_2fa SET inapp_paused_until = ?, inapp_fails = 0 WHERE user_id = ? AND inapp_paused_until <= ? AND inapp_fails > 5')
             .bind(now + 15 * 60000, userId, now).run();
         return paused();
@@ -3803,6 +3842,10 @@ async function ensureAccountSchema(env) {
     await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS twofa_resets_one_pending ON twofa_resets (client_id, user_id) WHERE status = 'pending'").run();
     // The step of the last code the admin-key login took, in one row (migration 0007 makes the same)
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS admin_key_2fa (id INTEGER PRIMARY KEY CHECK (id = 1), last_step INTEGER NOT NULL DEFAULT 0)').run();
+    // Its count of wrong codes, as in user_2fa. No migration file: a column added here would make its ALTER fail
+    for (const col of ['signin_fails', 'signin_paused_until', 'pause_level']) {
+        await addColumn(env, 'admin_key_2fa', col, 'INTEGER NOT NULL DEFAULT 0');
+    }
     accountSchemaReady = true;
 }
 async function ensureSignupColumns(env) {
@@ -4052,7 +4095,7 @@ app.get('/api/config', requireAuth, async (c) => {
     // The old switch is not read. hideModel: true is still sent while the model is off, for a dashboard
     // loaded before this change: it hides the block only on that, and would otherwise show the default model.
     delete config.hideModel;
-    delete config.fittedTo; // our own note (see saveClientConfig)
+    delete config.fittedTo; delete config.planMark; // our own notes (see saveClientConfig)
     if (!modelShown) config.hideModel = true;
     if (!isAdmin) delete config.showModel;
     return c.json({ ...config, plan: planStatus.plan, inTrial: planStatus.inTrial, brandingMandatory, whiteLabelEnabled, modesAllowed: modesForPlan(planStatus), canSetMode: isAdmin, modelShown });
@@ -4069,6 +4112,9 @@ app.post('/api/config', requireAuth, async (c) => {
     const scope = scopedClientId(c, body.clientId);
     if (scope.error) return c.json({ error: scope.error }, scope.status);
     const { clientId } = scope;
+    // The settings and the mark are read before the plan: if it changes after that, the save sees that they are behind
+    const prev = JSON.parse(await c.env.CLIENT_SETTINGS.get(`client:${clientId}`) || '{}');
+    const planMark = settings.mode !== undefined ? await planMarkOf(c.env, clientId) : '';
     const planStatus = await getPlanStatus(c.env, clientId);
     // Bot mode: admins only, within what the client's plan includes
     // Bot mode, AI model and effort, and whether the client is shown the model: admins only
@@ -4118,9 +4164,8 @@ app.post('/api/config', requireAuth, async (c) => {
     if (salesErr) return bad(salesErr);
     for (const k of Object.keys(settings)) if (!CONFIG_FIELDS.includes(k)) delete settings[k];
     // Merge into the stored record so fields this form doesn't send (allowedDomains, badgeUrl, referralId…) survive
-    const prev = JSON.parse(await c.env.CLIENT_SETTINGS.get(`client:${clientId}`) || '{}');
     const merged = { ...prev, ...settings };
-    if (settings.mode !== undefined) merged.fittedTo = planStatus.plan; // an admin chose it for this plan (see saveClientConfig)
+    if (settings.mode !== undefined) Object.assign(merged, { fittedTo: planStatus.plan, planMark: planMark || undefined }); // an admin chose it for this plan (see saveClientConfig)
     delete merged.hideModel; // the old model switch, no longer read (see modelShownTo)
     // Strip white-label fields for plans below business
     const whiteLabelEnabled = !!entitlements(planStatus).whiteLabel;
@@ -4377,8 +4422,8 @@ app.get('/api/crm-settings', requireAuth, async (c) => {
     try {
         let settings = await c.env.DB.prepare('SELECT * FROM crm_settings WHERE client_id = ?').bind(clientId).first();
         if (!settings) settings = { client_id: clientId, default_campaign_mode: 'ai', auto_approve_campaigns: 0, plan: 'free', trial_started_at: 0, trial_ends_at: 0 };
-        // Where the client signed up from is for Analytics → Visitors only
-        const { signup_source, signup_campaign, ...own } = settings;
+        // Where the client signed up from is for Analytics → Visitors only; the mark is our own (see saveClientConfig)
+        const { signup_source, signup_campaign, plan_mark, ...own } = settings;
         const planStatus = await getPlanStatus(c.env, clientId);
         return c.json({ ...own, ...planStatus });
     } catch (err) {
@@ -4790,8 +4835,9 @@ async function handleVerificationCron(env) {
     // Expire trials: downgrade chatbot KV mode to 'free' when trial window closes
     try {
         const now = Date.now();
+        await ensurePlanMark(env);
         const { results: expired } = await env.DB.prepare(
-            'SELECT client_id FROM crm_settings WHERE plan = ? AND trial_ends_at > 0 AND trial_ends_at < ?'
+            'SELECT client_id, plan_mark FROM crm_settings WHERE plan = ? AND trial_ends_at > 0 AND trial_ends_at < ?'
         ).bind('free', now).all();
 
         for (const row of expired) {
@@ -4799,8 +4845,9 @@ async function handleVerificationCron(env) {
             if (raw) {
                 const cfg = JSON.parse(raw);
                 if (normalizeMode(cfg.mode) !== 'scripted') {
-                    // Downgrade to the guided (scripted) bot; the badge is mandatory on the free tier
-                    await saveClientConfig(env, row.client_id, cfg, { ...cfg, mode: 'scripted', showBranding: true, badgeUrl: BADGE_URL }, automatic('trial expiry'));
+                    // Downgrade to the guided (scripted) bot; the badge is mandatory on the free tier. It is noted as
+                    // fitted to the plan the list above was read with: if that has changed since, it is fitted again
+                    await saveClientConfig(env, row.client_id, cfg, { ...cfg, fittedTo: 'free', planMark: row.plan_mark || undefined, mode: 'scripted', showBranding: true, badgeUrl: BADGE_URL }, automatic('trial expiry'));
                     console.log(`[Trial] Expired → ${row.client_id} downgraded to free mode`);
                 }
             }

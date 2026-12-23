@@ -263,7 +263,7 @@ ok('new recovery codes refuse a wrong code', st === 401, String(st));
 const oldCodes = codes; codes = j.codes || [];
 ok('new recovery codes need a current code', st === 200 && codes.length === 10, `${st} ${JSON.stringify(j)}`);
 // (The admins' own lock, 3 wrong codes in a row, is not what this checks: start it from zero)
-kv.delete(`totp:attempts:${secondId}`);
+db.prepare('UPDATE user_2fa SET signin_fails = 0, signin_paused_until = 0 WHERE user_id = ?').run(secondId);
 s = await signIn();
 [st, j] = await verify(s, oldCodes[2]);
 ok('the old recovery codes stop working', st === 401, String(st));
@@ -341,7 +341,7 @@ jar.clear();
 
 // I4: a code that was just used is told so, and is not counted as a wrong guess
 google = { id: 'g-second', email: 'second@bytesfx.test', verified_email: true, name: 'Sam Second', picture: '' };
-kv.delete(`totp:attempts:${secondId}`);
+db.prepare('UPDATE user_2fa SET signin_fails = 0, signin_paused_until = 0 WHERE user_id = ?').run(secondId);
 s = await signIn();
 const usedCode = await totp(NEW);
 [st] = await verify(s, usedCode);
@@ -349,7 +349,7 @@ ok('(a fresh code signs in)', st === 200, String(st));
 jar.clear();
 s = await signIn();
 [st, j] = await verify(s, usedCode);
-ok('a code just used is refused with "just used", and is not counted toward the admin lock', st === 401 && /just used/i.test(j.error || '') && !kv.has(`totp:attempts:${secondId}`), `${st} ${JSON.stringify(j)} ${JSON.stringify(kv.get(`totp:attempts:${secondId}`))}`);
+ok('a code just used is refused with "just used", and is not counted toward the admin lock', st === 401 && /just used/i.test(j.error || '') && twofa(secondId).signin_fails === 0, `${st} ${JSON.stringify(j)} ${twofa(secondId).signin_fails}`);
 jar.clear();
 second = await session({ role: 'admin', clientId: 'agency_demo', userId: secondId }, 'sid-second-f'); // after the sign-ins, which replace the session
 const failsBefore = twofa(secondId).inapp_fails;
