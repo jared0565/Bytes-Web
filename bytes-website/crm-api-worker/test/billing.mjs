@@ -596,6 +596,11 @@ await part('set by hand just after paying', async () => {
     [st, j] = await setPlan('hand2', { plan: 'business' });
     ok('a client who paid a moment ago cannot be moved by hand, not even for a moment', st === 409 && planOf('hand2') === 'starter' && plansSaved('hand2') === 'starter' && /pays through Stripe/.test(j.error || ''), `${st} ${planOf('hand2')} ${j.error}`);
 });
+await part('Free saved again just after a payment', async () => {
+    await joined('hand2b'); pays('hand2b', 'starter', 'sub_hand2b');
+    [st, j] = await setPlan('hand2b', { plan: 'free' });
+    ok('saving Free again for a client who has just paid says that they pay', st === 409 && planOf('hand2b') === 'starter' && /pays through Stripe/.test(j.error || ''), `${st} ${j.error}`);
+});
 await part('set by hand during a purchase', async () => {
     const c = await joined('hand3'), h = hold(x => x.method === 'POST' && x.path === '/checkout/sessions'), press = buy('hand3');
     await h.arrived;
@@ -771,6 +776,13 @@ await part('settings saved during a delete', async () => {
     ok('nor does an admin\'s, and the purchase under way gets no page', saves.every(x => x[0] === 409 && /deleted/.test(x[1].error || '')) && planOf('late2') === undefined && got === 409 && !answered.url, `${saves.map(x => x[0])} ${planOf('late2')} ${got}`);
     kv.set('client:plain', JSON.stringify({ mode: 'scripted' }));
     [st] = await call('admin', 'POST', '/api/config', { clientId: 'plain', settings: { companyName: 'Plain' } });
+    // Deleted long ago, and a chatbot made for the same id by an admin since
+    client('reused'); await remove('reused');
+    db.prepare("UPDATE settings_history SET ts = ? WHERE client_id = 'reused'").run(Date.now() - DAY);
+    kv.set('client:reused', JSON.stringify({ mode: 'scripted' })); kv.set('mail:reused', '{}');
+    await call('admin', 'POST', '/api/config', { clientId: 'reused', settings: { companyName: 'Again' } });
+    ok('a chatbot made for an id that was deleted long ago is still saved', cfgOf('reused')?.companyName === 'Again' && kv.has('mail:reused'), kv.get('client:reused'));
+    [st] = await call('admin', 'POST', '/api/config', { clientId: 'plain', settings: { companyName: 'Plain' } });
     ok('a chatbot with no plan row is still saved', st === 200 && cfgOf('plain')?.companyName === 'Plain', st);
 });
 
@@ -836,6 +848,32 @@ await part('two readers', async () => {
     const b = answerHeld(); message = changed(c); await b.arrived;
     a.go(); [st] = await saving; b.go(); await message; await check();
     ok('a plan set by hand while a cancellation is being read stays', st === 200 && planOf('two1') === 'enterprise' && cfgOf('two1').mode === 'ai_plus', `${st} ${planOf('two1')} ${cfgOf('two1').mode}`);
+});
+await part('a purchase at the speed of the real thing', async () => {
+    const c = await joined('slow1', 'free', {}, now + 5 * DAY), sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    pays('slow1', 'pro', 'sub_slow1');
+    e0 = errors.length;
+    S.gate = () => sleep(300); onRun = () => sleep(30);
+    const all = [];
+    for (let i = 0; i < 6; i++) { all.push(changed(c)); await sleep(60); }
+    const [bought] = await buy('slow1');
+    const answers = await Promise.all(all);
+    ok('messages that overlap while Stripe is slow wait for each other, and all are accepted', answers.every(x => x === 200) && bought === 409 && planOf('slow1') === 'pro' && cfgOf('slow1').mode === 'ai' && row('slow1').pending === 0 && errors.length === e0, `${answers} ${bought} ${planOf('slow1')} ${errors.slice(e0).join().slice(0, 200)}`);
+});
+await part('paid as the delete ends', async () => {
+    const c = await joined('ends1');
+    let answered;
+    onRun = async (sql) => { if (/^DELETE FROM billing/.test(sql)) { onRun = null; sub('sub_ends1', c, 'pro'); e0 = errors.length; answered = await hook('invoice.paid', { customer: c }); } };
+    [st] = await remove('ends1');
+    ok('a payment that arrives as the last of a client is deleted is cancelled, and somebody is told', st === 200 && answered === 200 && S.subs.get('sub_ends1').status === 'canceled' && errors.slice(e0).join().includes('ends1'), `${st} ${answered} ${S.subs.get('sub_ends1').status}`);
+});
+await part('the plan on an admin\'s screen is out of date', async () => {
+    const c = await joined('stale1'); sub('sub_stale1', c, 'pro'); await changed(c);
+    S.subs.get('sub_stale1').status = 'canceled';
+    [st, j] = await setPlan('stale1', { plan: 'pro' });
+    ok('saving the plan of a subscription that has just ended does not give it away', st === 409 && planOf('stale1') === 'free' && /has ended/.test(j.error || ''), `${st} ${planOf('stale1')} ${j.error}`);
+    [st] = await setPlan('stale1', { plan: 'pro' });
+    ok('and saving it again, on purpose, does', st === 200 && planOf('stale1') === 'pro', `${st} ${planOf('stale1')}`);
 });
 await part('what a refused purchase says', async () => {
     client('says');

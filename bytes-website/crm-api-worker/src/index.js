@@ -338,11 +338,12 @@ async function saveClientConfig(env, clientId, prev, next, by) {
 // The history row that says a client was deleted. It is written before anything is removed (deleteClientSettings),
 // so a save that began earlier can tell. A chatbot that never had a plan row has no such row either
 const DELETED_ROW = `SELECT 1 FROM settings_history WHERE client_id = ? AND field = 'client' AND new_value = '"deleted"'`;
-// After every save: if the client was deleted meanwhile, what the save put back is removed again
+// After every save: if the client was deleted meanwhile, what the save put back is removed again. Only for a delete
+// in the last 10 minutes: an admin may since have made a chatbot for the same id
 async function forgetIfDeleted(env, clientId) {
     try {
         await ensureHistory(env);
-        if (!(await env.DB.prepare(`${DELETED_ROW} AND NOT EXISTS (SELECT 1 FROM crm_settings WHERE client_id = ?)`).bind(clientId, clientId).first())) return;
+        if (!(await env.DB.prepare(`${DELETED_ROW} AND ts > ? AND NOT EXISTS (SELECT 1 FROM crm_settings WHERE client_id = ?)`).bind(clientId, Date.now() - 10 * 60 * 1000, clientId).first())) return;
         await env.CLIENT_SETTINGS.delete(`client:${clientId}`);
         await env.OAUTH_TOKENS.delete(`mail:${clientId}`);
         await env.DB.prepare("DELETE FROM settings_history WHERE client_id = ? AND field != 'client'").bind(clientId).run();
@@ -1558,6 +1559,8 @@ app.post('/api/admin/clients/:id/plan', requireAuth, async (c) => {
         // Before a plan is set by hand: their payment page is closed, and Stripe is asked where they stand. That
         // finds a payment made a moment ago, and finishes a step an earlier message left half done
         const setsPlan = body.plan !== undefined, known = setsPlan ? await billingRow(c.env, clientId) : null;
+        const planNow = async () => (await c.env.DB.prepare('SELECT plan FROM crm_settings WHERE client_id = ?').bind(clientId).first())?.plan || 'free';
+        const shown = known ? await planNow() : '';
         let billing = known;
         if (billing?.customer_id && paymentsMode(c.env) !== null) {
             try { await closeCheckouts(c.env, billing); billing = await syncBilling(c.env, billing); }
@@ -1572,6 +1575,8 @@ app.post('/api/admin/clients/:id/plan', requireAuth, async (c) => {
         // A paying client's plan follows their subscription: changed here, they would pay for another plan
         const paysOnline = (b) => c.json({ error: `This client pays through Stripe. Change their plan there: https://dashboard.stripe.com/${b.live ? '' : 'test/'}subscriptions/${b.subscription_id}` }, 409);
         if (changes && LIVE.has(billing?.status)) return paysOnline(billing);
+        // Saved as it was on the admin's screen, but the look at Stripe has just ended it: not theirs to keep for free
+        if (changes && body.plan === shown) return c.json({ error: 'This client\'s subscription has ended, so they are on Free now. To give them this plan anyway, save it again.' }, 409);
         let started = row?.trial_started_at || 0, ends = row?.trial_ends_at || 0;
         if (days !== null) { ends = Math.max(ends, now) + days * DAY_MS; if (!started) started = now; }
         if (body.endTrial) ends = Math.min(ends || now, now - 1);
@@ -1644,13 +1649,19 @@ const allSubscriptions = async (env, customer) => (await stripe(env, 'GET', '/su
 // Readers can overlap, so each one marks the row before it asks Stripe and writes only while the mark is still
 // its own: the last to ask has the newest answer. `pending` is set in the same write as the plan and cleared
 // once the client's settings follow, so a run that stops between the two is finished by the next. One that loses its
-// mark looks again: whoever took it may have failed.
+// mark waits for whoever took it, and looks again itself only if they don't finish.
 // daily: also fits the chatbot again if its settings are another plan's (see saveClientConfig). Only then: just
 // after a payment, KV can still show the settings from before it.
 async function syncBilling(env, { client_id: clientId, live }, daily = false, attempt = 1) {
-    const again = async () => {
-        if (attempt >= 5) throw new Error('Billing: the row kept changing');
-        await new Promise(r => setTimeout(r, Math.random() * 100 * attempt));
+    // before: when the row was last brought up to date, as this reader last knew it
+    const outrun = async (before) => {
+        for (let i = 0; i < 10; i++) {
+            await new Promise(r => setTimeout(r, 250));
+            const now = await env.DB.prepare('SELECT * FROM billing WHERE client_id = ? AND live = ?').bind(clientId, live).first();
+            if (!now || now.closing_at >= closingSince()) return null;
+            if (!now.pending && now.updated_at !== before) return now;
+        }
+        if (attempt >= 3) throw new Error('Billing: the row kept changing');
         return syncBilling(env, { client_id: clientId, live }, daily, attempt + 1);
     };
     await ensureBilling(env);
@@ -1669,7 +1680,7 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     const saved = await env.DB.prepare(`UPDATE billing SET subscription_id = ?, status = ?, plan = ?, period_end = ?, cancel_at = ?, updated_at = ?,
         pending = CASE WHEN ? THEN 1 ELSE pending END WHERE client_id = ? AND live = ? AND claim = ? RETURNING *`)
         .bind(sub.id, sub.status, plan || null, dates.periodEnd, dates.cancelAt, Date.now(), apply ? 1 : 0, clientId, live, claim).first();
-    if (!saved) return again();
+    if (!saved) return outrun(row.updated_at);
     if (!saved.pending) return saved;
     // Any trial ends with the first payment. The settings move to what the plan includes only when it changes,
     // so a renewal never undoes a mode an admin chose. Only an existing client is updated, never made again.
@@ -1681,7 +1692,7 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     // The claim was taken while the settings were being written, by a newer reader or an admin's own change. The
     // plan is then theirs, but the chatbot's settings may have been written last here: they are fitted again
     if (wrote && await clientLive(env, clientId)) await syncBotMode(env, clientId, true, byStripe);
-    return again();
+    return outrun(null); // their finishing the step is enough, whenever it was
 }
 
 // Closes a payment page that is still open, so it cannot be paid later
@@ -1700,10 +1711,13 @@ async function closeCheckouts(env, { customer_id: customer, checkout_id: id }, m
     const { data } = await stripe(env, 'GET', '/checkout/sessions', { customer, limit: '100' });
     for (const s of data || []) if (s.status === 'open' && s.id !== id && !(s.created * 1000 >= madeBefore)) await closeCheckout(env, s.id);
 }
-// Closes the customer's payment pages, then cancels every subscription: in that order, so one paid meanwhile is seen
+// Closes the customer's payment pages, then cancels every subscription: in that order, so one paid meanwhile is
+// seen. Returns how many it cancelled
 async function endCustomer(env, row) {
     await closeCheckouts(env, row);
-    for (const s of await allSubscriptions(env, row.customer_id)) if (!ENDED.has(s.status)) await stripe(env, 'DELETE', `/subscriptions/${s.id}`);
+    const left = (await allSubscriptions(env, row.customer_id)).filter(s => !ENDED.has(s.status));
+    for (const s of left) await stripe(env, 'DELETE', `/subscriptions/${s.id}`);
+    return left.length;
 }
 
 // Before a client is deleted: marks them as closing, then closes their payment pages and cancels every
@@ -1867,14 +1881,15 @@ app.post('/api/webhooks/stripe', async (c) => {
     if (!BILLING_EVENTS.has(event?.type) || event.livemode !== (live === 1) || typeof about?.customer !== 'string') return c.json({ received: true });
     await ensureBilling(c.env);
     const row = await c.env.DB.prepare('SELECT client_id, live FROM billing WHERE customer_id = ? AND live = ?').bind(about.customer, live).first();
+    if (row && await syncBilling(c.env, row)) return c.json({ received: true });
     // Other customers of the same Stripe account are none of our business, but a page we made is: only those carry
-    // bytesfx_client_id. Paid after its client was deleted, it would go on charging them for nothing
-    const payer = !row && event.type === 'checkout.session.completed' && String(about.metadata?.bytesfx_client_id || '').slice(0, 80);
-    if (row) {
-        if (!(await syncBilling(c.env, row)) && await clientLive(c.env, row.client_id)) return c.json({ error: 'Send this again later' }, 503);
-    } else if (payer && await clientLive(c.env, payer)) console.error('[Billing] Paid by a client with no billing record. Look at them in Stripe:', payer);
-    else if (payer) {
-        await endCustomer(c.env, { customer_id: about.customer });
+    // bytesfx_client_id
+    const payer = row ? row.client_id : event.type === 'checkout.session.completed' && String(about.metadata?.bytesfx_client_id || '').slice(0, 80);
+    if (!payer) return c.json({ received: true });
+    if (await clientLive(c.env, payer)) {
+        if (row) return c.json({ error: 'Send this again later' }, 503);
+        console.error('[Billing] Paid by a client with no billing record. Look at them in Stripe:', payer);
+    } else if (await endCustomer(c.env, { customer_id: about.customer })) { // it would go on charging them for nothing
         console.error('[Billing] Paid by a client who was deleted. The subscription is cancelled; refund it in Stripe:', payer);
     }
     return c.json({ received: true });
