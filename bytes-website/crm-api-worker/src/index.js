@@ -11,7 +11,7 @@ import PLAN_DATA from '../../public/plans.json';
 // Proof and offers settings, and the framework copy built from them
 import { OFFER_FIELDS, cleanOffers, offersOf, campaignPS, ruleCampaignSteps, CAMPAIGN_DAYS, proposalExtras, withExtras, NUDGE_DAYS, nudgeBody } from './frameworks.js';
 // Payment through Stripe (see "Billing")
-import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, bookedMove, subscriptionDates, LIVE, ENDED } from './stripe.js';
+import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, bookedMove, subscriptionDates, LIVE, PAID_FOR, ENDED, NO_PLAN } from './stripe.js';
 
 // ─── Native Web Crypto JWT (no external library — Workers crypto.subtle) ─────
 async function signJWT(payload, secret, expiresIn = 28800) {
@@ -517,11 +517,14 @@ function trimDomains(list, ps) {
 }
 // Writes the plan-capped mode back to the bot's config (bestForPlan: switch to the plan's top mode).
 // by: who the change is recorded under (the admin whose plan change caused it, or a job).
+// 'unfinished': the top mode only if an earlier change of plan did not reach these settings (see saveClientConfig).
 async function syncBotMode(env, clientId, bestForPlan = false, by = automatic('plan check')) {
     const raw = await env.CLIENT_SETTINGS.get(`client:${clientId}`);
     if (!raw) return null;
     const mark = bestForPlan ? await planMarkOf(env, clientId) : ''; // before the plan is read
-    const prev = JSON.parse(raw), ps = await getPlanStatus(env, clientId), next = fitToPlan(prev, ps, bestForPlan, mark);
+    const prev = JSON.parse(raw), ps = await getPlanStatus(env, clientId);
+    const best = bestForPlan === 'unfinished' ? !!(mark && prev.planMark !== mark) || !!(prev.fittedTo && prev.fittedTo !== ps.plan) : bestForPlan;
+    const next = fitToPlan(prev, ps, best, best ? mark : '');
     if (trimDomains(prev.allowedDomains, ps)) console.log(`[Plan] ${clientId}: website list cut from ${prev.allowedDomains.length} to ${next.allowedDomains.length} (${ps.plan} allows ${domainLimit(ps)})`);
     if (JSON.stringify(next) !== JSON.stringify(prev)) await saveClientConfig(env, clientId, prev, next, by);
     return next.mode;
@@ -1417,6 +1420,7 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
         counts.crm_settings = await deleteClientSettings(c.env, clientId, await changedBy(c));
         // After the settings: with those gone, a purchase still on its way can't make this row again
         await c.env.DB.prepare('DELETE FROM billing WHERE client_id = ?').bind(clientId).run();
+        await c.env.DB.prepare('DELETE FROM billing_notices WHERE client_id = ? AND sent_at > 0').bind(clientId).run().catch(() => {}); // no such table yet
         // The owners, found before their sign-in keys are deleted below (they are found through those keys)
         await ensureAccountSchema(c.env);
         const owners = await clientOwnerIds(c.env, clientId);
@@ -1638,7 +1642,10 @@ app.post('/api/admin/clients/:id/plan', requireAuth, async (c) => {
         let started = row?.trial_started_at || 0, ends = row?.trial_ends_at || 0;
         if (days !== null) { ends = Math.max(ends, now) + days * DAY_MS; if (!started) started = now; }
         if (body.endTrial) ends = Math.min(ends || now, now - 1);
-        const by = await changedBy(c), refit = setsPlan || !!body.endTrial || days !== null;
+        // A paid plan that stays as it is gives the chatbot nothing new, and a trial adds nothing to it: a mode that an
+        // admin chose is kept. Saving it again still finishes a change that was left half done
+        const by = await changedBy(c), asIs = !changes && !!row?.plan && row.plan !== 'free';
+        const refit = !asIs && (setsPlan || !!body.endTrial || days !== null);
         // The look at Stripe above has finished any step left half done. Without a key there was none: it is dropped
         if (changes && billing) await c.env.DB.prepare('UPDATE billing SET pending = 0 WHERE client_id = ?').bind(clientId).run();
         // A plan that stays as it is is left out: it may be changing in Stripe at this moment
@@ -1658,7 +1665,8 @@ app.post('/api/admin/clients/:id/plan', requireAuth, async (c) => {
         const status = await getPlanStatus(c.env, clientId);
         // The bot moves to what the new plan includes (upgrade unlocks AI; downgrade caps it). Those changes are
         // recorded under the same admin.
-        const mode = await syncBotMode(c.env, clientId, refit, by);
+        const ended = asIs && status.plan === 'free'; // Stripe or another admin ended the plan meanwhile
+        const mode = await syncBotMode(c.env, clientId, refit || ended || (asIs && 'unfinished'), by);
         return c.json({ success: true, clientId, ...status, mode, modesAllowed: modesForPlan(status) });
     } catch (err) {
         console.error('[Admin plan] Error:', err);
@@ -1685,6 +1693,8 @@ async function ensureBilling(env) {
     // A move that is booked for later: NULL = none, '' = one is, and to what is not known
     await addColumn(env, 'billing', 'next_plan', 'TEXT');
     await addColumn(env, 'billing', 'next_at', 'INTEGER DEFAULT 0');
+    await addColumn(env, 'billing', 'checked_at', 'INTEGER DEFAULT 0'); // when the daily check last came to them
+    await addColumn(env, 'billing', 'told', 'TEXT'); // what BytesFX was last told about them (see tellNews)
     billingReady = true;
 }
 // The client's row for the Stripe the key belongs to. With no key it is the real-money row, so a client who
@@ -1731,23 +1741,32 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     if (!row) return null;
     if (!row.customer_id) return row; // never got as far as Stripe
     const { sub, plan, problem } = readSubscriptions(await allSubscriptions(env, row.customer_id), row, SOLD_ORDER);
+    const wrong = problem ? [problemNotice(live, clientId, problem, [`Look at this client in Stripe: ${problem}.`,
+        /at once$/.test(problem) ? 'They may be paying twice. Cancel the one they don\'t need, and refund it.' : 'Their plan was left as it was.'], `customers/${row.customer_id}`)] : [];
     if (problem) console.error('[Billing] Look at this client in Stripe:', clientId, problem);
-    if (!sub) return row;
+    if (!sub) { await keepNotices(env, clientId, live, wrong); return row; }
     const settings = await env.DB.prepare('SELECT plan, trial_ends_at FROM crm_settings WHERE client_id = ?').bind(clientId).first();
     if (!settings) return null;
     const cfg = daily && plan ? JSON.parse(await env.CLIENT_SETTINGS.get(`client:${clientId}`) || 'null') : null;
     const apply = (plan || null) !== (row.plan || null) || (plan && plan !== settings.plan) || (cfg && cfg.fittedTo !== plan);
-    const dates = subscriptionDates(sub);
+    const dates = subscriptionDates(sub, SOLD_ORDER);
     const booked = LIVE.has(sub.status) && !!sub.schedule;
     const saved = await env.DB.prepare(`UPDATE billing SET subscription_id = ?, status = ?, plan = ?, period_end = ?, cancel_at = ?, next_plan = ?, next_at = 0, updated_at = ?,
         pending = CASE WHEN ? THEN 1 ELSE pending END WHERE client_id = ? AND live = ? AND claim = ? RETURNING *`)
         .bind(sub.id, sub.status, plan || null, dates.periodEnd, dates.cancelAt, booked ? '' : null, Date.now(), apply ? 1 : 0, clientId, live, claim).first();
     if (!saved) return outrun(row.updated_at);
     // What is booked is only for the client's page, so it is read last: it never holds up the plan
+    // So are the emails to BytesFX written last. A reader whose claim is taken leaves them to the one that took it
     const finished = async (row) => {
+        await tellNews(env, saved, sub, problem !== NO_PLAN);
+        await keepNotices(env, clientId, live, wrong);
         if (!booked) return row;
         let next;
-        try { next = await bookedMove(env, sub); } catch (err) { console.error('[Billing] A booked move could not be read:', clientId, err); return row; }
+        try { next = await bookedMove(env, sub, SOLD_ORDER); } catch (err) {
+            console.error('[Billing] A booked move could not be read:', clientId, err);
+            await keepNotices(env, '', live, [problemNotice(live, '', 'booked', ['A client has a move to another plan booked in Stripe, and it could not be read, so their page can\'t say which plan or when. Their plan is not affected.', 'The Stripe key may not be allowed to read subscription schedules.'], 'apikeys', 'A booked move could not be read')]);
+            return row;
+        }
         const at = { next_plan: next ? next.plan : null, next_at: next?.at || 0 };
         await env.DB.prepare('UPDATE billing SET next_plan = ?, next_at = ? WHERE client_id = ? AND live = ? AND claim = ?').bind(at.next_plan, at.next_at, clientId, live, claim).run();
         return { ...row, ...at };
@@ -1764,6 +1783,105 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     // plan is then theirs, but the chatbot's settings may have been written last here: they are fitted again
     if (wrote && await clientLive(env, clientId)) await syncBotMode(env, clientId, true, byStripe);
     return outrun(null); // their finishing the step is enough, whenever it was
+}
+
+// ── Emails to BytesFX about payments ──
+// Kept in a table, and sent by the every-minute job: a mail service that is slow or down never holds up a plan or an
+// answer to Stripe.
+let noticesReady = false;
+async function ensureNotices(env) {
+    if (noticesReady) return;
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS billing_notices (
+        key TEXT PRIMARY KEY, client_id TEXT NOT NULL DEFAULT '', subject TEXT, body TEXT, link TEXT,
+        ts INTEGER DEFAULT 0, tries INTEGER DEFAULT 0, next_at INTEGER DEFAULT 0, sent_at INTEGER DEFAULT 0)`).run();
+    noticesReady = true;
+}
+const stripePage = (live, path) => `https://dashboard.stripe.com/${live ? '' : 'test/'}${path}`;
+const dayOf = (ms) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+// A fault that goes on is told once a week. {who} in a subject is the client's name
+const problemNotice = (live, clientId, what, lines, page, subject = '{who} needs a look in Stripe') =>
+    ({ key: `problem:${live}:${clientId}:${what}:${Math.floor(Date.now() / (7 * DAY_MS))}`, subject, lines, link: stripePage(live, page) });
+
+// The statements that write notices down, each only once per key. when: a condition they all depend on
+async function noticeRows(env, clientId, live, list, when = 'true', args = []) {
+    const name = clientId ? (await companyNameFor(env, clientId)).replace(/\s+/g, ' ') : '', now = new Date();
+    const at = `${dayOf(now)}, ${now.toISOString().slice(11, 16)} UTC`;
+    return list.map(n => env.DB.prepare(`INSERT OR IGNORE INTO billing_notices (key, client_id, subject, body, link, ts) SELECT ?, ?, ?, ?, ?, ? WHERE ${when}`).bind(
+        n.key, clientId, (live ? '' : '[Practice] ') + n.subject.replace('{who}', () => name || clientId),
+        [...(clientId ? [`Client: ${name ? `${name} (${clientId})` : clientId}`] : []), ...n.lines, `Seen: ${at}`].join('\n'), n.link, now.getTime(), ...args));
+}
+// Returns false if they could not be kept
+async function keepNotices(env, clientId, live, list) {
+    if (!list.length) return true;
+    try {
+        await ensureNotices(env);
+        await env.DB.batch(await noticeRows(env, clientId, live, list));
+        return true;
+    } catch (err) { console.error('[Billing] A notice was not kept:', clientId, err); return false; }
+}
+
+// News about a subscription: what it is now, against what BytesFX was last told (billing.told). Both are written in one
+// go, and only while the claim is still held. So each change is told once, and one that was missed is told at the next look.
+// sure: false if the plan was kept because the price names none
+async function tellNews(env, saved, sub, sure) {
+    const told = JSON.parse(saved.told || '[]'), was = told.find(t => t.id === sub.id) || {}, news = [];
+    const now = { id: sub.id, status: sub.status, plan: (sure && saved.plan) || was.plan || '', cancel: LIVE.has(sub.status) ? saved.cancel_at : 0 };
+    // The last few subscriptions, the newest news first: with two at once, the plan can go back to the older one
+    const next = JSON.stringify([now, ...told.filter(t => t.id !== sub.id).slice(0, 3)]);
+    if (next === saved.told) return;
+    const planName = (id) => PLAN_BY_ID[id]?.name || id, plan = planName(now.plan), on = now.plan ? `They are on ${plan}.` : 'It gives them no plan yet.', paid = PAID_FOR.has(sub.status), link = stripePage(saved.live, `subscriptions/${sub.id}`);
+    const add = (key, subject, ...lines) => news.push({ key: `${key}:${sub.id}`, subject, lines, link }), again = (kind) => `${kind}:${saved.claim}`;
+    if (!LIVE.has(sub.status)) {
+        const why = { payment_failed: 'The payment kept failing.', payment_disputed: 'A payment was disputed with their bank.' }[sub.cancellation_details?.reason] || 'It was cancelled.';
+        if (was.status !== sub.status) add('ended', 'Subscription ended: {who}', why, 'It no longer gives them a plan, so they are on Free.');
+    } else {
+        if (now.plan && !was.plan) add('sale', `New subscription: {who} is on ${plan}`, `They bought ${plan} and it is switched on.`);
+        else if (sub.status !== 'past_due' && paid && ['past_due', 'unpaid'].includes(was.status)) add(again('paid'), 'Paid after all: {who}', `The overdue payment went through. ${on}`);
+        else if (paid && was.status === 'paused') add(again('resumed'), 'Subscription on again: {who}', `Their subscription was paused and is running again. ${on}`);
+        if (was.plan && was.plan !== now.plan) add(again('move'), `Plan changed: {who} is on ${plan}`, `They moved from ${planName(was.plan)} to ${plan}.`);
+        else if (was.plan && paid && told[0].id !== sub.id) add(again('back'), `Plan changed: {who} is on ${plan}`, `They had two subscriptions, and the newer one no longer counts. ${on}`);
+        if (was.status !== sub.status) {
+            if (sub.status === 'past_due') add(again('failed'), 'Payment failed: {who}', saved.plan ? `They keep ${plan} while Stripe tries again.` : 'They get no plan until it is paid.', 'Their dashboard asks them to update their card.');
+            if (!paid) add(again('stopped'), 'Plan switched off: {who}', sub.status === 'paused' ? 'Their subscription is paused.' : 'Their payment failed and Stripe has stopped trying.', 'They are on the Free plan until it is paid.');
+        }
+        if (now.cancel && now.cancel !== was.cancel) add(again('cancel'), 'Subscription cancelled: {who}', `It ends on ${dayOf(now.cancel)}. They move to Free then, unless they renew before.`);
+        if (was.cancel && !now.cancel) add(again('stays'), 'Staying after all: {who}', 'They took back their cancellation.');
+    }
+    try {
+        await ensureNotices(env);
+        const held = [saved.client_id, saved.live, saved.claim];
+        await env.DB.batch([
+            ...await noticeRows(env, saved.client_id, saved.live, news, 'EXISTS (SELECT 1 FROM billing WHERE client_id = ? AND live = ? AND claim = ?)', held),
+            env.DB.prepare('UPDATE billing SET told = ? WHERE client_id = ? AND live = ? AND claim = ?').bind(next, ...held),
+        ]);
+    } catch (err) { console.error('[Billing] News was not kept, so it is told at the next look:', saved.client_id, err); }
+}
+
+// Every minute. Each one is claimed before it is sent, so two runs at once send it once. A send that fails is tried again,
+// in the end every six hours. Once sent, only its key stays, and nothing of a client who is gone.
+async function sendBillingNotices(env) {
+    if (paymentsMode(env) === null) return;
+    await ensureNotices(env);
+    const { results } = await env.DB.prepare('SELECT * FROM billing_notices WHERE sent_at = 0 AND next_at <= ? ORDER BY ts LIMIT 5').bind(Date.now()).all();
+    if (!results?.length) return;
+    // From the website's own sender to BytesFX's own address, never to the client's
+    const mail = await getMailSettings(env, HOUSE_CLIENT_ID), to = alertAddress(env, HOUSE_CLIENT_ID, await clientConfig(env, HOUSE_CLIENT_ID), mail);
+    const notReady = to ? mailNotReady(mail) : 'There is no address to send to.';
+    if (notReady) { // they wait, and the log says so once an hour
+        if (new Date().getUTCMinutes() === 7) console.error('[Billing] Emails to BytesFX are waiting:', notReady);
+        return;
+    }
+    for (const n of results) {
+        const wait = n.tries < 4 ? 5 * 3 ** n.tries : 6 * 60; // minutes
+        const mine = await env.DB.prepare('UPDATE billing_notices SET tries = tries + 1, next_at = ? WHERE key = ? AND sent_at = 0 AND tries = ?').bind(Date.now() + wait * 60 * 1000, n.key, n.tries).run();
+        if (!mine.meta?.changes) continue;
+        const html = emailShell(`${n.body.split('\n').map(l => `<p>${escapeHtml(l)}</p>`).join('')}<p><a href="${escapeHtml(n.link)}" style="display:inline-block;background:#3987e5;color:#fff;padding:0.6rem 1.1rem;border-radius:8px;text-decoration:none;">Open Stripe</a></p>`);
+        const sent = await sendMail(mail, to, n.subject, html).catch(err => ({ ok: false, error: err?.message }));
+        if (!sent.ok) { console[n.tries >= 11 ? 'error' : 'warn']('[Billing] A notice was not sent:', n.key, sent.error); continue; } // about two days
+        await env.DB.prepare("UPDATE billing_notices SET sent_at = ?, subject = '', body = '', link = '' WHERE key = ?").bind(Date.now(), n.key).run();
+        // A refund's key stays: Stripe may still be sending that message
+        if (n.client_id && !n.key.startsWith('refund:') && !await clientLive(env, n.client_id)) await env.DB.prepare('DELETE FROM billing_notices WHERE key = ?').bind(n.key).run();
+    }
 }
 
 // Closes a payment page that is still open, so it cannot be paid later
@@ -1823,23 +1941,41 @@ async function stopBilling(env, clientId, mode) {
     }
 }
 
-// Daily: every client Stripe knows is looked up again, in case a message was lost
+// Daily: every client Stripe knows is looked up again, in case a message was lost. Subscribers first, then those who
+// only went to the payment page, and of each the one not looked at for longest. If a run is cut short, the next day's
+// goes on with the others
 async function reconcileBilling(env) {
     const live = paymentsMode(env);
     if (live === null) return;
     await ensureBilling(env);
-    const { results } = await env.DB.prepare('SELECT client_id, live FROM billing WHERE live = ? AND customer_id IS NOT NULL ORDER BY updated_at').bind(live).all();
-    let failedInARow = 0;
+    const { results } = await env.DB.prepare('SELECT client_id, live, customer_id FROM billing WHERE live = ? AND customer_id IS NOT NULL ORDER BY subscription_id IS NULL, checked_at').bind(live).all();
+    let failedInARow = 0, looked = 0;
+    const broken = [];
     for (const row of results || []) {
-        try { await syncBilling(env, row, true); failedInARow = 0; }
-        catch (err) {
+        looked++;
+        try {
+            // Before the look, so that one who always fails goes to the back too
+            await env.DB.prepare('UPDATE billing SET checked_at = ? WHERE client_id = ? AND live = ?').bind(Date.now(), row.client_id, live).run();
+            await syncBilling(env, row, true);
+            failedInARow = 0;
+        } catch (err) {
             console.error('[Billing check]', row.client_id, err);
             // Stripe or the key at fault: the rest would fail too. A fault of one client's own never stops the rest
             const general = err instanceof StripeError && ([0, 401, 403, 429].includes(err.status) || err.status >= 500);
             failedInARow = general ? failedInARow + 1 : 0;
+            if (general || !(err instanceof StripeError)) broken.push(row.client_id);
+            else await keepNotices(env, row.client_id, live, [problemNotice(live, row.client_id, 'check', ['They could not be looked up in Stripe, so their plan was left as it was.'], `customers/${row.customer_id}`)]);
             if (failedInARow >= 3) break;
         }
     }
+    const stopped = failedInARow >= 3;
+    // Stopped: told each day. A few who fail: once a week
+    if (broken.length) await keepNotices(env, '', live, [{ ...problemNotice(live, '', 'daily', [], '', `The daily payment check ${stopped ? 'stopped early' : 'missed some clients'}`), ...(stopped && { key: `problem:${live}::daily:${dayOf(Date.now())}` }),
+        lines: [stopped ? `The daily payment check stopped after ${looked} of ${results.length} clients, because Stripe or the Stripe key did not answer as it should.` : `The daily payment check could not finish ${broken.length} of ${results.length} clients, because of a fault on our side or a moment without an answer: ${broken.slice(0, 5).join(', ')}${broken.length > 5 ? ' and others' : ''}.`,
+            'Their plans were left as they were. They are looked at again tomorrow.'] }]);
+    // Those sent are only kept so that the same thing is not told twice, and no key comes back after this long
+    await ensureNotices(env);
+    await env.DB.prepare('DELETE FROM billing_notices WHERE sent_at > 0 AND ts < ?').bind(Date.now() - 60 * DAY_MS).run();
 }
 
 // The signed-in client, or null: admins, the agency and the Bytes website have no plan to pay for
@@ -1935,6 +2071,7 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
         const price = await priceFor(env, plan);
         if (!price) {
             console.error('[Billing] Stripe\'s price does not match plans.json, so it cannot be sold:', plan.id);
+            await keepNotices(env, '', live, [problemNotice(live, '', `price-${plan.id}`, [`A client tried to buy ${plan.name} and could not. Its price in Stripe is missing, or doesn't match the price on the website.`], 'products', `${plan.name} can't be bought`)]);
             return c.json({ error: 'This plan can\'t be bought right now. Please contact us.' }, 503);
         }
         if (!row?.customer_id) {
@@ -1948,7 +2085,10 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
         }
         const session = await stripe(env, 'POST', '/checkout/sessions', {
             mode: 'subscription', customer: row.customer_id, client_reference_id: clientId, 'metadata[bytesfx_client_id]': clientId,
-            'line_items[0][price]': price, 'line_items[0][quantity]': '1',
+            'line_items[0][price]': price, 'line_items[0][quantity]': '1', 'subscription_data[metadata][bytesfx_client_id]': clientId,
+            // Closes by itself, also if payments are switched off meanwhile. Stripe takes no less than 30 minutes
+            expires_at: String(Math.floor(Date.now() / 1000) + 35 * 60),
+            'adaptive_pricing[enabled]': 'false', // dollars, never the buyer's own currency
             // Cards only: a slower method could switch a plan on before the money arrives
             'payment_method_types[0]': 'card', 'consent_collection[terms_of_service]': 'required',
             success_url: backToDashboard(env, 'done'), cancel_url: backToDashboard(env, 'cancelled'),
@@ -2036,8 +2176,13 @@ app.post('/api/webhooks/stripe', async (c) => {
     if (await clientLive(c.env, payer)) {
         if (row) return c.json({ error: 'Send this again later' }, 503);
         console.error('[Billing] Paid by a client with no billing record. Look at them in Stripe:', payer);
-    } else if (await endCustomer(c.env, { customer_id: about.customer })) { // it would go on charging them for nothing
-        console.error('[Billing] Paid by a client who was deleted. The subscription is cancelled; refund it in Stripe:', payer);
+        if (!await keepNotices(c.env, payer, live, [problemNotice(live, payer, 'no-record', ['They paid, but have no billing record here, so no plan was switched on.'], `customers/${about.customer}`)])) return c.json({ error: 'Send this again later' }, 503);
+    } else {
+        // Written down before the subscription is cancelled: if either fails, Stripe sends the message again
+        if (event.type === 'checkout.session.completed' && !await keepNotices(c.env, payer, live, [{ key: `refund:${about.customer}`, subject: 'Check for a refund: {who}', link: stripePage(live, `customers/${about.customer}`),
+            lines: ['A payment came in for a client who has been deleted here. Their subscription is being cancelled, so they won\'t be charged again.', 'Check in Stripe that it is cancelled. If they paid after they were deleted, refund the payment.'] }])) return c.json({ error: 'Send this again later' }, 503);
+        // It would go on charging them for nothing
+        if (await endCustomer(c.env, { customer_id: about.customer })) console.error('[Billing] Paid by a client who was deleted. The subscription is cancelled; refund it in Stripe:', payer);
     }
     return c.json({ received: true });
 });
@@ -6001,6 +6146,7 @@ export default {
         ctx.waitUntil(handleVerificationCron(env));
         ctx.waitUntil(handleDripCron(env));
         ctx.waitUntil(handleSalesCron(env));
+        ctx.waitUntil(sendBillingNotices(env).catch(e => console.error('[Billing notices]', e)));
         if (new Date(event.scheduledTime || Date.now()).getUTCMinutes() === 7) {
             ctx.waitUntil(cleanupLeadFiles(env).catch(e => console.error('[Files cleanup]', e)));
             ctx.waitUntil(migrateBotModes(env).catch(e => console.error('[Migrate modes]', e)));

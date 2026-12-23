@@ -259,6 +259,7 @@ never committed. Neither worker has one today.
 - `signup_claims`: the gate a sign-up goes through (see "Sign-up claims" below)
 - `website_trials`: which client has had which website (see "Sign-up claims" below)
 - `billing`: who a client is to Stripe, and what their subscription gives (see "Payments" in section 6)
+- `billing_notices`: emails to BytesFX about payments, waiting to be sent, and the keys of those sent (same section)
 
 **Schema made by migrations.** `bytes-website/crm-api-worker/migrations/` holds three files:
 
@@ -283,7 +284,8 @@ never committed. Neither worker has one today.
   `/api/logs` leaves `visitor` out of what it returns.
 - crm-api `ensureHistory()`: the `settings_history` table and its indexes, on the first settings change or history read.
 - crm-api `ensureBilling()`: the `billing` table and its index, on the first billing request, plan change or client
-  deletion.
+  deletion. `ensureNotices()`: the `billing_notices` table, on the first notice or the first run of the job that sends them
+  with a Stripe key set (migration 0009 makes the same).
 - crm-api `ensureClaims()`: the `signup_claims` and `website_trials` tables, on the first sign-up, saved website list,
   load of Manage Clients or release of a used email.
 
@@ -523,14 +525,26 @@ on, follow [Set up Stripe](how-to/set-up-stripe.md).
   page only. If it can't be read, the plan still follows the subscription, and an error is logged.
 - If Stripe won't open the page for one move, the client gets its front page, where they can do the same by hand.
 - A message only says whose subscription to look up. `syncBilling` asks Stripe for the current state and moves the plan
-  to it, so repeated, late and out-of-order messages do no harm. A daily check at 03:07 UTC looks everyone up again.
+  to it, so repeated, late and out-of-order messages do no harm. A daily check at 03:07 UTC looks everyone up again:
+  subscribers first, then clients who only opened a payment page, and of each the one not looked at for longest
+  (`billing.checked_at`).
+- A customer can have subscriptions for other work. One counts as a plan when its price names a plan in `plans.json`, when
+  our payment page made it (`bytesfx_client_id` in its metadata), or when it is the one on record.
+- **Emails to BytesFX** (`tellNews`, `keepNotices`, `sendBillingNotices`): a new subscription, a change of plan, a
+  cancellation or its undoing, a failed payment, a late one that is paid, a plan that is switched off or ends, and anything
+  that needs a look in Stripe. They are written to `billing_notices` and sent by the every-minute job, so mail that is slow
+  or down never holds up a plan. `billing.told` is what BytesFX was last told: each change is told once, and one that was
+  missed is told at the next look. A problem that goes on is told once a week. With no working email sender they wait. They
+  go to the website's alert address (Settings), or else to the first of `ADMIN_EMAILS`, never to the client.
 - A client has one payment page at a time. Buying closes their earlier pages, asks Stripe whether they already
-  subscribe, and gives out the new page only if no other was given out meanwhile and their plan is still Free.
+  subscribe, and gives out the new page only if no other was given out meanwhile and their plan is still Free. A page
+  closes by itself after 35 minutes (Stripe takes no less than 30), and shows dollars only.
 - `billing.plan` is the plan Stripe pays for. When it is null, the client's plan is set by hand and payment never
   touches it.
 - When an admin sets a plan, the client's payment pages are closed and Stripe is asked where they stand first. A client
   with a subscription is refused. If Stripe can't be reached, the plan is not changed. Adding or ending trial days never
-  touches the plan.
+  touches the plan. A paid plan that is saved as it is, and trial days on one, keep the chatbot mode an admin chose. The
+  mode is only fitted again if an earlier change of plan didn't reach the settings.
 - A failed payment keeps the plan while Stripe retries. The plan goes to Free only when the subscription is seen to have
   ended, or is unpaid or paused. A fault or an odd answer changes nothing and logs an error.
 - The chatbot's settings follow the plan only when it changes, so a renewal keeps a mode an admin chose. `fittedTo` in
@@ -538,7 +552,8 @@ on, follow [Set up Stripe](how-to/set-up-stripe.md).
 - An admin's plan or trial change works the same way without Stripe: it writes a new `plan_mark` in `crm_settings`, and
   settings saved with an older `planMark` are fitted again. A client with no mark is left as they are.
 - Deleting a client closes their payment pages and cancels their subscription first. If that fails, nothing is deleted.
-  A payment that still arrives for a deleted client is cancelled and logged as an error. Refund it in Stripe.
+  A payment that still arrives for a deleted client is cancelled, logged as an error and emailed to BytesFX. Refund it in
+  Stripe. A delete cancels every subscription of that customer in Stripe, also one for other work.
 - A message that arrives during a delete is answered 503, so Stripe sends it again. While a client is being deleted, their
   plan can't be changed.
 - A delete writes the "deleted" line of the settings history first. A save still under way then removes what it wrote.
@@ -970,7 +985,8 @@ the login setup page and authenticator apps. The old name was replaced on 11 Oct
 crm-api's only cron trigger runs every minute (`wrangler.toml`). The hourly jobs run on the run whose minute is 07 (UTC).
 
 - **Every minute:** verification emails, drip sequences, sales tasks (reminders, checkpoints, detail timeouts, the
-  three follow-ups after a proposal), and trial expiry (Free → scripted).
+  three follow-ups after a proposal), trial expiry (Free → scripted), and the emails to BytesFX about payments (section 6;
+  nothing without a Stripe key).
 - **Hourly, at :07 UTC:** page-view retention, lead-file cleanup (90 days after Lost, or after 90 quiet days; Won keeps
   its files), and the one-time mode migration.
 - **Daily, at 03:07 UTC:** the billing check (section 6, "Payments"). It does nothing without a Stripe key.

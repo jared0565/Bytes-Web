@@ -87,14 +87,21 @@ export async function priceFor(env, plan) {
 // ── What a customer's subscriptions mean ─────────────────────────────────────
 // Being charged, or can be again: no second purchase, no plan change by hand, cancelled before a delete
 export const LIVE = new Set(['active', 'trialing', 'past_due', 'unpaid', 'paused']);
-const PAID_FOR = new Set(['active', 'trialing', 'past_due']);
+export const PAID_FOR = new Set(['active', 'trialing', 'past_due']);
 export const ENDED = new Set(['canceled', 'incomplete_expired']);
+
+// The customer can have subscriptions for other work. The ones for a plan have a price that names a plan we sell, or
+// were sold by our checkout, which marks them, or are the one already on record
+const planOf = (item) => item?.price?.metadata?.plan;
+const planItem = (sub, order) => { const items = sub.items?.data || []; return items.find(i => order.includes(planOf(i))) || items[0]; };
+export const NO_PLAN = 'the price names no plan';
+const isOurs = (sub, row, order) => sub.id === row.subscription_id || !!sub.metadata?.bytesfx_client_id || (sub.items?.data || []).some(i => order.includes(planOf(i)));
 
 // subs: every subscription the customer has. row: what the billing table says now. order: plan ids, smallest
 // first. Returns { sub, plan } to record (plan null = no paid plan), or { sub: null } when there is nothing to
 // record. `problem` is for the log; whatever the reason, it never takes a plan away.
 export function readSubscriptions(subs, row, order) {
-    const live = subs.filter(s => LIVE.has(s.status)).sort((a, b) => b.created - a.created);
+    const live = subs.filter(s => LIVE.has(s.status) && isOurs(s, row, order)).sort((a, b) => b.created - a.created);
     const sub = live.find(s => PAID_FOR.has(s.status)) || live[0];
     if (!sub) {
         // The plan goes only when the subscription it came from is seen to have ended
@@ -104,22 +111,22 @@ export function readSubscriptions(subs, row, order) {
     }
     const problem = live.length > 1 ? `${live.length} subscriptions at once` : '';
     if (!PAID_FOR.has(sub.status)) return { sub, plan: null, problem };
-    const plan = sub.items?.data?.[0]?.price?.metadata?.plan;
-    if (!order.includes(plan)) return { sub, plan: row.plan, problem: 'the price names no plan' };
+    const plan = planOf(planItem(sub, order));
+    if (!order.includes(plan)) return { sub, plan: row.plan, problem: NO_PLAN };
     // While a payment is overdue the client keeps what they had, and does not move up
     const overdueRise = sub.status === 'past_due' && order.indexOf(plan) > order.indexOf(row.plan);
     return { sub, plan: overdueRise ? row.plan : plan, problem };
 }
 // A move to another plan that is booked for later, which Stripe keeps on a schedule beside the subscription:
 // { plan, at }, or null when it holds no move. plan is '' when the price does not name one.
-export async function bookedMove(env, sub) {
+export async function bookedMove(env, sub, order) {
     const schedule = await stripe(env, 'GET', `/subscription_schedules/${sub.schedule}`, { 'expand[]': 'phases.items.price' });
     const next = (schedule.phases || []).filter(p => p.start_date >= schedule.current_phase?.end_date).sort((a, b) => a.start_date - b.start_date)[0];
     if (!next) return null;
-    const plan = next.items?.[0]?.price?.metadata?.plan || '';
-    return plan && plan === sub.items?.data?.[0]?.price?.metadata?.plan ? null : { plan, at: next.start_date * 1000 };
+    const plan = planOf(next.items?.find(i => order.includes(planOf(i)))) || '';
+    return plan && plan === planOf(planItem(sub, order)) ? null : { plan, at: next.start_date * 1000 };
 }
-export function subscriptionDates(sub) {
-    const end = (sub.items?.data?.[0]?.current_period_end || 0) * 1000;
+export function subscriptionDates(sub, order) {
+    const end = (planItem(sub, order)?.current_period_end || 0) * 1000;
     return { periodEnd: end, cancelAt: sub.cancel_at ? sub.cancel_at * 1000 : sub.cancel_at_period_end ? end : 0 };
 }
