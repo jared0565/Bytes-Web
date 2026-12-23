@@ -42,7 +42,12 @@ Then change `PAYMENTS` in `wrangler.toml` in a pull request. "Plan & billing" ap
 
 - `"test"` with sandbox keys. Only the client IDs in `STRIPE_TEST_CLIENTS` can buy.
 - `"on"` with live keys. Every client on the Free plan can buy.
-- `"off"` stops new purchases. Subscribers can still manage and cancel, as long as the keys stay set.
+- `"off"` stops new purchases. Subscribers can still manage and cancel, as long as the keys stay set. A payment page that
+  is already open can still be paid until it closes, 35 minutes after it was made.
+
+Emails about sales, failed payments, cancellations and problems go to the alert address of the BytesFX website in the
+dashboard's Settings, or else to the first address in `ADMIN_EMAILS`. They use the website's email sender, so check that it
+sends.
 
 A key that doesn't match the setting sells nothing.
 
@@ -54,6 +59,10 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 - pressing Buy in two tabs: only one payment page works, and the other tab says so
 - setting a plan in Manage Clients while the client has a payment page open: the page closes
 - a renewal
+- the payment page: it opens at all (it asks Stripe to close it after 35 minutes and to show dollars only), and the price is
+  in dollars for a client abroad
+- the emails to BytesFX: one for each sale, move, cancellation, failed payment and end, marked "[Practice]"
+- a second subscription for other work on the same customer: the plan stays as it was
 - what the page promises: a move up starts at once and shows the difference to pay before it is confirmed. A move down and
   a cancellation wait until the paid month ends, and can be taken back before then
 - a move up and a move down, from the buttons on "Plan & billing" and from Stripe's own page
@@ -86,6 +95,8 @@ Add the new price to the customer portal. Then change `plans.json`
 
 ## Good to know
 
+- Work that isn't a plan can be billed to the same customer in Stripe. Don't put `plan` in its price's metadata. Deleting
+  the client cancels every subscription of that customer, including those.
 - Refund in Stripe. Refunding and cancelling are separate choices there.
 - Don't delete a customer in Stripe while their client exists: they could not buy again.
 - Change a paying client's plan in Stripe, on their subscription. Manage Clients refuses to.

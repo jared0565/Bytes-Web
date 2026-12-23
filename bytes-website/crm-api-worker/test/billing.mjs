@@ -14,7 +14,7 @@ const price = (plan, amount, over = {}) => ({
     id: `price_${plan}`, object: 'price', lookup_key: `bytesfx_${plan}_monthly`, unit_amount: amount, currency: 'usd', active: true,
     type: 'recurring', recurring: { interval: 'month', interval_count: 1 }, metadata: { plan }, livemode: true, ...over,
 });
-const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set(), answers: new Map(), schedules: new Map() };
+const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set(), answers: new Map(), schedules: new Map(), mails: [], mailDown: false, mailGate: null };
 const resetPrices = () => { S.prices = { starter: price('starter', 2900), pro: price('pro', 7900), business: price('business', 14900) }; };
 resetPrices();
 const sub = (id, customer, plan, status = 'active') => S.subs.set(id, {
@@ -32,6 +32,13 @@ globalThis.fetch = async (url, init = {}) => {
 };
 const answer = async (url, init) => {
     const u = new URL(String(url)), method = init.method || 'GET', path = u.pathname.replace('/v1', '');
+    if (u.host === 'api.resend.com') {
+        const m = JSON.parse(init.body);
+        if (S.mailGate) await S.mailGate(m);
+        if (S.mailDown) return J({ message: 'down' }, 500);
+        S.mails.push({ to: m.to.join(), subject: m.subject, html: m.html });
+        return J({ id: 'm1' });
+    }
     if (u.host !== 'api.stripe.com') throw new Error('no network in tests: ' + url);
     const form = Object.fromEntries(new URLSearchParams(init.body ? String(init.body) : ''));
     const call = { method, path, query: Object.fromEntries(u.searchParams), form, headers: new Headers(init.headers) };
@@ -97,7 +104,8 @@ const prep = (sql) => {
         bind: (...x) => { a = x; return o; },
         all: async () => ({ results: db.prepare(sql).all(...a) }),
         first: async () => db.prepare(sql).get(...a) ?? null,
-        run: async () => { await onRun?.(sql); const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
+        sql, now: () => { const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
+        run: async () => { await onRun?.(sql); return o.now(); },
     };
     return o;
 };
@@ -111,7 +119,11 @@ const KV = {
 // Made up, and put together here so no scanner takes them for real keys
 const LIVE_KEY = ['rk', 'live', 'x'].join('_'), TEST_KEY = ['rk', 'test', 'x'].join('_'), HOOK = 'hook-secret';
 const base = {
-    DB: { prepare: prep, batch: async s => { for (const x of s) await x.run(); } }, JWT_SECRET: 'x', OAUTH_TOKENS: KV, CLIENT_SETTINGS: KV,
+    DB: { prepare: prep, batch: async s => { // all or nothing, as in D1
+        for (const x of s) await onRun?.(x.sql);
+        db.exec('BEGIN');
+        try { const out = s.map(x => x.now()); db.exec('COMMIT'); return out; } catch (err) { db.exec('ROLLBACK'); throw err; }
+    } }, JWT_SECRET: 'x', OAUTH_TOKENS: KV, CLIENT_SETTINGS: KV,
     ALLOWED_ORIGINS: 'https://web.bytesfx.com', FRONTEND_DASHBOARD_URL: 'https://web.bytesfx.com/dashboard/',
 };
 const ON = { ...base, PAYMENTS: 'on', STRIPE_SECRET_KEY: LIVE_KEY, STRIPE_WEBHOOK_SECRET: HOOK };
@@ -202,6 +214,10 @@ ok('buying returns Stripe\'s page', st === 200 && j.url === 'https://checkout.st
 ok('the page sells one monthly subscription to that plan, by card', f.mode === 'subscription' && f['line_items[0][price]'] === 'price_pro' && f['line_items[0][quantity]'] === '1' && f['payment_method_types[0]'] === 'card', JSON.stringify(f));
 ok('it belongs to the client who is signed in', f.client_reference_id === 'gate' && f.customer === row('gate')?.customer_id && cust?.form['metadata[client_id]'] === 'gate' && cust.form.email === 'o@gate.com', JSON.stringify(cust?.form));
 ok('the terms must be accepted', f['consent_collection[terms_of_service]'] === 'required');
+const lasts = Number(f.expires_at) - Date.now() / 1000;
+ok('the page closes by itself after about half an hour, and over the 30 minutes Stripe asks for', lasts > 31 * 60 && lasts < 40 * 60, f.expires_at);
+ok('prices stay in dollars', f['adaptive_pricing[enabled]'] === 'false', JSON.stringify(f));
+ok('the subscription is marked as ours', f['subscription_data[metadata][bytesfx_client_id]'] === 'gate');
 ok('both ways back lead to the dashboard', [f.success_url, f.cancel_url].every(u => u?.startsWith('https://web.bytesfx.com/dashboard/?billing=')), f.success_url);
 ok('the key and a fixed API version are sent', first?.headers.get('Authorization') === `Bearer ${LIVE_KEY}` && /^\d{4}-\d\d-\d\d\.\w+$/.test(first.headers.get('Stripe-Version') || ''));
 ok('nothing is switched on before payment', !!first && planOf('gate') === 'free' && cfgOf('gate').mode === 'scripted');
@@ -1081,6 +1097,362 @@ await part('going to Stripe to change plan or cancel', async () => {
     ok('Stripe\'s page is not opened without end', last === 429 && !S.calls.length, last);
 });
 
+// ── Other work on the same Stripe customer ──────────────────────────────────
+const other = (id, customer, over = {}) => { sub(id, customer, 'starter'); Object.assign(S.subs.get(id).items.data[0], { price: price('retainer', 50000, { id: 'price_retainer', lookup_key: null, metadata: {} }), current_period_end: 1 }); Object.assign(S.subs.get(id), over); };
+await part('a subscription for something else', async () => {
+    const c = await joined('oth1');
+    other('sub_ret1', c); e0 = errors.length;
+    await changed(c);
+    let b = await bill('oth1');
+    ok('one for other work gives no plan, and is no fault', planOf('oth1') === 'free' && b.subscribed === false && b.canBuy === true && errors.length === e0, JSON.stringify(b) + errors.slice(e0));
+    [st, j] = await buy('oth1');
+    ok('and does not stop them buying one', st === 200 && !!j.url, st + ' ' + j.error);
+    sub('sub_oth1', c, 'pro'); other('sub_ret2', c); e0 = errors.length;
+    await changed(c);
+    b = await bill('oth1');
+    ok('a newer one does not hide the plan', planOf('oth1') === 'pro' && b.subscribed === true && row('oth1').subscription_id === 'sub_oth1' && errors.length === e0, planOf('oth1') + ' ' + errors.slice(e0));
+    S.subs.get('sub_oth1').status = 'canceled'; await changed(c);
+    ok('when the plan ends it ends, though the other goes on', planOf('oth1') === 'free' && (await bill('oth1')).subscribed === false, planOf('oth1'));
+    const c2 = await joined('oth2'); sub('sub_oth2', c2, 'pro');
+    S.subs.get('sub_oth2').items.data.unshift({ id: 'si_extra', current_period_end: 1, price: price('retainer', 1, { metadata: {} }) });
+    await changed(c2);
+    ok('on one subscription with two things, the plan and its dates are the plan\'s', planOf('oth2') === 'pro' && row('oth2').period_end > now, planOf('oth2') + ' ' + row('oth2').period_end);
+    const c3 = await joined('oth3'); other('sub_oth3', c3, { metadata: { bytesfx_client_id: 'oth3' } }); e0 = errors.length;
+    await changed(c3);
+    ok('one we sold whose price names no plan is a fault, not other work', planOf('oth3') === 'free' && errors.slice(e0).some(x => /names no plan/.test(x)), errors.slice(e0).join());
+});
+
+// ── The order of the daily check ─────────────────────────────────────────────
+await part('who is looked at first', async () => {
+    const asked = async () => { S.calls.length = 0; await check(); return S.calls.filter(x => x.path === '/subscriptions').map(x => x.query.customer); };
+    const a = await asked(), pays = new Set(db.prepare('SELECT customer_id c FROM billing WHERE subscription_id IS NOT NULL AND live = 1').all().map(r => r.c));
+    const firstWithout = a.findIndex(c => !pays.has(c)), lastWith = a.findLastIndex(c => pays.has(c));
+    ok('subscribers are looked at before those who never paid', lastWith > 0 && firstWithout > lastWith, firstWithout + ' ' + lastWith);
+    // Cut short after four, day after day: everyone gets a turn, and one who always fails doesn't keep theirs
+    const first = a[0], stop = 4;
+    let seen = []; const failing = first;
+    for (let d = 0; d < Math.ceil(pays.size / stop) + 1; d++) {
+        let n = 0; S.calls.length = 0;
+        S.fail = x => x.path === '/subscriptions' && (x.query.customer === failing || ++n > stop);
+        db.prepare('UPDATE billing SET checked_at = checked_at - 1000').run();
+        await check(); S.fail = null;
+        seen = seen.concat(S.calls.filter(x => x.path === '/subscriptions').map(x => x.query.customer));
+    }
+    ok('a check that is cut short goes on with the others the next day', [...pays].every(c => seen.includes(c)), [...pays].filter(c => !seen.includes(c)).join());
+});
+
+// ── The chatbot's mode when nothing about the plan changes ───────────────────
+await part('a mode that an admin chose', async () => {
+    const c = await joined('mode1'); sub('sub_mode1', c, 'pro'); await changed(c);
+    const choose = async (id, mode) => call('admin', 'POST', '/api/config', { clientId: id, settings: { mode } });
+    await choose('mode1', 'scripted');
+    ok('(the admin has chosen set questions)', cfgOf('mode1').mode === 'scripted');
+    await setPlan('mode1', { plan: 'pro' });
+    ok('saving a paying client\'s plan as it is keeps it', cfgOf('mode1').mode === 'scripted', cfgOf('mode1').mode);
+    await setPlan('mode1', { extendTrialDays: 7 });
+    ok('so do trial days', cfgOf('mode1').mode === 'scripted', cfgOf('mode1').mode);
+    await setPlan('mode1', { endTrial: true });
+    ok('and the end of a trial', cfgOf('mode1').mode === 'scripted', cfgOf('mode1').mode);
+    client('mode2'); await setPlan('mode2', { plan: 'business' }); await choose('mode2', 'ai'); await setPlan('mode2', { plan: 'business' });
+    ok('the same for a plan set by hand', cfgOf('mode2').mode === 'ai', cfgOf('mode2').mode);
+    await setPlan('mode2', { plan: 'pro' }); await setPlan('mode2', { plan: 'business' });
+    ok('a plan that does change still moves the chatbot to its best mode', cfgOf('mode2').mode === 'ai_plus', cfgOf('mode2').mode);
+    // A save that stopped half way: saving again is how an admin puts it right
+    kv.set('client:mode2', JSON.stringify({ ...cfgOf('mode2'), mode: 'scripted', planMark: 'older' }));
+    await setPlan('mode2', { plan: 'business' });
+    ok('and saving again still finishes a change that was left half done', cfgOf('mode2').mode === 'ai_plus', cfgOf('mode2').mode);
+    kv.set('client:mode1', JSON.stringify({ ...cfgOf('mode1'), mode: 'scripted', fittedTo: 'free' }));
+    await setPlan('mode1', { plan: 'pro' });
+    ok('for a plan that Stripe pays for too', cfgOf('mode1').mode === 'ai', cfgOf('mode1').mode);
+    client('mode3', 'free', {}, 0); await setPlan('mode3', { extendTrialDays: 7 });
+    ok('a trial that starts again switches AI replies on', cfgOf('mode3').mode === 'ai', cfgOf('mode3').mode);
+    await setPlan('mode3', { endTrial: true });
+    ok('and one that is ended switches them off', cfgOf('mode3').mode === 'scripted', cfgOf('mode3').mode);
+});
+
+// ── Emails to BytesFX ────────────────────────────────────────────────────────
+const RESEND = ['re', 'made', 'up'].join('_');
+kv.set('mail:agency_demo', JSON.stringify({ provider: 'resend', apiKey: RESEND, fromEmail: 'bot@bytesfx.test', fromName: 'BytesFX' }));
+kv.set('client:default', JSON.stringify({ alertEmail: 'owner@bytesfx.test' }));
+const post = () => mod.__internals.sendBillingNotices?.(env);
+// Sends what is waiting, and returns only what is new and about this client
+const mailed = async (about) => { const from = S.mails.length; for (let i = 0; i < 60; i++) { const n = S.mails.length; await post(); if (S.mails.length === n) break; } return S.mails.slice(from).filter(m => m.html.includes(about) || m.subject.includes(about)); };
+await mailed('x'); // what the tests above left
+await part('what BytesFX is told', async () => {
+    const c = await joined('tell1', 'free', { companyName: 'Tell <b>& Sons', alertEmail: 'theirs@tell1.com' });
+    sub('sub_tell1', c, 'starter');
+    const s = S.subs.get('sub_tell1'), say1 = async () => { await changed(c); return mailed('tell1'); };
+    await Promise.all([changed(c), hook('invoice.paid', { customer: c }), changed(c), bill('tell1', '?check=1')]);
+    await check(); await changed(c);
+    let m = await mailed('tell1');
+    ok('a sale is told once, however many messages and checks see it', m.length === 1 && /New subscription/.test(m[0].subject) && /Starter/.test(m[0].subject), JSON.stringify(m.map(x => x.subject)));
+    ok('with who, and where to look in Stripe', /Tell &lt;b&gt;&amp; Sons/.test(m[0]?.html || '') && !/<b>&/.test(m[0]?.html || '') && (m[0]?.html || '').includes('https://dashboard.stripe.com/subscriptions/sub_tell1'), m[0]?.html);
+    ok('only ever to BytesFX', S.mails.every(x => x.to === 'owner@bytesfx.test'), [...new Set(S.mails.map(x => x.to))].join());
+    s.items.data[0].price = S.prices.business; m = await say1();
+    ok('a move is told, from what to what', m.length === 1 && /Starter to Business/.test(m[0].html + m[0].subject), JSON.stringify(m));
+    s.cancel_at_period_end = true; m = await say1();
+    ok('a cancellation is told, with its date', m.length === 1 && /cancelled/i.test(m[0].subject) && /202\d/.test(m[0].html), JSON.stringify(m));
+    m = await say1();
+    ok('once', m.length === 0, m.length);
+    s.cancel_at_period_end = false; m = await say1();
+    ok('one that is taken back is told', m.length === 1 && /staying/i.test(m[0].subject), JSON.stringify(m));
+    s.status = 'past_due'; m = await say1();
+    ok('a failed payment is told', m.length === 1 && /payment failed/i.test(m[0].subject), JSON.stringify(m));
+    m = [...await say1(), ...await say1()]; await check(); m.push(...await mailed('tell1'));
+    ok('once, not at every try', m.length === 0, JSON.stringify(m));
+    s.status = 'active'; m = await say1();
+    ok('and that it was paid after all', m.length === 1 && /paid/i.test(m[0].subject), JSON.stringify(m));
+    s.status = 'unpaid'; m = await say1();
+    ok('one that is no longer tried is told, with what the client has now', m.length === 1 && /Free/.test(m[0].html), JSON.stringify(m));
+    s.status = 'canceled'; s.cancellation_details = { reason: 'payment_failed' }; m = await say1();
+    ok('the end is told, with why', m.length === 1 && /ended/i.test(m[0].subject) && /payment/i.test(m[0].html), JSON.stringify(m));
+    m = await say1(); ok('once too', m.length === 0, m.length);
+    sub('sub_tell1b', c, 'pro'); m = await say1();
+    ok('coming back is a new sale', m.length === 1 && /New subscription/.test(m[0].subject), JSON.stringify(m));
+    other('sub_tell1c', c, { status: 'past_due' }); m = await say1();
+    ok('a failed payment for other work is not ours to tell', m.length === 0, JSON.stringify(m));
+    ok('no email carries more than it needs', !S.mails.some(x => /theirs@|@(?!bytesfx)[a-z0-9]+\.com/.test(x.html + x.subject)));
+});
+await part('what goes wrong', async () => {
+    const c = await joined('tell2'); sub('sub_t2a', c, 'pro'); sub('sub_t2b', c, 'starter');
+    await changed(c); await changed(c);
+    let m = await mailed('tell2');
+    ok('two subscriptions at once are told, once a week', m.filter(x => /needs a look/i.test(x.subject)).length === 1, JSON.stringify(m.map(x => x.subject)));
+    db.prepare("UPDATE billing_notices SET key = key || 'old' WHERE client_id = 'tell2'").run();
+    await changed(c); m = await mailed('tell2');
+    ok('and again if it is still so the next week', m.filter(x => /needs a look/i.test(x.subject)).length === 1, JSON.stringify(m.map(x => x.subject)));
+    client('tell3'); S.prices.pro.unit_amount = 1; [st] = await buy('tell3', 'pro'); await buy('tell3', 'pro'); resetPrices();
+    m = await mailed('Pro');
+    ok('a plan that can\'t be sold is told once', st === 503 && m.filter(x => /can't be bought/i.test(x.subject)).length === 1, st + JSON.stringify(m.map(x => x.subject)));
+    const g = await joined('tell4'); await remove('tell4'); sub('sub_t4', g, 'starter');
+    await hook('checkout.session.completed', { customer: g, metadata: { bytesfx_client_id: 'tell4' } });
+    m = await mailed('tell4');
+    ok('a payment by a client who was deleted asks for a refund', m.length === 1 && /refund/i.test(m[0].subject) && /cancelled/i.test(m[0].html), JSON.stringify(m));
+    db.prepare("DELETE FROM billing_notices WHERE key LIKE 'problem:%:daily%'").run(); // told by the tests above
+    S.fail = x => x.path === '/subscriptions'; await check(); await check(); S.fail = null;
+    m = await mailed('daily payment check');
+    ok('a daily check that stops early is told, once that day', m.length === 1, JSON.stringify(m.map(x => x.subject)));
+});
+await part('when mail is slow, down or not set up', async () => {
+    const c = await joined('tell5'); sub('sub_t5', c, 'pro');
+    let sending = false; S.mailGate = async () => { sending = true; };
+    st = await changed(c); S.mailGate = null;
+    ok('no email is sent while Stripe waits for its answer', st === 200 && !sending && planOf('tell5') === 'pro', st + ' ' + sending);
+    S.mailDown = true; await post();
+    ok('a mail service that is down is not asked again at once', (S.mailDown = false, (await mailed('tell5')).length === 0));
+    db.prepare('UPDATE billing_notices SET next_at = 0 WHERE sent_at = 0').run();
+    // Two runs of the every-minute job at the same time
+    const from = S.mails.length; await Promise.all([post(), post()]);
+    ok('the email goes out later, once', S.mails.slice(from).filter(x => x.html.includes('tell5')).length === 1, JSON.stringify(S.mails.slice(from).map(x => x.subject)));
+    const kept = db.prepare("SELECT * FROM billing_notices WHERE client_id = 'tell5'").get();
+    ok('and once sent, only the note that it was sent is kept', kept?.sent_at > 0 && !kept.subject && !kept.body, JSON.stringify(kept));
+    const c6 = await joined('tell6'); sub('sub_t6', c6, 'pro'); await changed(c6);
+    S.mailDown = true; e0 = errors.length; let tries = 0;
+    for (; tries < 11; tries++) { db.prepare('UPDATE billing_notices SET next_at = 0').run(); await post(); }
+    const early = errors.length - e0; db.prepare('UPDATE billing_notices SET next_at = 0').run(); await post();
+    S.mailDown = false;
+    ok('after about two days without mail the log says so', early === 0 && errors.slice(e0).some(x => /notice/i.test(x)), early + ' ' + errors.slice(e0));
+    const waits = db.prepare("SELECT next_at n FROM billing_notices WHERE client_id = 'tell6'").get().n - Date.now();
+    ok('it is then tried every six hours', waits > 5.9 * 3600e3 && waits < 6.1 * 3600e3, waits);
+    db.prepare('UPDATE billing_notices SET next_at = 0').run();
+    ok('and still goes out once mail works', (await mailed('tell6')).length === 1);
+    const c61 = await joined('tell61'); sub('sub_t61', c61, 'pro'); await changed(c61);
+    const sender = kv.get('mail:agency_demo'); kv.delete('mail:agency_demo');
+    for (let i = 0; i < 20; i++) { db.prepare('UPDATE billing_notices SET next_at = 0').run(); await post(); }
+    kv.set('mail:agency_demo', sender);
+    ok('with no sender set up it waits, and goes out as soon as there is one', (await mailed('tell61')).length === 1);
+    onRun = async (sql) => { if (/billing_notices/.test(sql)) throw new Error('d1 down'); };
+    const c7 = await joined('tell7'); sub('sub_t7', c7, 'pro');
+    st = await changed(c7);
+    ok('a notice that can\'t be kept holds up no plan', st === 200 && planOf('tell7') === 'pro' && row('tell7').pending === 0, st + ' ' + planOf('tell7'));
+    onRun = null; await changed(c7);
+    ok('and is made up for at the next look', (await mailed('tell7')).length === 1);
+    // The move is written down, and then the database fails before the plan has moved. Stripe sends it again
+    S.subs.get('sub_t7').items.data[0].price = S.prices.business;
+    onRun = async (sql) => { if (/^UPDATE crm_settings/.test(sql)) { onRun = null; throw new Error('d1 down'); } };
+    const twice = [await changed(c7).catch(() => 500), await changed(c7)];
+    const moved = await mailed('tell7');
+    ok('a move that needed a second try is told', planOf('tell7') === 'business' && twice[1] === 200 && moved.length === 1 && /Pro to Business/.test(moved[0].html), twice + ' ' + planOf('tell7') + JSON.stringify(moved));
+    env = { ...ON, STRIPE_SECRET_KEY: '' };
+    let asked = 0; onSql = () => { asked++; }; await post(); onSql = null;
+    ok('with no Stripe key the job asks the database nothing', asked === 0 && typeof mod.__internals.sendBillingNotices === 'function', asked);
+});
+await part('notices in odd cases', async () => {
+    env = ON;
+    const has = (list, re) => list.filter(m => re.test(m.subject + m.html)).length;
+    const c = await joined('odd1'); sub('sub_o1', c, 'starter'); await changed(c); await mailed('odd1');
+    // Another message takes over while this one is saving the move
+    S.subs.get('sub_o1').items.data[0].price = S.prices.pro;
+    onRun = async (sql) => { if (/^UPDATE billing SET pending = 0/.test(sql)) { onRun = null; await changed(c); } };
+    await changed(c); onRun = null;
+    let m = await mailed('odd1');
+    ok('a move that two messages share is told once', planOf('odd1') === 'pro' && m.length === 1 && has(m, /Starter to Pro/) === 1, JSON.stringify(m));
+    // The recorded subscription's price loses its plan, and it carries no mark of ours
+    e0 = errors.length;
+    S.subs.get('sub_o1').items.data[0].price = price('pro', 7900, { id: 'price_bare', metadata: {} }); await changed(c);
+    m = await mailed('odd1');
+    ok('the subscription on record stays ours when its price names no plan', planOf('odd1') === 'pro' && errors.slice(e0).some(x => /names no plan/.test(x)) && has(m, /names no plan/) === 1, planOf('odd1') + JSON.stringify(m));
+    db.prepare("DELETE FROM billing_notices WHERE client_id = 'odd1' AND key LIKE 'problem:%'").run();
+    S.subs.delete('sub_o1'); await changed(c); m = await mailed('odd1');
+    ok('one that Stripe no longer shows is told, and the plan stays', planOf('odd1') === 'pro' && has(m, /needs a look/) === 1, JSON.stringify(m));
+    const c2 = await joined('odd2'); sub('sub_o2', c2, 'pro', 'past_due'); await changed(c2); m = await mailed('odd2');
+    ok('a first payment that failed is no sale', has(m, /New subscription/) === 0 && has(m, /Payment failed/) === 1, JSON.stringify(m));
+    // The same note is written by another request between the look and the save. The next one in line is still kept
+    const c3 = await joined('odd3'); sub('sub_o3', c3, 'pro'); S.subs.get('sub_o3').cancel_at_period_end = true; e0 = errors.length;
+    onRun = async (sql) => { if (/INTO billing_notices/.test(sql)) { onRun = null; db.prepare("INSERT INTO billing_notices (key, client_id, subject, body, link) VALUES ('sale:sub_o3', 'odd3', 'x odd3', '', '')").run(); } };
+    await changed(c3); onRun = null; m = await mailed('odd3');
+    ok('a note that is there already stops no other', has(m, /Subscription cancelled/) === 1 && errors.length === e0, JSON.stringify(m) + errors.slice(e0));
+    db.prepare("UPDATE billing_notices SET sent_at = 1 WHERE client_id = 'odd3'").run();
+    await check(); await changed(c3); m = await mailed('odd3');
+    ok('a sale from months ago is not told again after the clean-up', m.length === 0, JSON.stringify(m));
+    // Deleted with an email still waiting
+    const c4 = await joined('odd4'); sub('sub_o4', c4, 'pro'); await changed(c4); await remove('odd4'); m = await mailed('odd4');
+    ok('one that was waiting when the client was deleted is sent, then forgotten', m.length === 1 && db.prepare("SELECT COUNT(*) n FROM billing_notices WHERE client_id = 'odd4'").get().n === 0, JSON.stringify(m));
+    const c5 = await joined('odd5'); S.gone.add(c5); await check(); await check(); S.gone.delete(c5); m = await mailed('odd5');
+    ok('a client the daily check can\'t look up is told once', has(m, /could not be looked up/) === 1, JSON.stringify(m));
+    client('odd6');
+    st = await hook('checkout.session.completed', { customer: 'cus_unknown', metadata: { bytesfx_client_id: 'odd6' } }); m = await mailed('odd6');
+    ok('so is a payment with no billing record', st === 200 && has(m, /no billing record/) === 1, st + JSON.stringify(m));
+    const c7 = await joined('odd7'); sub('sub_o7', c7, 'pro'); S.subs.get('sub_o7').schedule = 'sub_sched_none';
+    S.fail = x => x.path.startsWith('/subscription_schedules'); db.prepare("DELETE FROM billing_notices WHERE key LIKE 'problem:%:booked%'").run();
+    await changed(c7); S.fail = null; m = await mailed('booked move');
+    ok('and a booked move that can\'t be read', m.length === 1 && planOf('odd7') === 'pro', JSON.stringify(m));
+    S.subs.delete('sub_o7');
+});
+await part('notices that must not be lost or mislead', async () => {
+    env = ON;
+    const has = (list, re) => list.filter(m => re.test(m.subject + m.html)).length, subject = (list) => list.map(m => m.subject).join(' | ');
+    const c = await joined('ret1'); sub('sub_r1', c, 'pro'); const s = S.subs.get('sub_r1');
+    const step = async (over) => { Object.assign(s, over); await changed(c); return mailed('ret1'); };
+    await step({});
+    await step({ cancel_at_period_end: true }); await step({ cancel_at_period_end: false });
+    let m = await step({ cancel_at_period_end: true });
+    ok('a second cancellation for the same day is told too', has(m, /Subscription cancelled/) === 1, subject(m));
+    await step({ cancel_at_period_end: false }); await step({ status: 'past_due' }); await step({ status: 'active' });
+    m = await step({ status: 'past_due' });
+    ok('so is a second failed payment in one month', has(m, /Payment failed/) === 1, subject(m));
+    ok('every email says when', has(m, /20\d\d, \d\d:\d\d UTC/) === 1, m[0]?.html);
+    await step({ status: 'unpaid' });
+    m = await step({ items: { data: [{ ...s.items.data[0], current_period_end: s.items.data[0].current_period_end + 30 * 86400 }] } });
+    ok('one that stays unpaid is not told every month', m.length === 0, subject(m));
+    await step({ cancel_at_period_end: true }); m = await step({ cancel_at_period_end: false });
+    ok('a cancellation taken back while unpaid says what it means', m.length === 1 && !/null|undefined/.test(m[0].html), JSON.stringify(m));
+    await step({ status: 'active' }); await step({ status: 'paused' }); m = await step({ status: 'active' });
+    ok('a pause that ends is not called a payment', m.length === 1 && !/overdue|paid after all/i.test(m[0].html + m[0].subject), JSON.stringify(m));
+    // The move reaches the client, but the note about it can't be written
+    s.items.data[0].price = S.prices.starter;
+    onRun = async (sql) => { if (/INTO billing_notices/.test(sql)) throw new Error('d1 down'); };
+    await changed(c); onRun = null;
+    ok('a move whose note was lost is told at the next look', planOf('ret1') === 'starter' && has(await mailed('ret1'), /Pro to Starter/) === 0 && has(await step({}), /Pro to Starter/) === 1);
+    const eight = await Promise.all(Array.from({ length: 8 }, () => { s.items.data[0].price = S.prices.pro; return changed(c); }));
+    m = await mailed('ret1');
+    ok('eight messages at once tell a move once', eight.every(x => x === 200) && has(m, /Starter to Pro/) === 1, eight + subject(m));
+    // A new one of ours, sold with a price that names no plan
+    s.status = 'canceled'; sub('sub_r2', c, 'pro'); Object.assign(S.subs.get('sub_r2'), { metadata: { bytesfx_client_id: 'ret1' } });
+    S.subs.get('sub_r2').items.data[0].price = price('pro', 7900, { id: 'price_bare', metadata: {} });
+    m = await step({});
+    ok('a price that names no plan is not told as a sale', has(m, /New subscription/) === 0 && has(m, /needs a look/) === 1, JSON.stringify(m));
+    const c2 = await joined('ret2'); sub('sub_r3', c2, 'pro'); await changed(c2); await mailed('ret2'); sub('sub_r4', c2, 'starter'); await changed(c2);
+    m = await mailed('ret2');
+    ok('two at once doesn\'t claim that the plan stayed', has(m, /2 subscriptions at once/) === 1 && has(m, /left as it was/) === 0, JSON.stringify(m));
+
+    // A refund that is owed
+    const paidLate = async (id) => { const g = await joined(id); await remove(id); sub('sub_' + id, g, 'starter'); return [g, () => hook('checkout.session.completed', { customer: g, metadata: { bytesfx_client_id: id } }).catch(() => 500)]; };
+    const [g1, send1] = await paidLate('gone1');
+    onRun = async (sql) => { if (/INTO billing_notices/.test(sql)) throw new Error('d1 down'); };
+    const first = await send1(); onRun = null;
+    const again = await send1(); m = await mailed('gone1');
+    ok('a refund note that can\'t be written makes Stripe send the message again', first >= 500 && again === 200 && has(m, /refund/i) === 1 && S.subs.get('sub_gone1').status === 'canceled', first + ' ' + again + subject(m));
+    const [, send2] = await paidLate('gone2');
+    S.fail = x => { if (x.method === 'DELETE') { S.subs.get('sub_gone2').status = 'canceled'; return true; } };
+    const cut = await send2(); S.fail = null;
+    const later = await send2(); m = await mailed('gone2');
+    ok('nor is it lost with Stripe\'s answer to the cancellation', cut >= 500 && later === 200 && has(m, /refund/i) === 1, cut + ' ' + later + subject(m));
+
+    // Names
+    client('name1', 'free', { companyName: 'Acme\nRefund the last payment\r\n  now' });
+    await buy('name1'); sub('sub_n1', row('name1').customer_id, 'pro'); await changed(row('name1').customer_id); m = await mailed('name1');
+    ok('a line break in a name adds no line', m.length === 1 && !/[\r\n]/.test(m[0].subject) && m[0].html.includes('Acme Refund the last payment now (name1)'), JSON.stringify(m));
+
+    // The settings store fails during the daily check: our fault, and one email
+    db.prepare("DELETE FROM billing_notices WHERE key LIKE 'problem:%'").run();
+    const get = KV.get; KV.get = async (k) => { if (k.startsWith('client:') && k !== 'client:default') throw new Error('kv down'); return get(k); };
+    await check(); KV.get = get;
+    m = await mailed('daily payment check');
+    ok('a fault of our own in the daily check is one email, not one for each client', m.length === 1 && db.prepare("SELECT COUNT(*) n FROM billing_notices WHERE key LIKE '%:check:%'").get().n <= S.gone.size && S.gone.size < 6, subject(m));
+
+    // Two things on one subscription, the first tagged for something else
+    const c5 = await joined('tag1'); sub('sub_tag', c5, 'pro');
+    S.subs.get('sub_tag').items.data.unshift({ id: 'si_seo', current_period_end: 1, price: price('seo', 1, { id: 'price_seo', metadata: { plan: 'seo-gold' } }) });
+    await changed(c5);
+    ok('a tag that isn\'t one of our plans doesn\'t hide the one that is', planOf('tag1') === 'pro' && row('tag1').period_end > now, planOf('tag1'));
+    S.subs.delete('sub_tag');
+
+    // The plan ends while an admin adds trial days to it
+    const c6 = await joined('race1'); sub('sub_race', c6, 'pro'); await changed(c6);
+    onRun = async (sql) => { if (/^INSERT INTO crm_settings/.test(sql)) { onRun = null; S.subs.get('sub_race').status = 'canceled'; await changed(c6); } };
+    await setPlan('race1', { extendTrialDays: 7 }); onRun = null;
+    ok('trial days added as a plan ends still switch AI replies on', planOf('race1') === 'free' && cfgOf('race1').mode === 'ai', planOf('race1') + ' ' + cfgOf('race1').mode);
+});
+await part('only what changed is told', async () => {
+    const c = await joined('only1'); sub('sub_only', c, 'pro'); const s = S.subs.get('sub_only');
+    const step = async (over) => { Object.assign(s, over); await changed(c); return (await mailed('only1')).map(m => m.subject.replace(': only1', '')).join(' | '); };
+    await step({}); await step({ status: 'past_due' });
+    let m = await step({ cancel_at: 1900000000 });
+    ok('a cancellation while a payment is overdue is only that', m === 'Subscription cancelled', m);
+    m = await step({ cancel_at: 1900500000 });
+    ok('another end date is told', m === 'Subscription cancelled', m);
+    m = await step({ status: 'unpaid' });
+    ok('a cancellation told before is not told again with other news', m === 'Plan switched off', m);
+    m = await step({ status: 'active' });
+    ok('a payment after Stripe stopped trying is told', m === 'Paid after all', m);
+    await step({ cancel_at: null });
+    // One message is about to write its news down when another, with newer news, overtakes it
+    s.items.data[0].price = S.prices.starter;
+    onRun = async (sql) => { if (/INTO billing_notices/.test(sql)) { onRun = null; s.items.data[0].price = S.prices.business; await changed(c); } };
+    await changed(c); onRun = null;
+    const told = (await mailed('only1')).map(x => x.html.match(/moved from (.+?)\./)?.[1]);
+    ok('news that was overtaken is not told, only the newest', planOf('only1') === 'business' && told.join() === 'Pro to Business', planOf('only1') + ' ' + told);
+    m = await step({});
+    ok('and it leaves nothing to correct afterwards', m === '', m);
+});
+await part('news over several subscriptions and days', async () => {
+    const list = (l) => l.map(m => m.subject).join(' | ');
+    const c = await joined('older1'); sub('sub_a1', c, 'pro'); await changed(c); await mailed('older1');
+    S.subs.get('sub_a1').cancel_at = 1900000000; await changed(c); await mailed('older1');
+    sub('sub_b1', c, 'starter'); S.subs.get('sub_b1').created = 2e9; await changed(c);
+    ok('(the newer one gives the plan)', planOf('older1') === 'starter' && /is on Starter/.test(list(await mailed('older1'))));
+    db.prepare("DELETE FROM billing_notices WHERE client_id = 'older1'").run(); // months later
+    S.subs.get('sub_b1').status = 'canceled'; await changed(c);
+    let m = await mailed('older1');
+    ok('back on an older subscription is told once, as that', planOf('older1') === 'pro' && m.length === 1 && /Plan changed: older1 is on Pro/.test(m[0].subject) && !/bought/.test(m[0].html), list(m));
+    const c2 = await joined('noname1'); sub('sub_nn', c2, 'pro', 'past_due'); const s2 = S.subs.get('sub_nn');
+    s2.metadata = { bytesfx_client_id: 'noname1' }; s2.items.data[0].price = price('pro', 7900, { id: 'price_bare', metadata: {} });
+    await changed(c2); s2.status = 'active'; await changed(c2); m = await mailed('noname1');
+    ok('no email has a gap where a plan should be', m.length > 0 && m.every(x => !/on \.|on $|undefined|null/.test(x.html.replace(/<[^>]+>/g, '\n') + x.subject)), JSON.stringify(m));
+    // Stripe can't cancel, and sends the message again and again, while the emails go out
+    const g = await joined('gone3'); await remove('gone3'); sub('sub_gone3', g, 'starter');
+    const send = () => hook('checkout.session.completed', { customer: g, metadata: { bytesfx_client_id: 'gone3' } }).catch(() => 500);
+    S.fail = x => x.method === 'DELETE'; m = [];
+    for (let i = 0; i < 3; i++) { await send(); m.push(...await mailed('gone3')); }
+    S.fail = null; await send(); await send(); m.push(...await mailed('gone3'));
+    ok('a refund is asked for once, however often the message comes', m.length === 1 && S.subs.get('sub_gone3').status === 'canceled', m.length);
+    ok('and only if they paid after they were deleted', /if they paid after/i.test(m[0]?.html || ''), m[0]?.html);
+    // One client's settings can't be read, day after day
+    db.prepare("DELETE FROM billing_notices WHERE key LIKE 'problem:%'").run();
+    const bad = await joined('broken1'); sub('sub_br', bad, 'pro'); await changed(bad); await mailed('x');
+    const get = KV.get, real = Date.now; let day = 0; const week = 7 * DAY, start = Math.ceil(real() / week) * week + 3600e3; m = [];
+    KV.get = async (k) => { if (k === 'client:broken1') throw new Error('kv down'); return get(k); };
+    for (; day < 3; day++) { Date.now = () => start + day * DAY; await check(); m.push(...await mailed('daily payment check')); }
+    Date.now = real; KV.get = get;
+    ok('a client who fails every day is named, once a week', m.length === 1 && /broken1/.test(m[0].html), m.length + (m[0]?.html || ''));
+});
+await part('a deleted client\'s notes', async () => {
+    const c = await joined('tell8'); sub('sub_t8', c, 'pro'); await changed(c); await mailed('tell8');
+    await remove('tell8');
+    ok('go with the client', db.prepare("SELECT COUNT(*) n FROM billing_notices WHERE client_id = 'tell8'").get().n === 0);
+});
+
 // ── Practice ─────────────────────────────────────────────────────────────────
 env = { ...ON, PAYMENTS: 'test', STRIPE_SECRET_KEY: TEST_KEY, STRIPE_TEST_CLIENTS: 'try1, try2' };
 S.live = false;
@@ -1092,6 +1464,10 @@ const c4 = row('try2')?.customer_id;
 sub('sub_t', c4, 'starter');
 await changed(c4);
 ok('and their plan switches on', planOf('try2') === 'starter');
+const practice = await mailed('try2');
+client('try1'); S.prices.pro.unit_amount = 1; await buy('try1', 'pro'); S.prices.pro.unit_amount = 7900;
+const rehearsed = await mailed('Pro can');
+ok('an email about practice says that it is', practice.length === 1 && /^\[Practice\]/.test(practice[0].subject) && practice[0].html.includes('dashboard.stripe.com/test/subscriptions/'), JSON.stringify(practice));
 env = ON; S.live = true; S.calls.length = 0;
 [st, j] = await call('try2', 'GET', '/api/billing');
 ok('once live, practice subscriptions no longer count', st === 200 && j.subscribed === false && j.manage === false, JSON.stringify(j));
@@ -1106,6 +1482,14 @@ const at = async (hour, minute) => {
     await Promise.allSettled(jobs);
     return S.calls.length;
 };
+resetPrices();
+db.prepare("DELETE FROM billing_notices WHERE key LIKE 'problem:1:%'").run();
+client('real1'); S.prices.pro.unit_amount = 1; await buy('real1', 'pro'); resetPrices();
+ok('a fault told in practice is told again when it is real', rehearsed.length === 1 && (await mailed('Pro can')).length === 1, rehearsed.length);
+const nine = await joined('tell9'); sub('sub_t9', nine, 'pro'); await changed(nine);
+await mailed('x'); sub('sub_t9b', nine, 'starter'); S.subs.get('sub_t9').status = 'canceled'; await changed(nine);
+const before9 = S.mails.length; await at(12, 1);
+ok('the every-minute job sends what is waiting', S.mails.slice(before9).some(m => m.html.includes('tell9')), S.mails.length - before9);
 ok('the check runs once a day, at 03:07', await at(3, 7) > 0 && await at(4, 7) === 0 && await at(3, 8) === 0);
 const { readFileSync } = await import('node:fs');
 const toml = readFileSync(new URL('../../wrangler.toml', import.meta.url), 'utf8');
@@ -1113,5 +1497,9 @@ ok('the switch is one of off, test and on, and no Stripe key is in the config', 
 const cols = (sql) => { const d = new DatabaseSync(':memory:'); d.exec(sql); return JSON.stringify(d.prepare("SELECT name, type, \"notnull\" AS nn, dflt_value AS d, pk FROM pragma_table_info('billing')").all()); };
 const inCode = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'billing'").get()?.sql;
 // Columns added since are the worker's alone: it adds them to a table that lacks them, whoever made it
-const later = "\nALTER TABLE billing ADD COLUMN next_plan TEXT; ALTER TABLE billing ADD COLUMN next_at INTEGER DEFAULT 0;";
+const later = "\nALTER TABLE billing ADD COLUMN next_plan TEXT; ALTER TABLE billing ADD COLUMN next_at INTEGER DEFAULT 0; ALTER TABLE billing ADD COLUMN checked_at INTEGER DEFAULT 0; ALTER TABLE billing ADD COLUMN told TEXT;";
 ok('the migration makes the same table as the worker, before the columns added since', !!inCode && cols(inCode) === cols(readFileSync(new URL('../../migrations/0008_billing.sql', import.meta.url), 'utf8') + later));
+const tableOf = (sql, name) => { const d = new DatabaseSync(':memory:'); d.exec(sql); return JSON.stringify(d.prepare('SELECT name, type, "notnull" AS nn, dflt_value AS d, pk FROM pragma_table_info(?)').all(name)); };
+const notesInCode = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'billing_notices'").get()?.sql;
+let notesInFile = ''; try { notesInFile = readFileSync(new URL('../../migrations/0009_billing_notices.sql', import.meta.url), 'utf8'); } catch {}
+ok('so does the one for the notices', !!notesInCode && !!notesInFile && tableOf(notesInCode, 'billing_notices') === tableOf(notesInFile, 'billing_notices'));
