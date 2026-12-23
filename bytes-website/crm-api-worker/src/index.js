@@ -1975,7 +1975,7 @@ async function reconcileBilling(env) {
             'Their plans were left as they were. They are looked at again tomorrow.'] }]);
     // Those sent are only kept so that the same thing is not told twice, and no key comes back after this long
     await ensureNotices(env);
-    await env.DB.prepare('DELETE FROM billing_notices WHERE ts < ?').bind(Date.now() - 60 * DAY_MS).run();
+    await env.DB.prepare('DELETE FROM billing_notices WHERE sent_at > 0 AND ts < ?').bind(Date.now() - 60 * DAY_MS).run();
 }
 
 // The signed-in client, or null: admins, the agency and the Bytes website have no plan to pay for

@@ -1447,6 +1447,13 @@ await part('news over several subscriptions and days', async () => {
     Date.now = real; KV.get = get;
     ok('a client who fails every day is named, once a week', m.length === 1 && /broken1/.test(m[0].html), m.length + (m[0]?.html || ''));
 });
+await part('the clean-up', async () => {
+    const c = await joined('wait1'); sub('sub_w1', c, 'pro'); await changed(c);
+    db.prepare("INSERT INTO billing_notices (key, client_id, ts, sent_at) VALUES ('sale:sub_long_ago', 'wait1', 1, 1)").run();
+    db.prepare("UPDATE billing_notices SET ts = 1 WHERE client_id = 'wait1'").run();
+    await check();
+    ok('an email still waiting after 60 days is kept, and one that was sent goes', !db.prepare("SELECT 1 FROM billing_notices WHERE key = 'sale:sub_long_ago'").get() && (await mailed('wait1')).length === 1);
+});
 await part('a deleted client\'s notes', async () => {
     const c = await joined('tell8'); sub('sub_t8', c, 'pro'); await changed(c); await mailed('tell8');
     await remove('tell8');
