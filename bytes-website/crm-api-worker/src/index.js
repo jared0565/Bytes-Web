@@ -11,7 +11,7 @@ import PLAN_DATA from '../../public/plans.json';
 // Proof and offers settings, and the framework copy built from them
 import { OFFER_FIELDS, cleanOffers, offersOf, campaignPS, ruleCampaignSteps, CAMPAIGN_DAYS, proposalExtras, withExtras, NUDGE_DAYS, nudgeBody } from './frameworks.js';
 // Payment through Stripe (see "Billing")
-import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, subscriptionDates, LIVE, ENDED } from './stripe.js';
+import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, bookedMove, subscriptionDates, LIVE, ENDED } from './stripe.js';
 
 // ─── Native Web Crypto JWT (no external library — Workers crypto.subtle) ─────
 async function signJWT(payload, secret, expiresIn = 28800) {
@@ -1682,6 +1682,9 @@ async function ensureBilling(env) {
         subscription_id TEXT, status TEXT, plan TEXT, period_end INTEGER DEFAULT 0, cancel_at INTEGER DEFAULT 0,
         claim TEXT, pending INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, closing_at INTEGER DEFAULT 0, PRIMARY KEY (client_id, live))`).run();
     await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_billing_customer ON billing (customer_id)').run();
+    // A move that is booked for later: NULL = none, '' = one is, and to what is not known
+    await addColumn(env, 'billing', 'next_plan', 'TEXT');
+    await addColumn(env, 'billing', 'next_at', 'INTEGER DEFAULT 0');
     billingReady = true;
 }
 // The client's row for the Stripe the key belongs to. With no key it is the real-money row, so a client who
@@ -1735,18 +1738,28 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     const cfg = daily && plan ? JSON.parse(await env.CLIENT_SETTINGS.get(`client:${clientId}`) || 'null') : null;
     const apply = (plan || null) !== (row.plan || null) || (plan && plan !== settings.plan) || (cfg && cfg.fittedTo !== plan);
     const dates = subscriptionDates(sub);
-    const saved = await env.DB.prepare(`UPDATE billing SET subscription_id = ?, status = ?, plan = ?, period_end = ?, cancel_at = ?, updated_at = ?,
+    const booked = LIVE.has(sub.status) && !!sub.schedule;
+    const saved = await env.DB.prepare(`UPDATE billing SET subscription_id = ?, status = ?, plan = ?, period_end = ?, cancel_at = ?, next_plan = ?, next_at = 0, updated_at = ?,
         pending = CASE WHEN ? THEN 1 ELSE pending END WHERE client_id = ? AND live = ? AND claim = ? RETURNING *`)
-        .bind(sub.id, sub.status, plan || null, dates.periodEnd, dates.cancelAt, Date.now(), apply ? 1 : 0, clientId, live, claim).first();
+        .bind(sub.id, sub.status, plan || null, dates.periodEnd, dates.cancelAt, booked ? '' : null, Date.now(), apply ? 1 : 0, clientId, live, claim).first();
     if (!saved) return outrun(row.updated_at);
-    if (!saved.pending) return saved;
+    // What is booked is only for the client's page, so it is read last: it never holds up the plan
+    const finished = async (row) => {
+        if (!booked) return row;
+        let next;
+        try { next = await bookedMove(env, sub); } catch (err) { console.error('[Billing] A booked move could not be read:', clientId, err); return row; }
+        const at = { next_plan: next ? next.plan : null, next_at: next?.at || 0 };
+        await env.DB.prepare('UPDATE billing SET next_plan = ?, next_at = ? WHERE client_id = ? AND live = ? AND claim = ?').bind(at.next_plan, at.next_at, clientId, live, claim).run();
+        return { ...row, ...at };
+    };
+    if (!saved.pending) return finished(saved);
     // Any trial ends with the first payment. The settings move to what the plan includes only when it changes,
     // so a renewal never undoes a mode an admin chose. Only an existing client is updated, never made again.
     const endsTrial = saved.plan && settings.trial_ends_at > Date.now();
     const wrote = await savePlanRow(env, clientId, { plan: saved.plan || 'free', ...(endsTrial ? { trial_ends_at: Date.now() - 1 } : {}) }, byStripe, 'update', { claim });
     if (wrote) await syncBotMode(env, clientId, true, byStripe);
     const done = await env.DB.prepare('UPDATE billing SET pending = 0 WHERE client_id = ? AND live = ? AND claim = ?').bind(clientId, live, claim).run();
-    if (done.meta?.changes) return { ...saved, pending: 0 };
+    if (done.meta?.changes) return finished({ ...saved, pending: 0 });
     // The claim was taken while the settings were being written, by a newer reader or an admin's own change. The
     // plan is then theirs, but the chatbot's settings may have been written last here: they are fitted again
     if (wrote && await clientLive(env, clientId)) await syncBotMode(env, clientId, true, byStripe);
@@ -1841,15 +1854,55 @@ const stripeDown = (c, err) => {
     return c.json({ error: 'We couldn\'t reach the payment service. Please try again in a minute.' }, 502);
 };
 
-// GET /api/billing — what the client can do about paying, and how their subscription stands
+// What a client would lose on each plan below theirs, nearest first. It is what the move itself does to their
+// settings (fitToPlan), tried on a copy, and what those plans leave out. Only what they use is listed.
+async function lostOnSmaller(env, clientId, plan) {
+    const from = PLAN_BY_ID[plan], raw = await env.CLIENT_SETTINGS.get(`client:${clientId}`), cfg = raw ? JSON.parse(raw) : {};
+    const { n: have } = await env.DB.prepare('SELECT COUNT(*) AS n FROM leads WHERE client_id = ?').bind(clientId).first();
+    const custom = (c) => !!(c.widgetName || c.widgetAccentColor || c.widgetAvatar);
+    return PLAN_DATA.plans.slice(0, PLAN_DATA.plans.indexOf(from)).reverse().map(to => {
+        const ps = { plan: to.id, inTrial: false }, next = fitToPlan(cfg, ps, true), kept = next.allowedDomains || [], lost = {};
+        const websites = (cfg.allowedDomains || []).filter(d => !kept.includes(d));
+        if (websites.length) lost.websites = websites;
+        // A move puts the bot on the new plan's best mode, which can be more than an admin had chosen for it
+        const step = BOT_MODES.indexOf(next.mode) - BOT_MODES.indexOf(normalizeMode(cfg.mode));
+        if (step < 0) lost.mode = next.mode;
+        if (step > 0) lost.aiOn = true;
+        if (cfg.showBranding === false && next.showBranding) lost.badge = true;
+        if (custom(cfg) && !custom(next)) lost.branding = true;
+        if (from.aiFollowUps && !to.aiFollowUps) lost.aiFollowUps = true;
+        if (to.contacts != null && from.contacts == null) lost.leads = { perDay: to.leadsPerDay, contacts: to.contacts, have };
+        return { plan: to.id, lost };
+    });
+}
+
+// GET /api/billing — how the client's plan is paid for, and what they can do about it. This decides what the
+// dashboard's Plan & billing page offers. ?check=1 asks Stripe first: the page does that when the client comes
+// back from paying, as they can be back before Stripe's message is.
 app.get('/api/billing', requireAuth, async (c) => {
     const user = payingClient(c);
     if (!user) return c.json({ error: 'Clients only' }, 403);
-    const row = paymentsMode(c.env) === null ? null : await billingRow(c.env, user.clientId);
-    const { plan } = await getPlanStatus(c.env, user.clientId);
+    const { clientId } = user, env = c.env, key = paymentsMode(env) !== null;
+    const known = key && c.req.query('check') ? await billingRow(env, clientId) : null;
+    if (known?.customer_id && !(await overIpLimit(c, `billing-check:${clientId}`, 30, 600))) {
+        try { await syncBilling(env, known); }
+        catch (err) { console.error('[Billing] Stripe not checked:', clientId, err); }
+    }
+    // The plan is read before the row. The row says that a change is on its way before the plan does, so a change
+    // between the two reads shows as one that is not finished, never as a plan with nobody paying for it
+    const { plan, inTrial } = await getPlanStatus(env, clientId), row = await billingRow(env, clientId);
+    const selling = sellingTo(env, clientId), subscribed = LIVE.has(row?.status);
+    const settling = !!row?.pending || (key && !!row?.plan && row.plan !== plan);
     return c.json({
-        selling: sellingTo(c.env, user.clientId), plan, subscribed: LIVE.has(row?.status), status: row?.status || '',
-        periodEnd: row?.period_end || 0, cancelAt: row?.cancel_at || 0, manage: !!row?.customer_id,
+        // Nobody sees the page before payments are on, apart from those who have been to pay already
+        show: selling || !!row?.customer_id, selling, plan, inTrial, subscribed, status: row?.status || '', settling,
+        canBuy: selling && plan === 'free' && !subscribed && !settling,
+        byHand: plan !== 'free' && !subscribed && !settling,
+        // The key may be missing: a subscriber is still told that they are one
+        manage: key && !!row?.subscription_id,
+        periodEnd: row?.period_end || 0, cancelAt: row?.cancel_at || 0,
+        next: subscribed && row.next_plan != null ? { plan: row.next_plan, at: row.next_at || 0 } : null,
+        smaller: subscribed && row.plan ? await lostOnSmaller(env, clientId, row.plan) : [],
     });
 });
 
@@ -1915,15 +1968,51 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
     } catch (err) { return stripeDown(c, err); }
 });
 
-// POST /api/billing/portal — the address of Stripe's page for changing card or plan, invoices and cancelling.
-// It works while new payments are switched off: a subscriber can always leave.
+// What to open Stripe's page on, for a client who has chosen a plan (Free = cancel). null = its front page, where
+// they can do the same by hand: for what Stripe does not allow this way, and whenever something is not as expected
+async function portalFlow(env, row, planId) {
+    if (!row.subscription_id || !LIVE.has(row.status) || row.cancel_at || row.next_plan != null || planId === row.plan) return null;
+    const flow = (type, what) => ({
+        'flow_data[type]': type, [`flow_data[${type}][subscription]`]: row.subscription_id, ...what,
+        'flow_data[after_completion][type]': 'redirect', 'flow_data[after_completion][redirect][return_url]': backToDashboard(env, 'back'),
+    });
+    if (planId === 'free') return flow('subscription_cancel');
+    if (row.status !== 'active') return null;
+    const items = (await allSubscriptions(env, row.customer_id)).find(s => s.id === row.subscription_id)?.items?.data || [];
+    const price = items.length === 1 && await priceFor(env, PLAN_BY_ID[planId]);
+    if (!price) return null;
+    const item = 'flow_data[subscription_update_confirm][items][0]';
+    return flow('subscription_update_confirm', { [`${item}[id]`]: items[0].id, [`${item}[price]`]: price, [`${item}[quantity]`]: '1' });
+}
+
+// POST /api/billing/portal — { plan } or nothing. The address of Stripe's page for changing card or plan, invoices
+// and cancelling. It works while new payments are switched off: a subscriber can always leave.
 app.post('/api/billing/portal', requireAuth, async (c) => {
     const user = payingClient(c);
     if (!user) return c.json({ error: 'Clients only' }, 403);
-    const row = paymentsMode(c.env) === null ? null : await billingRow(c.env, user.clientId);
+    const { clientId } = user, env = c.env;
+    const row = paymentsMode(env) === null ? null : await billingRow(env, clientId);
     if (!row?.customer_id) return c.json({ error: 'You have no billing to manage yet.' }, 409);
-    try { return c.json({ url: (await stripe(c.env, 'POST', '/billing_portal/sessions', { customer: row.customer_id, return_url: backToDashboard(c.env, 'back') })).url }); }
-    catch (err) { return stripeDown(c, err); }
+    let body = {}; try { body = await c.req.json(); } catch (_) {}
+    const plan = body?.plan;
+    if (plan !== undefined && plan !== 'free' && !SOLD_ORDER.includes(plan)) return c.json({ error: 'Choose a plan.' }, 400);
+    if (await overIpLimit(c, `portal:${clientId}`, 20, 600)) return c.json({ error: 'Too many tries. Wait 10 minutes and try again.' }, 429);
+    const open = async (flow) => (await stripe(env, 'POST', '/billing_portal/sessions', { customer: row.customer_id, return_url: backToDashboard(env, 'back'), ...flow })).url;
+    try {
+        const flow = plan ? await portalFlow(env, row, plan).catch(err => {
+            if (!(err instanceof StripeError)) throw err;
+            console.error('[Billing] A move could not be prepared:', clientId, plan, err);
+            return null;
+        }) : null;
+        if (!flow) return c.json({ url: await open() });
+        // 400: Stripe's settings don't allow that page. The front page is always there
+        try { return c.json({ url: await open(flow) }); }
+        catch (err) {
+            if (!(err instanceof StripeError) || err.status !== 400) throw err;
+            console.error('[Billing] Stripe would not open the page for this change:', clientId, plan, err);
+            return c.json({ url: await open() });
+        }
+    } catch (err) { return stripeDown(c, err); }
 });
 
 // POST /api/webhooks/stripe — a signed message from Stripe. It is answered with success only once the plan is

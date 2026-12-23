@@ -14,7 +14,7 @@ const price = (plan, amount, over = {}) => ({
     id: `price_${plan}`, object: 'price', lookup_key: `bytesfx_${plan}_monthly`, unit_amount: amount, currency: 'usd', active: true,
     type: 'recurring', recurring: { interval: 'month', interval_count: 1 }, metadata: { plan }, livemode: true, ...over,
 });
-const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set(), answers: new Map() };
+const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set(), answers: new Map(), schedules: new Map() };
 const resetPrices = () => { S.prices = { starter: price('starter', 2900), pro: price('pro', 7900), business: price('business', 14900) }; };
 resetPrices();
 const sub = (id, customer, plan, status = 'active') => S.subs.set(id, {
@@ -73,6 +73,9 @@ const answer = async (url, init) => {
         }
         return J(s);
     }
+    // Read apart from the subscription: a key that may not read it answers 403
+    if (method === 'GET' && (m = path.match(/^\/subscription_schedules\/(\w+)$/))) return S.schedules.has(m[1]) ? J(S.schedules.get(m[1])) : J({ error: { type: 'invalid_request_error', message: 'no permission' } }, 403);
+    if (method === 'POST' && path === '/billing_portal/sessions' && S.portal?.(form)) return J({ error: { type: 'invalid_request_error', message: 'not allowed here' } }, 400);
     if (method === 'POST' && path === '/billing_portal/sessions') return J({ id: 'bps_1', url: 'https://billing.stripe.com/p/session/x' });
     return missing('path');
 };
@@ -890,6 +893,194 @@ await part('what a refused purchase says', async () => {
     ok('a purchase stopped by a plan set by hand says so', st === 409 && /looks after your plan/.test(j.error || ''), j.error);
 });
 
+// ── What the Plan & billing page is told ─────────────────────────────────────
+const bill = async (id, how = '') => (await call(id, 'GET', '/api/billing' + how))[1];
+const portalFor = async (id, body) => { S.calls.length = 0; const r = await call(id, 'POST', '/api/billing/portal', body); return [...r, made('POST', '/billing_portal/sessions').map(c => c.form)]; };
+const FLOW = 'flow_data[type]', UPD = 'flow_data[subscription_update_confirm]';
+await part('who the page is for', async () => {
+    client('pg1'); client('pg2', 'free', {}, now + 3 * DAY); client('pg3', 'pro');
+    let b = await bill('pg1');
+    ok('a Free client can buy', b.show === true && b.canBuy === true && b.byHand === false && b.inTrial === false && b.subscribed === false && b.manage === false, JSON.stringify(b));
+    b = await bill('pg2');
+    ok('so can one on the trial, and the page is told of it', b.canBuy === true && b.inTrial === true, JSON.stringify(b));
+    b = await bill('pg3');
+    ok('a client whose plan BytesFX set cannot, and the page is told why', b.show === true && b.canBuy === false && b.byHand === true && b.smaller.length === 0, JSON.stringify(b));
+    env = { ...ON, PAYMENTS: 'off' };
+    ok('with payments off there is no page', [await bill('pg1'), await bill('pg2'), await bill('pg3')].every(x => x.show === false && x.canBuy === false));
+    env = base;
+    ok('nor with no key', [await bill('pg1'), await bill('pg3')].every(x => x.show === false && x.canBuy === false));
+});
+await part('just paid', async () => {
+    const c = await joined('pg4');
+    ok('a client who left the payment page has nothing to manage', (await bill('pg4')).manage === false && (await bill('pg4')).canBuy === true);
+    pays('pg4', 'pro', 'sub_pg4');
+    ok('before Stripe\'s message arrives, the page is told what is recorded', (await bill('pg4')).plan === 'free');
+    S.fail = () => true;
+    [st, j] = await call('pg4', 'GET', '/api/billing?check=1');
+    ok('a look at Stripe that fails still answers with what is recorded', st === 200 && j.plan === 'free', st);
+    S.fail = null;
+    let b = await bill('pg4', '?check=1');
+    ok('coming back from paying, Stripe is asked, and the plan is on', b.plan === 'pro' && b.subscribed === true && b.settling === false && b.canBuy === false && b.byHand === false && b.manage === true && planOf('pg4') === 'pro', JSON.stringify(b));
+    db.prepare("UPDATE billing SET pending = 1 WHERE client_id = 'pg4'").run();
+    ok('a payment whose plan is still being switched on says so', (await bill('pg4')).settling === true);
+    db.prepare("UPDATE billing SET pending = 0 WHERE client_id = 'pg4'").run();
+    for (let i = 0; i < 40; i++) await bill('pg4', '?check=1');
+    S.calls.length = 0;
+    [st, j] = await call('pg4', 'GET', '/api/billing?check=1');
+    ok('asking Stripe again and again stops, and the answer is still given', st === 200 && j.plan === 'pro' && !S.calls.length, S.calls.length + ' ' + st);
+    env = { ...ON, STRIPE_SECRET_KEY: '' };
+    b = await bill('pg4');
+    ok('with the key gone a subscriber is still shown as one, with nothing to press', b.show === true && b.subscribed === true && b.plan === 'pro' && b.manage === false && b.canBuy === false, JSON.stringify(b));
+    // Nobody can finish a change without the key: one that an admin made meanwhile is not called unfinished
+    db.prepare("UPDATE crm_settings SET plan = 'business' WHERE client_id = 'pg4'").run();
+    ok('nor is it said for ever that their plan is being updated', (await bill('pg4')).settling === false);
+    db.prepare("UPDATE crm_settings SET plan = 'pro' WHERE client_id = 'pg4'").run();
+    env = ON;
+    S.subs.get('sub_pg4').status = 'unpaid'; await changed(c);
+    b = await bill('pg4');
+    ok('a subscription that is not being paid gives Free, and is not bought twice', b.plan === 'free' && b.status === 'unpaid' && b.subscribed === true && b.canBuy === false && b.manage === true && b.smaller.length === 0, JSON.stringify(b));
+    S.subs.get('sub_pg4').status = 'canceled'; await changed(c);
+    b = await bill('pg4');
+    ok('one that has ended leaves the invoices to look at, and can be bought again', b.subscribed === false && b.canBuy === true && b.manage === true, JSON.stringify(b));
+});
+await part('a move that is booked', async () => {
+    const c = await joined('pg5'); sub('sub_pg5', c, 'business'); await changed(c);
+    const s = S.subs.get('sub_pg5'), t = Math.floor(now / 1000), end = t + 30 * 86400;
+    ok('with nothing booked the page is told nothing', (await bill('pg5')).next === null);
+    const phase = (start, stop, price) => ({ start_date: start, end_date: stop, items: [{ price, quantity: 1 }] });
+    s.schedule = 'sub_sched_1';
+    S.schedules.set('sub_sched_1', { id: 'sub_sched_1', status: 'active', current_phase: { start_date: t, end_date: end }, phases: [phase(t, end, S.prices.business), phase(end, end + 30 * 86400, S.prices.starter)] });
+    await changed(c);
+    let b = await bill('pg5');
+    ok('a smaller plan booked for the end of the month is shown with its date', b.plan === 'business' && b.next?.plan === 'starter' && b.next.at === end * 1000, JSON.stringify(b.next));
+    ok('and the prices are asked for with it', made('GET', '/subscription_schedules/sub_sched_1').at(-1)?.query['expand[]'] === 'phases.items.price');
+    S.schedules.get('sub_sched_1').phases[1].items[0].price = 'price_starter'; await changed(c);
+    ok('a price Stripe did not spell out is not guessed', JSON.stringify((await bill('pg5')).next) === JSON.stringify({ plan: '', at: end * 1000 }), JSON.stringify((await bill('pg5')).next));
+    S.schedules.clear(); s.items.data[0].price = S.prices.pro; e0 = errors.length;
+    ok('a key that may not read the booking still follows the plan', await changed(c) === 200 && planOf('pg5') === 'pro' && errors.length > e0, planOf('pg5'));
+    b = await bill('pg5');
+    ok('and the page is told that something is booked', b.next && b.next.plan === '' && b.next.at === 0, JSON.stringify(b.next));
+    s.schedule = null; await changed(c);
+    ok('a booking that is taken back is gone from the page', (await bill('pg5')).next === null);
+    s.schedule = 'sub_sched_2';
+    S.schedules.set('sub_sched_2', { id: 'sub_sched_2', status: 'active', current_phase: { start_date: t, end_date: end }, phases: [phase(t, end, S.prices.pro), phase(end, end + 30 * 86400, S.prices.pro)] });
+    await changed(c);
+    ok('a next month on the same plan is no move', (await bill('pg5')).next === null, JSON.stringify((await bill('pg5')).next));
+});
+await part('a booking that is slow to read', async () => {
+    const c = await joined('pg10'); sub('sub_pg10', c, 'pro'); await changed(c);
+    const s = S.subs.get('sub_pg10');
+    s.schedule = 'sub_sched_slow'; s.items.data[0].price = S.prices.starter;
+    S.schedules.set('sub_sched_slow', { id: 'sub_sched_slow', current_phase: { start_date: 1, end_date: 2 }, phases: [{ start_date: 2, end_date: 3, items: [{ price: S.prices.pro }] }] });
+    const h = hold(x => x.path === '/subscription_schedules/sub_sched_slow'), message = changed(c);
+    await h.arrived;
+    ok('the plan is already on when the booking is asked for', planOf('pg10') === 'starter' && row('pg10').pending === 0 && cfgOf('pg10').fittedTo === 'starter', planOf('pg10') + ' ' + row('pg10').pending);
+    ok('and the page knows that something is booked', JSON.stringify((await bill('pg10')).next) === JSON.stringify({ plan: '', at: 0 }));
+    s.schedule = null; await changed(c); // taken back meanwhile
+    h.go(); await message;
+    ok('an old booking that is read late is not written over newer news', (await bill('pg10')).next === null);
+});
+await part('between two writes', async () => {
+    client('pg11'); const c = await joined('pg12'); pays('pg12', 'pro', 'sub_pg12');
+    db.prepare("INSERT INTO billing (client_id, live, customer_id, pending) VALUES ('pg11', 1, 'cus_pg11', 1)").run();
+    let b = await bill('pg11');
+    ok('nothing is sold while a plan is being switched', b.settling === true && b.canBuy === false, JSON.stringify(b));
+    db.prepare("UPDATE crm_settings SET plan = 'pro' WHERE client_id = 'pg11'").run();
+    ok('and a plan on its way out is not called BytesFX\'s', (await bill('pg11')).byHand === false);
+    // The plan is written, then the run stops
+    KV.get = async (k) => { if (k === 'client:pg12' && planOf('pg12') === 'pro') throw new Error('kv down'); return realGet(k); };
+    b = await mod.__app.fetch(new Request('http://x/api/billing?check=1', { headers: { Authorization: 'Bearer ' + await tok('pg12') } }), env, ctx).then(r => r.json()).catch(() => ({}));
+    KV.get = realGet;
+    b = await bill('pg12');
+    ok('a run that stops half way leaves a subscriber who is still being switched', b.subscribed === true && b.settling === true && b.byHand === false, JSON.stringify(b));
+    db.prepare("UPDATE billing SET pending = 0 WHERE client_id = 'pg12'").run(); db.prepare("UPDATE crm_settings SET plan = 'free' WHERE client_id = 'pg12'").run();
+    ok('so does a plan that is not yet the one they pay for', (await bill('pg12')).settling === true);
+    await changed(c);
+});
+await part('what a smaller plan takes away', async () => {
+    const all = { mode: 'ai_plus', showBranding: false, widgetName: 'Zed', widgetAvatar: 'https://x/y.png', allowedDomains: Array.from({ length: 12 }, (_, i) => 'd' + i + '.com') };
+    const c = await joined('pg6'); sub('sub_pg6', c, 'business'); await changed(c);
+    kv.set('client:pg6', JSON.stringify({ ...cfgOf('pg6'), ...all }));
+    for (let i = 0; i < 50; i++) db.prepare("INSERT INTO leads (client_id, timestamp) VALUES ('pg6', 1)").run();
+    const before = kv.get('client:pg6'), told = (await bill('pg6')).smaller;
+    ok('every smaller plan is listed, nearest first', told.map(x => x.plan).join() === 'pro,starter,free', JSON.stringify(told));
+    ok('looking changes nothing', kv.get('client:pg6') === before);
+    const [pro, starter, free] = told.map(x => x.lost);
+    ok('Pro: two websites, the bot\'s own name and look, and the higher message limit', JSON.stringify(pro) === JSON.stringify({ websites: ['d10.com', 'd11.com'], mode: 'ai', branding: true }), JSON.stringify(pro));
+    ok('Starter: more websites, and the badge comes back', starter?.websites.length === 9 && starter.badge === true && starter.mode === 'ai' && !starter.aiFollowUps && !starter.leads, JSON.stringify(starter));
+    ok('Free: no AI, and no new leads while they have fifty', free?.mode === 'scripted' && free.aiFollowUps === true && JSON.stringify(free.leads) === JSON.stringify({ perDay: 10, contacts: 50, have: 50 }), JSON.stringify(free));
+    // The list is right only if it is what the move does
+    for (const [plan, lost] of [['pro', pro], ['starter', starter], ['free', free]]) {
+        kv.set('client:pg6', before); S.subs.get('sub_pg6').status = 'active'; S.subs.get('sub_pg6').items.data[0].price = S.prices.business; await changed(c);
+        kv.set('client:pg6', before);
+        if (plan === 'free') S.subs.get('sub_pg6').status = 'canceled'; else S.subs.get('sub_pg6').items.data[0].price = S.prices[plan];
+        await changed(c);
+        const now = cfgOf('pg6');
+        ok('and moving to ' + plan + ' takes exactly that', planOf('pg6') === plan && all.allowedDomains.filter(d => !now.allowedDomains.includes(d)).join() === (lost?.websites || []).join()
+            && (now.mode !== 'ai_plus' ? now.mode : undefined) === lost?.mode && !!now.showBranding === !!lost?.badge && !now.widgetName === !!lost?.branding, JSON.stringify(now));
+    }
+    // Set to ask set questions on a plan with AI: the move puts them on the new plan's best mode
+    kv.set('client:pg6', before); S.subs.get('sub_pg6').status = 'active'; S.subs.get('sub_pg6').items.data[0].price = S.prices.pro; await changed(c);
+    kv.set('client:pg6', JSON.stringify({ ...cfgOf('pg6'), mode: 'scripted', allowedDomains: ['d0.com'], showBranding: true }));
+    const quiet = (await bill('pg6')).smaller;
+    ok('a move that switches AI replies on says so', JSON.stringify(quiet[0]) === JSON.stringify({ plan: 'starter', lost: { aiOn: true } }) && !quiet[1].lost.mode && !quiet[1].lost.aiOn, JSON.stringify(quiet));
+    S.subs.get('sub_pg6').items.data[0].price = S.prices.starter; await changed(c);
+    ok('and it does', cfgOf('pg6').mode === 'ai', cfgOf('pg6').mode);
+    const c7 = await joined('pg7'); sub('sub_pg7', c7, 'pro'); await changed(c7);
+    ok('a client who uses none of it loses nothing by moving to Starter', JSON.stringify((await bill('pg7')).smaller[0]) === JSON.stringify({ plan: 'starter', lost: {} }), JSON.stringify((await bill('pg7')).smaller[0]));
+});
+await part('going to Stripe to change plan or cancel', async () => {
+    const c = await joined('pg8'); sub('sub_pg8', c, 'pro'); await changed(c);
+    let f;
+    [st, j, f] = await portalFor('pg8', { plan: 'business' });
+    ok('a chosen plan opens Stripe\'s page to confirm that plan', st === 200 && !!j.url && f.length === 1 && f[0][FLOW] === 'subscription_update_confirm' && f[0][UPD + '[subscription]'] === 'sub_pg8'
+        && f[0][UPD + '[items][0][id]'] === 'si_sub_pg8' && f[0][UPD + '[items][0][price]'] === 'price_business' && f[0][UPD + '[items][0][quantity]'] === '1', JSON.stringify(f));
+    ok('and comes back to the dashboard', f[0]?.customer === c && f[0]['flow_data[after_completion][type]'] === 'redirect' && f[0]['flow_data[after_completion][redirect][return_url]'] === 'https://web.bytesfx.com/dashboard/?billing=back' && f[0].return_url === 'https://web.bytesfx.com/dashboard/?billing=back', JSON.stringify(f));
+    [st, , f] = await portalFor('pg8', { plan: 'free' });
+    ok('Free opens Stripe\'s page to cancel', st === 200 && f[0]?.[FLOW] === 'subscription_cancel' && f[0]['flow_data[subscription_cancel][subscription]'] === 'sub_pg8', JSON.stringify(f));
+    [st, , f] = await portalFor('pg8');
+    ok('with no plan named it is the plain page', st === 200 && f.length === 1 && !f[0][FLOW], JSON.stringify(f));
+    [st, , f] = await portalFor('pg8', { plan: 'pro' });
+    ok('and with the plan they have', st === 200 && f.length === 1 && !f[0][FLOW], JSON.stringify(f));
+    for (const p of ['enterprise', 'gold', '__proto__', 7]) { [st] = await portalFor('pg8', { plan: p }); ok('refused: moving to "' + p + '"', st === 400, st); }
+    S.portal = form => !!form[FLOW];
+    [st, j, f] = await portalFor('pg8', { plan: 'starter' });
+    ok('if Stripe will not open that page, the plain one is given', st === 200 && !!j.url && f.length === 2 && !f[1][FLOW], st + ' ' + JSON.stringify(f));
+    S.portal = null;
+    S.fail = x => x.path === '/billing_portal/sessions';
+    [st, , f] = await portalFor('pg8', { plan: 'starter' });
+    ok('a Stripe that is down is said to be, not asked twice', st === 502 && f.length === 1, st + ' ' + f.length);
+    S.fail = null;
+    S.fail = x => x.path === '/prices';
+    [st, , f] = await portalFor('pg8', { plan: 'starter' });
+    ok('if only the price can\'t be looked up, the plain page is given', st === 200 && f.length === 1 && !f[0][FLOW], st + ' ' + JSON.stringify(f));
+    S.fail = null;
+    S.prices.starter.active = false;
+    [st, , f] = await portalFor('pg8', { plan: 'starter' });
+    ok('a plan with no right price in Stripe gives the plain page', st === 200 && !f[0][FLOW], st);
+    S.prices.starter.active = true;
+    const s = S.subs.get('sub_pg8');
+    s.status = 'past_due'; await changed(c);
+    [st, , f] = await portalFor('pg8', { plan: 'business' });
+    ok('nobody moves up with a payment overdue: the plain page', st === 200 && !f[0][FLOW], JSON.stringify(f));
+    [st, , f] = await portalFor('pg8', { plan: 'free' });
+    ok('but they can cancel', f[0]?.[FLOW] === 'subscription_cancel', JSON.stringify(f));
+    s.status = 'active'; s.cancel_at_period_end = true; await changed(c);
+    [st, , f] = await portalFor('pg8', { plan: 'free' });
+    ok('a subscription already cancelled opens the plain page, where it can be kept', st === 200 && !f[0][FLOW], JSON.stringify(f));
+    s.cancel_at_period_end = false; s.schedule = 'sub_sched_none'; await changed(c);
+    [st, , f] = await portalFor('pg8', { plan: 'starter' });
+    ok('so does one with a move booked', st === 200 && !f[0][FLOW], JSON.stringify(f));
+    s.schedule = null; s.items.data.push({ id: 'si_other', price: S.prices.starter }); await changed(c);
+    [st, , f] = await portalFor('pg8', { plan: 'business' });
+    ok('and one with two things on it, which Stripe cannot change this way', st === 200 && !f[0][FLOW], JSON.stringify(f));
+    client('pg9'); await buy('pg9');
+    [st, , f] = await portalFor('pg9', { plan: 'free' });
+    ok('a client with no subscription has nothing to cancel: the plain page', st === 200 && !f[0][FLOW], st);
+    let last; for (let i = 0; i < 25; i++) [last] = await portalFor('pg8');
+    ok('Stripe\'s page is not opened without end', last === 429 && !S.calls.length, last);
+});
+
 // ── Practice ─────────────────────────────────────────────────────────────────
 env = { ...ON, PAYMENTS: 'test', STRIPE_SECRET_KEY: TEST_KEY, STRIPE_TEST_CLIENTS: 'try1, try2' };
 S.live = false;
@@ -921,4 +1112,6 @@ const toml = readFileSync(new URL('../../wrangler.toml', import.meta.url), 'utf8
 ok('the switch is one of off, test and on, and no Stripe key is in the config', /^PAYMENTS = "(off|test|on)"$/m.test(toml) && !/^\s*STRIPE_(SECRET_KEY|WEBHOOK_SECRET)\s*=/m.test(toml));
 const cols = (sql) => { const d = new DatabaseSync(':memory:'); d.exec(sql); return JSON.stringify(d.prepare("SELECT name, type, \"notnull\" AS nn, dflt_value AS d, pk FROM pragma_table_info('billing')").all()); };
 const inCode = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'billing'").get()?.sql;
-ok('the migration makes the same table as the worker', !!inCode && cols(inCode) === cols(readFileSync(new URL('../../migrations/0008_billing.sql', import.meta.url), 'utf8')));
+// Columns added since are the worker's alone: it adds them to a table that lacks them, whoever made it
+const later = "\nALTER TABLE billing ADD COLUMN next_plan TEXT; ALTER TABLE billing ADD COLUMN next_at INTEGER DEFAULT 0;";
+ok('the migration makes the same table as the worker, before the columns added since', !!inCode && cols(inCode) === cols(readFileSync(new URL('../../migrations/0008_billing.sql', import.meta.url), 'utf8') + later));

@@ -379,6 +379,8 @@ body.login-page::before {
     transition: all 0.2s ease;
 }
 
+.nav-item[hidden] { display: none; }
+
 .nav-item svg {
     width: 20px;
     height: 20px;
@@ -2101,3 +2103,55 @@ body.light-mode #account-view, body.light-mode #setup-2fa-codes { --cl-1: #2a78d
 /* The profile's labels read as the form's labels; a disabled Save looks disabled */
 .acc-card .form-group .acc-label { color: var(--text-secondary); font-size: 0.9rem; font-weight: 400; margin-bottom: 0.5rem; }
 #account-view .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; transform: none; }
+
+/* ── Plan & billing (billing-page.js) ──
+   The account page's cards, buttons and colours. Each larger plan is a row that says only what it adds. */
+#billing-view { --cl-1: #3987e5; --cl-line: var(--glass-border); --cl-soft: rgba(255, 255, 255, 0.04); --bill-bad: #ef7a7a; }
+body.light-mode #billing-view { --cl-1: #2a78d6; --cl-soft: rgba(15, 23, 42, 0.05); --bill-bad: #b02e2e; }
+#billing-view > .acc-status, #billing-view > .acc-error { margin: 0 0 1rem; font-size: 0.9rem; }
+/* Drawn while empty, or a screen reader may not say what is put in it */
+#billing-view > .acc-status:empty { display: block; margin: 0; }
+#billing-body:focus { outline: none; }
+#billing-view a.cl-btn { display: inline-block; text-decoration: none; }
+#billing-view .btn-primary:focus-visible { outline: 2px solid var(--cl-1); outline-offset: 2px; }
+#billing-view .btn-primary:active { transform: translateY(0); }
+#billing-view .cl-btn:disabled, #billing-view .btn-primary:disabled { opacity: 0.5; cursor: progress; transform: none; }
+/* The page says it itself */
+.content:has(#billing-view:not(.hidden)) #billing-banner { display: none; }
+.bill-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 1rem 1.5rem; }
+.bill-head-text { flex: 1 1 18rem; min-width: 0; }
+.bill-act { flex: none; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.bill-act .btn { font-family: inherit; padding: 0.55rem 1.1rem; font-size: 0.85rem; }
+.bill-plan { margin: 0 0 0.35rem; font-size: 1.6rem; font-weight: 600; letter-spacing: -0.01em; }
+.bill-says { margin: 0; font-size: 0.92rem; line-height: 1.6; color: var(--text-secondary); max-width: 34rem; }
+.bill-says.is-alert { color: var(--bill-bad); }
+.bill-has { margin: 1.1rem 0 0; padding-top: 1.1rem; border-top: 1px solid var(--glass-border); font-size: 0.85rem; line-height: 1.6; }
+.bill-note { margin: 0 0 1rem; font-size: 0.85rem; line-height: 1.6; color: var(--text-secondary); max-width: 38rem; }
+.bill-a { color: var(--cl-1); text-underline-offset: 2px; }
+.bill-a:hover { text-decoration-thickness: 2px; }
+.bill-a:active { opacity: 0.75; }
+.bill-a:focus-visible { outline: 2px solid var(--cl-1); outline-offset: 2px; border-radius: 2px; }
+.bill-list { list-style: disc; margin: 0; padding-left: 1.1rem; font-size: 0.85rem; line-height: 1.6; overflow-wrap: anywhere; }
+.bill-list li::marker { color: var(--text-secondary); }
+.bill-row .bill-note { margin: 0 0 0.35rem; }
+.bill-rows { list-style: none; margin: 0; padding: 0; }
+.bill-row { display: grid; grid-template-columns: 9rem minmax(0, 1fr) auto; gap: 0.75rem 1.25rem; align-items: start; padding: 1.1rem 0; border-top: 1px solid var(--glass-border); }
+.bill-row:last-child { padding-bottom: 0; }
+.bill-row-head h4 { margin: 0; font-size: 1rem; font-weight: 600; }
+.bill-row-head p { margin: 0.15rem 0 0; font-size: 0.85rem; color: var(--text-secondary); }
+.bill-down { border-top: 1px solid var(--glass-border); }
+.bill-down summary { cursor: pointer; padding: 0.9rem 0; font-size: 0.92rem; font-weight: 500; }
+.bill-down summary:hover { color: var(--cl-1); }
+.bill-down summary:active { opacity: 0.75; }
+.bill-down summary:focus-visible { outline: 2px solid var(--cl-1); outline-offset: 2px; border-radius: 4px; }
+.bill-down-body { padding: 0 0 1.1rem 1.1rem; }
+.bill-down-body .bill-note { margin: 0.75rem 0; }
+.bill-down-body .cl-btn { margin-top: 0.25rem; }
+.bill-down:last-child .bill-down-body { padding-bottom: 0; }
+.bill-down:last-child:not([open]) summary { padding-bottom: 0; }
+@media (max-width: 760px) {
+    .bill-row { grid-template-columns: minmax(0, 1fr); }
+    .bill-row-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.25rem 1rem; }
+    .bill-row-head p { margin: 0; }
+    .bill-row .btn, .bill-row .cl-btn { white-space: normal; }
+}

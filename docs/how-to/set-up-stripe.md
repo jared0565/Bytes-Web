@@ -27,7 +27,7 @@ again in live mode. How it works is in the [knowledge base, section 6](../knowle
    `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, and `customer.subscription.` followed by
    `created`, `updated`, `deleted`, `paused` and `resumed`.
 6. **A restricted key** that can write Customers, Checkout Sessions, Customer portal and Subscriptions, and read Prices.
-   Nothing else.
+   Nothing else, unless reading a booked move needs one more (see "Practise").
 
 ## In Cloudflare
 
@@ -38,7 +38,7 @@ npx wrangler secret put STRIPE_SECRET_KEY --config wrangler.toml
 npx wrangler secret put STRIPE_WEBHOOK_SECRET --config wrangler.toml
 ```
 
-Then change `PAYMENTS` in `wrangler.toml` in a pull request:
+Then change `PAYMENTS` in `wrangler.toml` in a pull request. "Plan & billing" appears in the menu of each client who can buy:
 
 - `"test"` with sandbox keys. Only the client IDs in `STRIPE_TEST_CLIENTS` can buy.
 - `"on"` with live keys. Every client on the Free plan can buy.
@@ -54,10 +54,17 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 - pressing Buy in two tabs: only one payment page works, and the other tab says so
 - setting a plan in Manage Clients while the client has a payment page open: the page closes
 - a renewal
-- a move up and a move down
+- what the page promises: a move up starts at once and shows the difference to pay before it is confirmed. A move down and
+  a cancellation wait until the paid month ends, and can be taken back before then
+- a move up and a move down, from the buttons on "Plan & billing" and from Stripe's own page
+- a move down that is booked: the page shows the plan and the date. If it only says that a change is booked, the key may
+  not read subscription schedules: the log says so, and the key needs that permission
+- taking a booked move back
+- buying in the trial: the payment page asks for the money that day
+- signing out while on Stripe's page, then coming back
 - a failed payment, then a paid one
 - a failed payment that is never paid
-- cancelling
+- cancelling, also with a payment overdue, and renewing before the month ends
 - a refund with no cancellation, and what it does to the plan
 - deleting the client
 - deleting a client whose customer was already deleted in Stripe. If Stripe answers with an error, the delete refuses
@@ -65,7 +72,8 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 
 Also confirm what the pretend Stripe could only assume: finding a price by its lookup key, listing a customer's payment
 pages, the `bytesfx_client_id` metadata on a `checkout.session.completed` message, the shape of an error reply, and a message
-that Stripe itself signed.
+that Stripe itself signed. The buttons for one move or a cancellation should open the page that confirms it. If Stripe's
+front page opens instead, the portal's settings don't offer that move, and the log says so.
 
 Before going live, set each test client's plan by hand: a practice subscription no longer counts once live keys are set.
 

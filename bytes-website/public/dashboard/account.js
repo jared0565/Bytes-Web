@@ -70,7 +70,8 @@ export function wireCodeBoxes(doc) {
 }
 
 // "Sign in again" keeps where to come back to for 15 minutes, in localStorage: an emailed sign-in link
-// opens in a new tab, where sessionStorage would be empty. Used once.
+// opens in a new tab, where sessionStorage would be empty. Used once. The way back from Stripe is kept the same
+// way (billing-page.js).
 export function keepAfterSignin(localStorage, view, now = Date.now) {
     localStorage.setItem(AFTER_SIGNIN_KEY, JSON.stringify({ view, until: now() + 15 * 60 * 1000 }));
 }
@@ -78,7 +79,7 @@ export function takeAfterSigninView(localStorage, now = Date.now) {
     const raw = localStorage.getItem(AFTER_SIGNIN_KEY);
     if (!raw) return null;
     localStorage.removeItem(AFTER_SIGNIN_KEY);
-    try { const { view, until } = JSON.parse(raw); return until > now() && view === 'account' ? view : null; } catch { return null; }
+    try { const { view, until } = JSON.parse(raw); return until > now() && /^(account|billing-(done|cancelled|back))$/.test(view) ? view : null; } catch { return null; }
 }
 
 // Recovery codes, shown once: a list, Copy, Download .txt, and Done (which clears them from the page)

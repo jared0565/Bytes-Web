@@ -100,6 +100,23 @@ const accountPage = makeAccountPage({
     download: downloadText,
 });
 
+// Plan & billing (billing-page.js): clients only, and hidden until the server says there is something to show.
+// Coming back from Stripe is noted here, before anything signs the client in
+keepBillingReturn({ location: window.location, history, localStorage });
+const billingPage = makeBillingPage({
+    document, window, apiFetch, API_BASE, setTimeout: (f, ms) => setTimeout(f, ms),
+    loadPlans: () => fetch('/plans.json').then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+    go: (url) => { window.location.href = url; },
+    contactUrl: (plan) => `https://web.bytesfx.com/${plan ? `?plan=${encodeURIComponent(plan)}${planStatus.clientId ? `&client=${encodeURIComponent(planStatus.clientId)}` : ''}` : ''}#contact`,
+    onChange: (b) => {
+        document.getElementById('billing-nav').hidden = !b.show;
+        if (!b.show && !document.getElementById('billing-view').classList.contains('hidden')) switchView('leads');
+        // The plan has changed since the page opened: the banner and the locks follow it
+        if (planStatus.clientId && (planStatus.plan !== b.plan || planStatus.inTrial !== b.inTrial)) loadPlanStatus();
+    },
+});
+document.getElementById('billing-banner-btn').addEventListener('click', () => switchView('billing'));
+
 const navItems = document.querySelectorAll('.nav-item');
 const views = document.querySelectorAll('.view');
 const viewTitle = document.getElementById('view-title');
@@ -563,6 +580,7 @@ function showDashboard() {
         // opens the Bytes website settings. Account settings (the avatar menu) hold only the person's own.
         const cog = document.getElementById('settings-cog-btn');
         if (cog) cog.title = 'Business settings';
+        billingPage.start();
     }
 
     startLogsBadge();
@@ -574,11 +592,13 @@ function showDashboard() {
     loadSetupGuide();
 
     // Navigate to a requested view (?view= param or saved from pre-OAuth redirect)
-    const requestedView = new URLSearchParams(window.location.search).get('view')
+    let requestedView = new URLSearchParams(window.location.search).get('view')
         || sessionStorage.getItem('pendingView')
-        || takeAfterSigninView(localStorage); // "sign in again" on the Account page comes back to it
+        || takeAfterSigninView(localStorage); // "sign in again" on the Account page comes back to it, and Stripe to Plan & billing
     sessionStorage.removeItem('pendingView');
-    switchView(requestedView === 'site-settings' && userRole !== 'admin' ? 'leads' : (requestedView || 'leads'));
+    const fromStripe = /^billing-(\w+)$/.exec(requestedView)?.[1];
+    if (fromStripe) { billingPage.expect(fromStripe); requestedView = 'billing'; }
+    switchView(requestedView === (userRole === 'admin' ? 'billing' : 'site-settings') ? 'leads' : (requestedView || 'leads'));
 
     // Single-session enforcement: re-check session whenever the tab regains focus
     startSessionWatcher();
@@ -738,7 +758,16 @@ function renderPlanBanner() {
         banner.style.background = 'linear-gradient(90deg, rgba(239,68,68,0.12) 0%, rgba(239,68,68,0.04) 100%)';
         banner.style.color = '#f87171';
         banner.innerHTML = `🔒 <strong>Free Plan</strong>: Scripted chatbot, no AI replies or AI campaigns. Max 10 leads a day · 50 contacts. <a href="${escapeHtml(upgradeUrl('starter'))}" target="_blank" rel="noopener" style="color:#fb923c;text-decoration:underline;margin-left:8px;">See plans →</a>`;
-    }
+    } else banner.style.display = 'none';
+}
+
+// Its link opens the website's prices, or Plan & billing for a client who can buy there
+document.getElementById('trial-banner').addEventListener('click', (e) => { if (e.target.closest('a') && billingPage.takes('starter')) { e.preventDefault(); switchView('billing'); } });
+
+// Where an "Upgrade" button leads
+function goUpgrade(plan) {
+    if (billingPage.takes(plan)) return switchView('billing');
+    window.open(upgradeUrl(plan), '_blank');
 }
 
 // --- User Profile ---
@@ -791,7 +820,7 @@ const avatarMenu = wireAvatarMenu({ document });
 
 // Dropdown actions
 document.getElementById('dd-upgrade').addEventListener('click', () => {
-    window.open(upgradeUrl(upgradeTarget(planStatus.plan)), '_blank');
+    goUpgrade(upgradeTarget(planStatus.plan));
     document.getElementById('user-dropdown-menu').classList.remove('open');
 });
 // Settings (sidebar cog) is the Bytes website's own chatbot, separate from every client. Admin only;
@@ -876,7 +905,7 @@ function switchView(viewName) {
     navItems.forEach(nav => nav.classList.toggle('active', nav.getAttribute('data-view') === viewName));
     views.forEach(view => view.classList.toggle('hidden', view.id !== `${viewName}-view`));
 
-    const titles = { 'site-settings': 'Bytes Website Settings', leads: 'Captured Leads', logs: 'Chat Logs', clients: 'Manage Clients', chatbot: 'Chatbot & Installations', analytics: 'Analytics & Reports', account: 'Account settings' };
+    const titles = { 'site-settings': 'Bytes Website Settings', leads: 'Captured Leads', logs: 'Chat Logs', clients: 'Manage Clients', chatbot: 'Chatbot & Installations', analytics: 'Analytics & Reports', account: 'Account settings', billing: 'Plan & billing' };
     viewTitle.innerText = titles[viewName] || (viewName.charAt(0).toUpperCase() + viewName.slice(1));
     if (viewName === 'leads') loadLeads();
     if (viewName === 'logs') loadLogs();
@@ -885,6 +914,7 @@ function switchView(viewName) {
     if (viewName === 'site-settings') loadSiteSettings();
     if (viewName === 'clients') loadClients();
     if (viewName === 'account') accountPage.open();
+    if (viewName === 'billing') billingPage.open();
     document.getElementById('settings-cog-btn')?.classList.toggle('active', viewName === 'site-settings');
 }
 
@@ -895,6 +925,7 @@ refreshBtn.addEventListener('click', () => {
     if (activeView === 'logs') loadLogs();
     if (activeView === 'clients') loadClients(true);
     if (activeView === 'analytics') loadAnalytics(true);
+    if (activeView === 'billing') billingPage.open();
 });
 
 // --- Data Fetching ---
@@ -1560,7 +1591,7 @@ document.getElementById('upgrade-modal')?.addEventListener('click', (e) => {
     if (e.target === document.getElementById('upgrade-modal')) hideUpgradeModal();
 });
 document.getElementById('upgrade-modal-cta')?.addEventListener('click', () => {
-    window.open(upgradeUrl(upgradeModalPlan), '_blank');
+    goUpgrade(upgradeModalPlan);
     hideUpgradeModal();
 });
 // Remove the old inline banner button
