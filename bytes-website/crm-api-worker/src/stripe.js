@@ -97,6 +97,9 @@ const planItem = (sub, order) => { const items = sub.items?.data || []; return i
 export const NO_PLAN = 'the price names no plan';
 const isOurs = (sub, row, order) => sub.id === row.subscription_id || !!sub.metadata?.bytesfx_client_id || (sub.items?.data || []).some(i => order.includes(planOf(i)));
 
+// Their plan subscriptions that are over
+export const endedPlans = (subs, row, order) => subs.filter(s => ENDED.has(s.status) && isOurs(s, row, order));
+
 // subs: every subscription the customer has. row: what the billing table says now. order: plan ids, smallest
 // first. Returns { sub, plan } to record (plan null = no paid plan), or { sub: null } when there is nothing to
 // record. `problem` is for the log; whatever the reason, it never takes a plan away.

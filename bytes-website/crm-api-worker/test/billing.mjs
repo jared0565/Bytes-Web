@@ -1452,6 +1452,12 @@ await part('the last bill of a plan that ended', async () => {
     S.gate = async x => { if (x.path === '/invoices/in_last4/void') S.invoices.get('in_last4').status = 'paid'; };
     await changed(c4); S.gate = null; m = await mailed('last4');
     ok('one that is paid at that very moment is left, and is no fault', is('in_last4') === 'paid' && m.length === 1, JSON.stringify(m));
+
+    const c5 = await joined('last5'); sub('sub_last5', c5, 'pro'); await changed(c5);
+    bill1('in_last5', 'sub_last5'); S.subs.get('sub_last5').status = 'canceled'; S.fail = x => /\/void$/.test(x.path); await changed(c5); S.fail = null;
+    sub('sub_again5', c5, 'starter'); await changed(c5); S.subs.get('sub_again5').status = 'past_due'; bill1('in_again5', 'sub_again5'); other('sub_work5', c5, { status: 'canceled' }); bill1('in_work5', 'sub_work5');
+    await changed(c5); await check();
+    ok('one that is left over when they buy again is still cancelled by the daily check, and only that one', planOf('last5') === 'starter' && row('last5').subscription_id === 'sub_again5' && is('in_last5', 'in_again5', 'in_work5') === 'void,open,open', is('in_last5', 'in_again5', 'in_work5'));
 });
 await part('only what changed is told', async () => {
     const c = await joined('only1'); sub('sub_only', c, 'pro'); const s = S.subs.get('sub_only');

@@ -11,7 +11,7 @@ import PLAN_DATA from '../../public/plans.json';
 // Proof and offers settings, and the framework copy built from them
 import { OFFER_FIELDS, cleanOffers, offersOf, campaignPS, ruleCampaignSteps, CAMPAIGN_DAYS, proposalExtras, withExtras, NUDGE_DAYS, nudgeBody } from './frameworks.js';
 // Payment through Stripe (see "Billing")
-import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, bookedMove, subscriptionDates, LIVE, PAID_FOR, ENDED, NO_PLAN } from './stripe.js';
+import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, endedPlans, bookedMove, subscriptionDates, LIVE, PAID_FOR, ENDED, NO_PLAN } from './stripe.js';
 
 // ─── Native Web Crypto JWT (no external library — Workers crypto.subtle) ─────
 async function signJWT(payload, secret, expiresIn = 28800) {
@@ -1740,7 +1740,7 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     const row = await env.DB.prepare('UPDATE billing SET claim = ? WHERE client_id = ? AND live = ? AND closing_at < ? RETURNING *').bind(claim, clientId, live, closingSince()).first();
     if (!row) return null;
     if (!row.customer_id) return row; // never got as far as Stripe
-    const { sub, plan, problem } = readSubscriptions(await allSubscriptions(env, row.customer_id), row, SOLD_ORDER);
+    const subs = await allSubscriptions(env, row.customer_id), { sub, plan, problem } = readSubscriptions(subs, row, SOLD_ORDER);
     const wrong = problem ? [problemNotice(live, clientId, problem, [`Look at this client in Stripe: ${problem}.`,
         /at once$/.test(problem) ? 'They may be paying twice. Cancel the one they don\'t need, and refund it.' : 'Their plan was left as it was.'], `customers/${row.customer_id}`)] : [];
     if (problem) console.error('[Billing] Look at this client in Stripe:', clientId, problem);
@@ -1760,7 +1760,8 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     const finished = async (row) => {
         await tellNews(env, saved, sub, problem !== NO_PLAN);
         await keepNotices(env, clientId, live, wrong);
-        if (ENDED.has(sub.status)) await voidUnpaid(env, row, sub);
+        // The daily check looks at their earlier ones too: they may have bought again before it could be done
+        await voidUnpaid(env, row, endedPlans(subs, row, SOLD_ORDER).filter(s => daily || s.id === sub.id));
         if (!booked) return row;
         let next;
         try { next = await bookedMove(env, sub, SOLD_ORDER); } catch (err) {
@@ -1788,19 +1789,20 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
 
 // The bills a plan left unpaid when it ended. Stripe keeps offering them to the client, and paying one would not bring
 // the plan back, so they are given up. Bills that BytesFX made by hand stay. The plan never waits for this: what fails is
-// told to BytesFX, and tried again at the next look (the daily check's, at the latest).
-async function voidUnpaid(env, { client_id: clientId, live, customer_id: customer }, sub) {
+// told to BytesFX, and tried again by the daily check.
+async function voidUnpaid(env, { client_id: clientId, live, customer_id: customer }, ended) {
     const unpaid = (i) => ['open', 'uncollectible'].includes(i.status);
     try {
-        const { data } = await stripe(env, 'GET', '/invoices', { subscription: sub.id, limit: '100' });
-        for (const i of (data || []).filter(i => unpaid(i) && i.billing_reason !== 'manual')) {
+        const bills = [];
+        for (const s of ended) bills.push(...(await stripe(env, 'GET', '/invoices', { subscription: s.id, limit: '100' })).data || []);
+        for (const i of bills.filter(i => unpaid(i) && i.billing_reason !== 'manual')) {
             // Another message may have done it already, or the client may have just paid it
             try { await stripe(env, 'POST', `/invoices/${i.id}/void`); }
             catch (err) { if (unpaid(await stripe(env, 'GET', `/invoices/${i.id}`))) throw err; }
         }
     } catch (err) {
         console.error('[Billing] The unpaid bill of a plan that ended could not be cancelled:', clientId, err);
-        await keepNotices(env, clientId, live, [problemNotice(live, clientId, 'unpaid-bill', ['Their plan has ended, but Stripe did not let us check for an unpaid bill and cancel it. They may still be asked to pay it, and paying would not bring their plan back.',
+        await keepNotices(env, clientId, live, [problemNotice(live, clientId, 'unpaid-bill', ['A plan of theirs has ended, but Stripe did not let us check for an unpaid bill and cancel it. They may still be asked to pay it, and paying would not bring that plan back.',
             'Void it in Stripe if they have one. The Stripe key may not be allowed to: it needs "Write" for Invoices. It is tried again every day.'], `customers/${customer}`)]);
     }
 }
