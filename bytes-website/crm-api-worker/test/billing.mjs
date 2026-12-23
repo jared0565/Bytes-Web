@@ -14,7 +14,7 @@ const price = (plan, amount, over = {}) => ({
     id: `price_${plan}`, object: 'price', lookup_key: `bytesfx_${plan}_monthly`, unit_amount: amount, currency: 'usd', active: true,
     type: 'recurring', recurring: { interval: 'month', interval_count: 1 }, metadata: { plan }, livemode: true, ...over,
 });
-const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set() };
+const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set(), answers: new Map() };
 const resetPrices = () => { S.prices = { starter: price('starter', 2900), pro: price('pro', 7900), business: price('business', 14900) }; };
 resetPrices();
 const sub = (id, customer, plan, status = 'active') => S.subs.set(id, {
@@ -23,7 +23,14 @@ const sub = (id, customer, plan, status = 'active') => S.subs.set(id, {
 });
 const J = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Request-Id': 'req_1' } });
 const missing = (param) => J({ error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such thing', param } }, 404);
+// As Stripe documents it: the first answer to an idempotency key is kept and sent again, a fault included
 globalThis.fetch = async (url, init = {}) => {
+    const key = new Headers(init.headers).get('Idempotency-Key');
+    if (!key) return answer(url, init);
+    if (!S.answers.has(key)) S.answers.set(key, await answer(url, init));
+    return S.answers.get(key).clone();
+};
+const answer = async (url, init) => {
     const u = new URL(String(url)), method = init.method || 'GET', path = u.pathname.replace('/v1', '');
     if (u.host !== 'api.stripe.com') throw new Error('no network in tests: ' + url);
     const form = Object.fromEntries(new URLSearchParams(init.body ? String(init.body) : ''));
@@ -53,9 +60,10 @@ globalThis.fetch = async (url, init = {}) => {
     }
     if (method === 'POST' && path === '/checkout/sessions') {
         const id = `cs_${S.sessions.size + 1}`;
-        S.sessions.set(id, { id, status: 'open', customer: form.customer, url: `https://checkout.stripe.com/c/${id}` });
+        S.sessions.set(id, { id, object: 'checkout.session', created: Math.floor(Date.now() / 1000), status: 'open', customer: form.customer, client_reference_id: form.client_reference_id, metadata: { bytesfx_client_id: form['metadata[bytesfx_client_id]'] }, url: `https://checkout.stripe.com/c/${id}` });
         return J(S.sessions.get(id));
     }
+    if (method === 'GET' && path === '/checkout/sessions') return J({ object: 'list', data: [...S.sessions.values()].filter(s => s.customer === u.searchParams.get('customer')), has_more: false });
     if ((m = path.match(/^\/checkout\/sessions\/(\w+)(\/expire)?$/))) {
         const s = S.sessions.get(m[1]);
         if (!s) return missing('session');
@@ -444,7 +452,7 @@ for (const [label, path, before] of [['a first purchase, before their customer i
     if (before) await buy(id);
     let go, there;
     const wait = new Promise(r => { go = r; }), arrived = new Promise(r => { there = r; });
-    S.gate = async (c) => { if (c.path === path) { S.gate = null; there(); await wait; } };
+    S.gate = async (c) => { if (c.path === path && c.method === (path === '/prices' ? 'GET' : 'POST')) { S.gate = null; there(); await wait; } };
     const buying = buy(id);
     await arrived;
     [st] = await call('admin', 'DELETE', `/api/admin/clients/${id}`, { confirm: id });
@@ -458,7 +466,7 @@ for (const [label, path, before] of [['a first purchase, before their customer i
     client('halfway'); await buy('halfway');
     let go, there, done;
     const wait = new Promise(r => { go = r; }), arrived = new Promise(r => { there = r; });
-    S.gate = async (c) => { if (c.path === '/checkout/sessions') { S.gate = null; there(); await wait; } };
+    S.gate = async (c) => { if (c.path === '/checkout/sessions' && c.method === 'POST') { S.gate = null; there(); await wait; } };
     const buying = buy('halfway');
     await arrived;
     onRun = async (sql) => { if (/^DELETE FROM lead_messages/.test(sql)) { onRun = null; go(); done = await buying; } };
@@ -488,7 +496,392 @@ onRun = async (sql) => { if (/^DELETE FROM lead_messages/.test(sql)) { onRun = n
 [st] = await call('admin', 'DELETE', '/api/admin/clients/burst', { confirm: 'burst' });
 onRun = null;
 const left = db.prepare("SELECT field, new_value FROM settings_history WHERE client_id = 'burst'").all();
-ok('the message about the cancellation finds nothing to do during a delete', st === 200 && sent === 200 && lookups === 0 && !kv.has('client:burst') && !planOf('burst') && left.length === 1 && left[0].field === 'client', `${st} ${sent} ${lookups} ${JSON.stringify(left)}`);
+ok('the message about the cancellation changes nothing during a delete, and is asked for again', st === 200 && sent === 503 && lookups === 0 && !kv.has('client:burst') && !planOf('burst') && left.length === 1 && left[0].field === 'client', `${st} ${sent} ${lookups} ${JSON.stringify(left)}`);
+
+// ── One page and one subscription per client ─────────────────────────────────
+const part = async (name, run) => {
+    try { await run(); } catch (e) { ok(name, false, e.stack.slice(0, 300)); }
+    S.gate = S.before = S.fail = onRun = onSql = null; KV.get = realGet; KV.put = realPut; env = ON;
+};
+const { get: realGet, put: realPut } = KV;
+// Holds the first call to Stripe that matches, until go()
+const hold = (match) => {
+    let go, there, used = false;
+    const wait = new Promise(r => { go = r; }), arrived = new Promise(r => { there = r; });
+    S.gate = async (c) => { if (!used && match(c)) { used = true; there(); await wait; } };
+    return { arrived, go };
+};
+const openFor = (customer) => [...S.sessions.values()].filter(s => s.customer === customer && s.status === 'open');
+const setPlan = (id, body) => call('admin', 'POST', `/api/admin/clients/${id}/plan`, body);
+// Every plan that was ever saved for a client, in order
+const plansSaved = (id) => db.prepare("SELECT new_value v FROM settings_history WHERE client_id = ? AND field = 'plan' ORDER BY id").all(id).map(r => JSON.parse(r.v)).join();
+const remove = (id) => call('admin', 'DELETE', `/api/admin/clients/${id}`, { confirm: id });
+// The client pays on their open page. Stripe's message is sent apart, with changed()
+const pays = (id, plan, subId) => { const c = row(id).customer_id; for (const s of openFor(c)) s.status = 'complete'; sub(subId, c, plan); return c; };
+
+for (const [label, first, match] of [
+    ['a client who came back presses twice', false, c => c.path.startsWith('/checkout/sessions') && (c.method === 'GET' || c.path.endsWith('/expire'))],
+    ['a new client presses twice', true, c => c.path === '/customers'],
+]) await part(label, async () => {
+    const id = first ? 'twice1' : 'twice2';
+    client(id);
+    if (!first) await buy(id);
+    const h = hold(match), a = buy(id);
+    await h.arrived;
+    const b = await buy(id, 'pro');
+    h.go();
+    const both = [await a, b], open = openFor(row(id).customer_id), given = both.filter(x => x[0] === 200);
+    ok(`${label}: one page is open, and it is the one they were given`, open.length === 1 && given.length === 1 && given[0][1].url === open[0].url && row(id).checkout_id === open[0].id, `${both.map(x => x[0])} open:${open.map(s => s.id)}`);
+});
+await part('bought while the payment is being recorded', async () => {
+    client('again'); await buy('again');
+    const c = pays('again', 'starter', 'sub_again');
+    let goA, goW, thereA, thereW, n = 0;
+    const a1 = new Promise(r => { thereA = r; }), w1 = new Promise(r => { thereW = r; }), a2 = new Promise(r => { goA = r; }), w2 = new Promise(r => { goW = r; });
+    S.before = async () => { n++; if (n === 1) { thereA(); await a2; } else if (n === 2) { thereW(); await w2; } };
+    const press = buy('again'); await a1;
+    const message = changed(c); await w1;
+    goA();
+    [st, j] = await press;
+    goW(); await message;
+    ok('buying again while the payment is being recorded is refused', st === 409 && j.manage === true && !openFor(c).length && planOf('again') === 'starter', `${st} ${JSON.stringify(j)}`);
+});
+await part('a forgotten page', async () => {
+    const c = await joined('forgot'), stray = (id) => S.sessions.set(id, { id, created: Math.floor(Date.now() / 1000) - 3600, status: 'open', customer: c, url: 'x' });
+    stray('cs_stray1');
+    [st] = await buy('forgot');
+    ok('buying closes every open page Stripe has for the client', st === 200 && openFor(c).length === 1 && S.sessions.get('cs_stray1').status === 'expired', `${st} ${openFor(c).map(s => s.id)}`);
+    stray('cs_stray2');
+    [st] = await remove('forgot');
+    ok('so does deleting them', st === 200 && !openFor(c).length, `${st} ${openFor(c).map(s => s.id)}`);
+});
+await part('paid by a client who is gone', async () => {
+    const c = await joined('ghost'), page = S.sessions.get(row('ghost').checkout_id);
+    await remove('ghost');
+    page.status = 'complete'; sub('sub_ghost', c, 'pro');
+    const paid = () => hook('checkout.session.completed', { ...page, subscription: 'sub_ghost' });
+    S.fail = x => x.method === 'DELETE';
+    ok('a payment by a deleted client that cannot be cancelled asks for the message again', await paid() === 500 && S.subs.get('sub_ghost').status === 'active');
+    S.fail = null; e0 = errors.length;
+    ok('a payment by a deleted client is cancelled, and somebody is told', await paid() === 200 && S.subs.get('sub_ghost').status === 'canceled' && errors.slice(e0).join().includes('ghost'), S.subs.get('sub_ghost').status);
+    S.calls.length = 0;
+    ok('the same message again cancels nothing', await paid() === 200 && !S.calls.some(x => x.method === 'DELETE'));
+    sub('sub_agency', 'cus_agency', 'pro');
+    await hook('checkout.session.completed', { object: 'checkout.session', customer: 'cus_agency', client_reference_id: 'ghost', metadata: { client_id: 'ghost' }, subscription: 'sub_agency' });
+    ok('another customer of the same Stripe account is left alone, whatever reference or client id they carry', S.subs.get('sub_agency').status === 'active');
+    client('norow'); sub('sub_norow', 'cus_norow', 'pro'); e0 = errors.length;
+    await hook('checkout.session.completed', { object: 'checkout.session', customer: 'cus_norow', client_reference_id: 'norow', metadata: { bytesfx_client_id: 'norow' }, subscription: 'sub_norow' });
+    ok('and a client who still exists is not cancelled, only reported', S.subs.get('sub_norow').status === 'active' && errors.length > e0);
+});
+await part('a fault while the customer is made', async () => {
+    client('unlucky');
+    S.fail = x => x.path === '/customers';
+    const [bad] = await buy('unlucky');
+    S.fail = null;
+    [st] = await buy('unlucky');
+    ok('a fault at Stripe during a first purchase does not block the next try', bad === 502 && st === 200, `${bad} ${st}`);
+});
+
+// ── Plans set by hand ────────────────────────────────────────────────────────
+await part('set by hand with a page open', async () => {
+    const c = await joined('hand1');
+    let payable;
+    onRun = async (sql) => { if (/^INSERT INTO crm_settings/.test(sql)) { onRun = null; payable = openFor(c).length; } };
+    [st] = await setPlan('hand1', { plan: 'business' });
+    ok('setting a plan by hand closes an open payment page', st === 200 && planOf('hand1') === 'business' && !openFor(c).length, `${st} ${openFor(c).length}`);
+    ok('and closes it before the plan is saved, so it cannot be paid in between', payable === 0, payable);
+});
+await part('set by hand just after paying', async () => {
+    await joined('hand2'); pays('hand2', 'starter', 'sub_hand2');
+    [st, j] = await setPlan('hand2', { plan: 'business' });
+    ok('a client who paid a moment ago cannot be moved by hand, not even for a moment', st === 409 && planOf('hand2') === 'starter' && plansSaved('hand2') === 'starter' && /pays through Stripe/.test(j.error || ''), `${st} ${planOf('hand2')} ${j.error}`);
+});
+await part('Free saved again just after a payment', async () => {
+    await joined('hand2b'); pays('hand2b', 'starter', 'sub_hand2b');
+    [st, j] = await setPlan('hand2b', { plan: 'free' });
+    ok('saving Free again for a client who has just paid says that they pay', st === 409 && planOf('hand2b') === 'starter' && /pays through Stripe/.test(j.error || ''), `${st} ${j.error}`);
+});
+await part('set by hand during a purchase', async () => {
+    const c = await joined('hand3'), h = hold(x => x.method === 'POST' && x.path === '/checkout/sessions'), press = buy('hand3');
+    await h.arrived;
+    [st] = await setPlan('hand3', { plan: 'pro' });
+    h.go();
+    const [got, answered] = await press;
+    ok('a purchase under way when a plan is set by hand gets no page', st === 200 && got === 409 && !answered.url && !openFor(c).length && planOf('hand3') === 'pro', `${st} ${got} ${openFor(c).length}`);
+    const d = await joined('hand4');
+    let press2;
+    onRun = async (sql) => { if (/^INSERT INTO crm_settings/.test(sql)) { onRun = null; press2 = await buy('hand4', 'pro'); } };
+    [st] = await setPlan('hand4', { plan: 'business' });
+    ok('nor does a page opened just before the plan is saved stay open', st === 200 && press2?.[0] === 200 && !openFor(d).length && planOf('hand4') === 'business', `${st} ${press2?.[0]} ${openFor(d).length}`);
+});
+await part('set by hand after an unfinished cancellation', async () => {
+    for (const [id, during] of [['hand5', ON], ['hand6', base]]) {
+        const c = await joined(id); sub(`sub_${id}`, c, 'pro'); await changed(c);
+        S.subs.get(`sub_${id}`).status = 'canceled'; putFails = k => k === `client:${id}`;
+        const cut = await changed(c); putFails = null;
+        env = during;
+        [st] = await setPlan(id, { plan: 'enterprise' });
+        env = ON;
+        await check();
+        ok(`a plan set by hand after an unfinished cancellation stays${during === base ? ', also when it was set with no key' : ''}`, cut === 500 && st === 200 && planOf(id) === 'enterprise' && cfgOf(id).mode === 'ai_plus', `${cut} ${st} ${planOf(id)} ${cfgOf(id).mode}`);
+    }
+});
+await part('an unfinished cancellation', async () => {
+    const c = await joined('half1'); sub('sub_half1', c, 'pro'); await changed(c);
+    S.subs.get('sub_half1').status = 'canceled'; putFails = k => k === 'client:half1';
+    const cut = await changed(c); putFails = null;
+    await changed(c);
+    ok('a cancellation that stopped half-way is finished by the next message', cut === 500 && planOf('half1') === 'free' && cfgOf('half1').mode === 'scripted', `${cut} ${planOf('half1')} ${cfgOf('half1').mode}`);
+    // It is being finished by a newer reader than the admin's own look at Stripe
+    const d = await joined('half2'); sub('sub_half2', d, 'pro'); await changed(d);
+    S.subs.get('sub_half2').status = 'canceled'; putFails = k => k === 'client:half2';
+    await changed(d); putFails = null;
+    let goAdmin, goMessage, adminThere, messageThere;
+    const w1 = new Promise(r => { goAdmin = r; }), a1 = new Promise(r => { adminThere = r; }), w2 = new Promise(r => { goMessage = r; }), a2 = new Promise(r => { messageThere = r; });
+    S.before = async () => { S.before = null; adminThere(); await w1; };
+    const saving = setPlan('half2', { plan: 'business' }); await a1;
+    onRun = async (sql) => { if (/^UPDATE crm_settings/.test(sql)) { onRun = null; messageThere(); await w2; } };
+    const message = changed(d); await a2;
+    // The message goes on right after the plan is saved, before the admin's second look at Stripe
+    S.gate = async () => { if (planOf('half2') === 'business') { S.gate = null; goMessage(); await message; } };
+    goAdmin(); [st] = await saving;
+    ok('and one still being finished does not undo a plan set by hand meanwhile', st === 200 && planOf('half2') === 'business' && cfgOf('half2').mode === 'ai_plus', `${st} ${planOf('half2')} ${cfgOf('half2').mode}`);
+});
+await part('an older reader', async () => {
+    const c = await joined('hand7'); sub('sub_hand7', c, 'pro'); await changed(c);
+    S.subs.get('sub_hand7').status = 'canceled';
+    let go, there;
+    const wait = new Promise(r => { go = r; }), arrived = new Promise(r => { there = r; });
+    onRun = async (sql) => { if (/^UPDATE crm_settings/.test(sql)) { onRun = null; there(); await wait; } };
+    const message = changed(c); await arrived;
+    [st] = await setPlan('hand7', { plan: 'business' });
+    go(); const answered = await message; await check();
+    ok('a cancellation still being written does not undo a plan set by hand since', st === 200 && answered === 200 && planOf('hand7') === 'business' && cfgOf('hand7').mode === 'ai_plus', `${st} ${answered} ${planOf('hand7')} ${cfgOf('hand7').mode}`);
+    // The same, held at the chatbot's settings
+    const d = await joined('hand8'); sub('sub_hand8', d, 'pro'); await changed(d);
+    S.subs.get('sub_hand8').status = 'canceled';
+    let go2, there2, held2 = false;
+    const wait2 = new Promise(r => { go2 = r; }), arrived2 = new Promise(r => { there2 = r; });
+    KV.put = async (k, v) => { if (!held2 && k === 'client:hand8') { held2 = true; there2(); await wait2; } return realPut(k, v); };
+    const message2 = changed(d); await arrived2;
+    [st] = await setPlan('hand8', { plan: 'business' });
+    go2(); await message2;
+    ok('nor leave the chatbot on the old plan', st === 200 && planOf('hand8') === 'business' && cfgOf('hand8').mode === 'ai_plus', `${st} ${planOf('hand8')} ${cfgOf('hand8').mode}`);
+});
+await part('Stripe down', async () => {
+    const c = await joined('hand9');
+    S.fail = () => true;
+    [st, j] = await setPlan('hand9', { plan: 'pro' });
+    S.fail = null;
+    ok('with Stripe down a plan is not changed by hand, and the admin is told', st === 502 && planOf('hand9') === 'free' && openFor(c).length === 1 && /not changed/.test(j.error || ''), `${st} ${planOf('hand9')} ${j.error}`);
+    S.fail = x => x.path.startsWith('/checkout/sessions') && planOf('hand9') === 'pro';
+    [st, j] = await setPlan('hand9', { plan: 'pro' });
+    S.fail = null;
+    ok('if it goes down half-way, the admin is told to save again', st === 502 && planOf('hand9') === 'pro' && /save .*again/i.test(j.error || ''), `${st} ${planOf('hand9')} ${j.error}`);
+    [st] = await setPlan('hand9', { plan: 'pro' });
+    ok('and saving again works', st === 200, st);
+});
+await part('trial days', async () => {
+    const c = await joined('days1'); sub('sub_days1', c, 'pro'); await changed(c);
+    onRun = async (sql) => { if (/^INSERT INTO crm_settings/.test(sql)) { onRun = null; S.subs.get('sub_days1').status = 'canceled'; await changed(c); } };
+    [st] = await setPlan('days1', { extendTrialDays: 7 });
+    ok('adding trial days during a cancellation leaves no unpaid plan', st === 200 && planOf('days1') === 'free', `${st} ${planOf('days1')}`);
+    const d = await joined('days2'); sub('sub_days2', d, 'pro');
+    onRun = async (sql) => { if (/^INSERT INTO crm_settings/.test(sql)) { onRun = null; await changed(d); } };
+    [st] = await setPlan('days2', { extendTrialDays: 7 });
+    ok('nor does it take away a plan paid for meanwhile', st === 200 && planOf('days2') === 'pro' && cfgOf('days2').mode === 'ai', `${st} ${planOf('days2')} ${cfgOf('days2').mode}`);
+});
+
+// ── The chatbot of a client who pays ─────────────────────────────────────────
+// The first read of a client's settings answers with what was stored before `meanwhile` ran: a payment
+// between the read and the save, or a store that is still behind
+const oldRead = (id, meanwhile) => { KV.get = async (k) => { if (k !== `client:${id}`) return realGet(k); KV.get = realGet; const v = await realGet(k); await meanwhile(); return v; }; };
+await part('the job that ends trials', async () => {
+    const c = await joined('job1', 'free', { mode: 'ai' }, now - 1000);
+    sub('sub_job1', c, 'pro');
+    oldRead('job1', () => changed(c));
+    await mod.__internals.handleVerificationCron(env);
+    ok('a payment during the job that ends trials keeps the AI chatbot', planOf('job1') === 'pro' && cfgOf('job1').mode === 'ai', `${planOf('job1')} ${cfgOf('job1').mode}`);
+    const d = await joined('job2', 'free', { mode: 'ai' }, now - 1000);
+    sub('sub_job2', d, 'business');
+    KV.put = async (k, v) => { if (k === 'client:job2') { KV.put = realPut; await changed(d); } return realPut(k, v); };
+    await mod.__internals.handleVerificationCron(env);
+    ok('also when it lands as the job is saving', planOf('job2') === 'business' && cfgOf('job2').mode === 'ai_plus', `${planOf('job2')} ${cfgOf('job2').mode}`);
+});
+await part('a settings save', async () => {
+    const c = await joined('save1'); sub('sub_save1', c, 'pro');
+    const written = [];
+    oldRead('save1', async () => { await changed(c); KV.put = async (k, v) => { if (k === 'client:save1') written.push(JSON.parse(v).mode); return realPut(k, v); }; });
+    [st] = await call('save1', 'POST', '/api/config', { settings: { companyName: 'New name' } });
+    KV.put = realPut;
+    ok('and the old mode is never written, not even for a moment', written.join() === 'ai', written);
+    ok('a payment during a settings save keeps the AI chatbot and the new setting', st === 200 && cfgOf('save1').mode === 'ai' && cfgOf('save1').companyName === 'New name', `${st} ${JSON.stringify(cfgOf('save1'))}`);
+    kv.set('client:save1', JSON.stringify({ ...cfgOf('save1'), mode: 'scripted' }));
+    await call('save1', 'POST', '/api/config', { settings: { companyName: 'Newer' } });
+    await hook('invoice.paid', { customer: c }); await check();
+    ok('a mode an admin chose stays through saves, renewals and the daily check', cfgOf('save1').mode === 'scripted' && cfgOf('save1').companyName === 'Newer', cfgOf('save1').mode);
+    [, j] = await call('save1', 'GET', '/api/config');
+    const told = db.prepare("SELECT COUNT(*) n FROM settings_history WHERE field = 'fittedTo'").get().n;
+    ok('the note of which plan the settings were fitted to stays inside', !!cfgOf('save1').fittedTo && !('fittedTo' in j) && told === 0, `${JSON.stringify(j)} ${told}`);
+});
+await part('put right later', async () => {
+    const c = await joined('heal'), before = kv.get('client:heal');
+    sub('sub_heal', c, 'business'); await changed(c);
+    kv.set('client:heal', before);
+    await check();
+    ok('settings left on the old plan are put right by the daily check', cfgOf('heal').mode === 'ai_plus', cfgOf('heal').mode);
+    // A store that is behind still shows a later message the settings from before the payment
+    await call('heal', 'POST', '/api/config', { settings: { companyName: 'Fresh' } });
+    KV.get = async (k) => k === 'client:heal' ? before : realGet(k);
+    await hook('invoice.paid', { customer: c });
+    KV.get = realGet;
+    ok('a later message never writes old settings over new ones', cfgOf('heal').companyName === 'Fresh', JSON.stringify(cfgOf('heal')));
+    KV.get = async (k) => k === 'client:heal' ? before : realGet(k);
+    [st] = await call('admin', 'POST', '/api/config', { clientId: 'heal', settings: { mode: 'scripted' } });
+    KV.get = realGet;
+    ok('nor is a mode an admin has just chosen changed back', st === 200 && cfgOf('heal').mode === 'scripted', `${st} ${cfgOf('heal').mode}`);
+});
+
+// ── A deleted client stays deleted ───────────────────────────────────────────
+await part('settings saved during a delete', async () => {
+    const lines = (id) => db.prepare('SELECT field FROM settings_history WHERE client_id = ?').all(id).map(r => r.field).join();
+    const c = await joined('back1'); sub('sub_back1', c, 'pro');
+    const d = await joined('back2', 'free', { mode: 'ai' }, now - 1000);
+    for (const id of ['back3', 'back4', 'back6', 'back7', 'back8']) client(id);
+    client('back5', 'free', { allowedDomains: ['a.com', 'b.com', 'c.com'] });
+    for (const [id, saving, label] of [
+        ['back1', () => changed(c), 'a payment message'], ['back2', () => mod.__internals.handleVerificationCron(env), 'the job that ends trials'],
+        ['back4', () => call('back4', 'POST', '/api/installations', { allowedDomains: ['back4.com'] }), 'the owner saving their websites'],
+        ['back3', () => call('back3', 'POST', '/api/config', { settings: { companyName: 'X' } }), 'the owner\'s own save'],
+        ['back5', () => mod.__internals.enforcePlanLimits(env), 'the hourly website check'],
+        ['back6', () => call('admin', 'POST', '/api/config', { clientId: 'back6', settings: { companyName: 'X' } }), 'an admin\'s save'],
+        ['back7', () => setPlan('back7', { plan: 'pro' }), 'an admin\'s plan change'],
+        ['back8', () => call('back8', 'POST', '/api/mail-settings', { provider: 'resend', fromEmail: 'hi@back8.com', apiKey: 'kkkkSECRETKEYkkkk' }), 'the owner saving their email sender'],
+    ]) {
+        KV.put = async (k, v) => { if (k === `client:${id}` || k === `mail:${id}`) { KV.put = realPut; [st] = await remove(id); } return realPut(k, v); };
+        await saving();
+        KV.put = realPut;
+        ok(`${label} during a delete does not bring the chatbot back`, st === 200 && !kv.has(`client:${id}`) && !kv.has(`mail:${id}`) && !planOf(id) && lines(id) === 'client', `${st} ${kv.get(`client:${id}`)} ${lines(id)}`);
+    }
+    client('late1');
+    onRun = async (sql) => { if (/^INSERT INTO crm_settings/.test(sql)) { onRun = null; await remove('late1'); } };
+    [st] = await call('late1', 'POST', '/api/crm-settings', { default_campaign_mode: 'manual' });
+    ok('an owner\'s save that lands after the delete does not make the client again', st === 409 && planOf('late1') === undefined && lines('late1') === 'client', `${st} ${planOf('late1')} ${lines('late1')}`);
+    client('late2');
+    const h = hold(x => x.path === '/customers'), press = buy('late2');
+    await h.arrived; await remove('late2');
+    const saves = [await setPlan('late2', { extendTrialDays: 7 }), await setPlan('late2', { plan: 'pro' })];
+    h.go();
+    const [got, answered] = await press;
+    ok('nor does an admin\'s, and the purchase under way gets no page', saves.every(x => x[0] === 409 && /deleted/.test(x[1].error || '')) && planOf('late2') === undefined && got === 409 && !answered.url, `${saves.map(x => x[0])} ${planOf('late2')} ${got}`);
+    kv.set('client:plain', JSON.stringify({ mode: 'scripted' }));
+    [st] = await call('admin', 'POST', '/api/config', { clientId: 'plain', settings: { companyName: 'Plain' } });
+    // Deleted long ago, and a chatbot made for the same id by an admin since
+    client('reused'); await remove('reused');
+    db.prepare("UPDATE settings_history SET ts = ? WHERE client_id = 'reused'").run(Date.now() - DAY);
+    kv.set('client:reused', JSON.stringify({ mode: 'scripted' })); kv.set('mail:reused', '{}');
+    await call('admin', 'POST', '/api/config', { clientId: 'reused', settings: { companyName: 'Again' } });
+    ok('a chatbot made for an id that was deleted long ago is still saved', cfgOf('reused')?.companyName === 'Again' && kv.has('mail:reused'), kv.get('client:reused'));
+    [st] = await call('admin', 'POST', '/api/config', { clientId: 'plain', settings: { companyName: 'Plain' } });
+    ok('a chatbot with no plan row is still saved', st === 200 && cfgOf('plain')?.companyName === 'Plain', st);
+});
+
+// ── Deletes, plan changes and payments that overlap ──────────────────────────
+await part('a delete that fails', async () => {
+    const c = await joined('stop1'); sub('sub_stop1', c, 'pro'); await changed(c);
+    onRun = async (sql) => { if (/^DELETE FROM crm_settings/.test(sql)) throw new Error('db down'); };
+    const [cut] = await remove('stop1'); onRun = null;
+    [st] = await setPlan('stop1', { plan: 'business' });
+    await check();
+    ok('after a delete that failed half-way, a plan set by hand stays', cut === 500 && st === 200 && planOf('stop1') === 'business' && cfgOf('stop1').mode === 'ai_plus', `${cut} ${st} ${planOf('stop1')}`);
+    const d = await joined('stop2'); sub('sub_stop2', d, 'pro'); await changed(d);
+    let h = hold(x => x.method === 'DELETE'), removing = remove('stop2');
+    await h.arrived;
+    [st, j] = await setPlan('stop2', { plan: 'business' });
+    S.subs.delete('sub_stop2'); h.go(); // Stripe refuses the cancellation
+    const [refused] = await removing;
+    ok('while a client is being deleted their plan is not changed', st === 409 && refused === 502 && planOf('stop2') === 'pro' && /being deleted/.test(j.error || ''), `${st} ${refused} ${planOf('stop2')} ${j.error}`);
+    const e = await joined('stop3');
+    h = hold(x => x.path === '/subscriptions'); removing = remove('stop3');
+    await h.arrived;
+    pays('stop3', 'starter', 'sub_stop3');
+    const during = await changed(e);
+    S.fail = x => x.method === 'DELETE'; h.go(); await removing; S.fail = null;
+    const after = await changed(e);
+    ok('a payment message during a delete that is then refused is asked for again, and counts', during === 503 && after === 200 && planOf('stop3') === 'starter', `${during} ${after} ${planOf('stop3')}`);
+    // Two admins delete the same client, and only the second fails
+    const g = await joined('stop4');
+    let go, there;
+    const wait = new Promise(r => { go = r; }), arrived = new Promise(r => { there = r; });
+    onRun = async (sql) => { if (/^DELETE FROM lead_messages/.test(sql)) { onRun = null; there(); await wait; } };
+    const one = remove('stop4'); await arrived;
+    S.fail = x => x.path === '/subscriptions'; const [second] = await remove('stop4'); S.fail = null;
+    const [bought] = await buy('stop4');
+    go(); const [first] = await one;
+    ok('a second delete that fails does not reopen a client the first is still deleting', first === 200 && second === 502 && bought === 409 && !openFor(g).length, `${first} ${second} ${bought} ${openFor(g).length}`);
+});
+await part('a payment as a plan is saved', async () => {
+    // The first payment goes through after the admin's look at Stripe, and its message comes as the plan is saved
+    const landing = async (id) => {
+        const c = await joined(id); sub(`sub_${id}`, c, 'starter', 'incomplete');
+        S.before = async () => { S.before = null; S.subs.get(`sub_${id}`).status = 'active'; };
+        onRun = async (sql) => { if (/^INSERT INTO crm_settings/.test(sql)) { onRun = null; await changed(c); } };
+    };
+    await landing('land1');
+    [st] = await setPlan('land1', { plan: 'free' });
+    ok('saving the plan a client already has does not undo a payment landing meanwhile', st === 200 && planOf('land1') === 'starter' && plansSaved('land1') === 'starter' && cfgOf('land1').mode === 'ai', `${st} ${planOf('land1')} ${plansSaved('land1')}`);
+    await landing('land2');
+    [st, j] = await setPlan('land2', { plan: 'business' });
+    ok('and setting another says that they pay now, and leaves them on what they pay for', st === 409 && planOf('land2') === 'starter' && /pays through Stripe/.test(j.error || ''), `${st} ${planOf('land2')} ${j.error}`);
+});
+await part('two readers', async () => {
+    const c = await joined('two1'); sub('sub_two1', c, 'pro');
+    // Holds the next answer about subscriptions until go()
+    const answerHeld = () => { let go, there; const w = new Promise(r => { go = r; }), arrived = new Promise(r => { there = r; }); S.before = async () => { S.before = null; there(); await w; }; return { go, arrived }; };
+    let a = answerHeld(), message = changed(c); await a.arrived;
+    S.fail = x => x.path === '/subscriptions'; const [bad] = await buy('two1'); S.fail = null;
+    a.go(); st = await message;
+    ok('a message overtaken by a request that then fails still switches the plan on', bad === 502 && st === 200 && planOf('two1') === 'pro', `${bad} ${st} ${planOf('two1')}`);
+    // The admin's own look at Stripe is overtaken by the message about the end
+    S.subs.get('sub_two1').status = 'canceled';
+    a = answerHeld(); const saving = setPlan('two1', { plan: 'enterprise' }); await a.arrived;
+    const b = answerHeld(); message = changed(c); await b.arrived;
+    a.go(); [st] = await saving; b.go(); await message; await check();
+    ok('a plan set by hand while a cancellation is being read stays', st === 200 && planOf('two1') === 'enterprise' && cfgOf('two1').mode === 'ai_plus', `${st} ${planOf('two1')} ${cfgOf('two1').mode}`);
+});
+await part('a purchase at the speed of the real thing', async () => {
+    const c = await joined('slow1', 'free', {}, now + 5 * DAY), sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    pays('slow1', 'pro', 'sub_slow1');
+    e0 = errors.length;
+    S.gate = () => sleep(300); onRun = () => sleep(30);
+    const all = [];
+    for (let i = 0; i < 6; i++) { all.push(changed(c)); await sleep(60); }
+    const [bought] = await buy('slow1');
+    const answers = await Promise.all(all);
+    ok('messages that overlap while Stripe is slow wait for each other, and all are accepted', answers.every(x => x === 200) && bought === 409 && planOf('slow1') === 'pro' && cfgOf('slow1').mode === 'ai' && row('slow1').pending === 0 && errors.length === e0, `${answers} ${bought} ${planOf('slow1')} ${errors.slice(e0).join().slice(0, 200)}`);
+});
+await part('paid as the delete ends', async () => {
+    const c = await joined('ends1');
+    let answered;
+    onRun = async (sql) => { if (/^DELETE FROM billing/.test(sql)) { onRun = null; sub('sub_ends1', c, 'pro'); e0 = errors.length; answered = await hook('invoice.paid', { customer: c }); } };
+    [st] = await remove('ends1');
+    ok('a payment that arrives as the last of a client is deleted is cancelled, and somebody is told', st === 200 && answered === 200 && S.subs.get('sub_ends1').status === 'canceled' && errors.slice(e0).join().includes('ends1'), `${st} ${answered} ${S.subs.get('sub_ends1').status}`);
+});
+await part('the plan on an admin\'s screen is out of date', async () => {
+    const c = await joined('stale1'); sub('sub_stale1', c, 'pro'); await changed(c);
+    S.subs.get('sub_stale1').status = 'canceled';
+    [st, j] = await setPlan('stale1', { plan: 'pro' });
+    ok('saving the plan of a subscription that has just ended does not give it away', st === 409 && planOf('stale1') === 'free' && /has ended/.test(j.error || ''), `${st} ${planOf('stale1')} ${j.error}`);
+    [st] = await setPlan('stale1', { plan: 'pro' });
+    ok('and saving it again, on purpose, does', st === 200 && planOf('stale1') === 'pro', `${st} ${planOf('stale1')}`);
+});
+await part('what a refused purchase says', async () => {
+    client('says');
+    const h = hold(x => x.method === 'POST' && x.path === '/checkout/sessions'), press = buy('says');
+    await h.arrived; await setPlan('says', { plan: 'pro' }); h.go();
+    [st, j] = await press;
+    ok('a purchase stopped by a plan set by hand says so', st === 409 && /looks after your plan/.test(j.error || ''), j.error);
+});
 
 // ── Practice ─────────────────────────────────────────────────────────────────
 env = { ...ON, PAYMENTS: 'test', STRIPE_SECRET_KEY: TEST_KEY, STRIPE_TEST_CLIENTS: 'try1, try2' };

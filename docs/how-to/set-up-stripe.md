@@ -51,6 +51,8 @@ A key that doesn't match the setting sells nothing.
 With a test client, Stripe's test cards and a test clock, check each of these in the dashboard:
 
 - buying, and the plan switching on
+- pressing Buy in two tabs: only one payment page works, and the other tab says so
+- setting a plan in Manage Clients while the client has a payment page open: the page closes
 - a renewal
 - a move up and a move down
 - a failed payment, then a paid one
@@ -61,8 +63,9 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 - deleting a client whose customer was already deleted in Stripe. If Stripe answers with an error, the delete refuses
   every time, and the code needs a change first
 
-Also confirm what the pretend Stripe could only assume: finding a price by its lookup key, the shape of an error reply,
-and a message that Stripe itself signed.
+Also confirm what the pretend Stripe could only assume: finding a price by its lookup key, listing a customer's payment
+pages, the `bytesfx_client_id` metadata on a `checkout.session.completed` message, the shape of an error reply, and a message
+that Stripe itself signed.
 
 Before going live, set each test client's plan by hand: a practice subscription no longer counts once live keys are set.
 

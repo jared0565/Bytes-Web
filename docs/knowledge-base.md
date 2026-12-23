@@ -509,12 +509,22 @@ dashboard has no page for it yet. To switch it on, follow [Set up Stripe](how-to
 
 - A message only says whose subscription to look up. `syncBilling` asks Stripe for the current state and moves the plan
   to it, so repeated, late and out-of-order messages do no harm. A daily check at 03:07 UTC looks everyone up again.
+- A client has one payment page at a time. Buying closes their earlier pages, asks Stripe whether they already
+  subscribe, and gives out the new page only if no other was given out meanwhile and their plan is still Free.
 - `billing.plan` is the plan Stripe pays for. When it is null, the client's plan is set by hand and payment never
   touches it.
+- When an admin sets a plan, the client's payment pages are closed and Stripe is asked where they stand first. A client
+  with a subscription is refused. If Stripe can't be reached, the plan is not changed. Adding or ending trial days never
+  touches the plan.
 - A failed payment keeps the plan while Stripe retries. The plan goes to Free only when the subscription is seen to have
   ended, or is unpaid or paused. A fault or an odd answer changes nothing and logs an error.
-- The chatbot's settings follow the plan only when it changes, so a renewal keeps a mode an admin chose.
-- Deleting a client closes their payment page and cancels their subscription first. If that fails, nothing is deleted.
+- The chatbot's settings follow the plan only when it changes, so a renewal keeps a mode an admin chose. `fittedTo` in
+  the saved settings is the plan they were last fitted to. If it isn't the plan Stripe pays for, they are fitted again.
+- Deleting a client closes their payment pages and cancels their subscription first. If that fails, nothing is deleted.
+  A payment that still arrives for a deleted client is cancelled and logged as an error. Refund it in Stripe.
+- A message that arrives during a delete is answered 503, so Stripe sends it again. While a client is being deleted, their
+  plan can't be changed.
+- A delete writes the "deleted" line of the settings history first. A save still under way then removes what it wrote.
   Once a client has been to a real payment page, deleting them needs the live key, so keep the keys set even if payments
   are switched off.
 - Practice keys work only for the client IDs in `STRIPE_TEST_CLIENTS`, because anyone can pay with Stripe's test card.
