@@ -5,7 +5,7 @@ const mod = await import('./src/index.js');
 const fw = await import('./src/frameworks.js').catch(() => ({}));
 const db = new DatabaseSync(':memory:'); const now = Date.now();
 db.exec(`CREATE TABLE crm_settings (client_id TEXT PRIMARY KEY, default_campaign_mode TEXT, auto_approve_campaigns INTEGER, plan TEXT, trial_started_at INTEGER, trial_ends_at INTEGER);
-INSERT INTO crm_settings VALUES ('acme','ai',1,'pro',0,0);
+INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('acme','ai',1,'pro',0,0);
 CREATE TABLE leads (id INTEGER PRIMARY KEY, client_id TEXT, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, is_verified INTEGER, verification_token TEXT, pipeline_stage TEXT, next_best_action TEXT, timestamp INTEGER, updated_at INTEGER, session_id TEXT);
 CREATE TABLE email_sequences (id INTEGER PRIMARY KEY, lead_id INTEGER, client_id TEXT, email_number INTEGER, subject TEXT, body TEXT, status TEXT, scheduled_for INTEGER);
 CREATE TABLE chat_logs (id INTEGER PRIMARY KEY, client_id TEXT, user_message TEXT, bot_response TEXT, timestamp INTEGER, session_id TEXT);`);
@@ -82,7 +82,7 @@ const FIVE = {
 const DAY = 86400000;
 const PROOF = { text: 'Clinic site we built', url: 'https://clinic.example' };
 const FREE = 'A free 15-minute review of your website.';
-db.exec(`INSERT INTO crm_settings VALUES ('rule1','rule',1,'pro',0,0), ('rule2','rule',1,'pro',0,0), ('ai1','ai',1,'pro',0,0)`);
+db.exec(`INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('rule1','rule',1,'pro',0,0), ('rule2','rule',1,'pro',0,0), ('ai1','ai',1,'pro',0,0)`);
 for (const [id, extra] of [['rule1', {}], ['rule2', { proof: [PROOF], freeStep: FREE }], ['ai1', { proof: [PROOF], freeStep: FREE }]]) {
   kv.set(`client:${id}`, JSON.stringify({ companyName: `${id} Co`, askQuestions: false, ...extra }));
   kv.set(`mail:${id}`, JSON.stringify({ provider: 'resend', fromEmail: `hi@${id}.com`, apiKey: 're_x' }));
@@ -133,7 +133,7 @@ const confirm = async (id, client, name = 'Priya Shah') => {
 const HOW = 'A call, a written proposal, then weekly updates. Replies within a day.';
 const COMMIT = '£500 deposit, the rest on launch';
 const PROPOSAL_TEXT = 'Hi Priya,\n\nWhat you need\nA clinic website with booking.\n\nWhy this works for you\nOnline booking fills your diary without phone calls.\n\nWhat we\'ll do\nDesign and build the site with online booking.\n\nTimeline\nStart [START DATE], live by March.\n\nInvestment\n[PRICE]\n\nNext step\nReply YES to go ahead, or tell us what to change.\n\nThe prop1 Co team';
-db.exec(`INSERT INTO crm_settings VALUES ('prop1','ai',0,'pro',0,0), ('prop0','ai',0,'pro',0,0)`);
+db.exec(`INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('prop1','ai',0,'pro',0,0), ('prop0','ai',0,'pro',0,0)`);
 kv.set('client:prop1', JSON.stringify({ companyName: 'prop1 Co', howWeWork: HOW, commitments: COMMIT, proof: [PROOF, { text: 'Bakery shop', url: 'https://bakery.example' }, { text: 'Third piece', url: '' }] }));
 kv.set('client:prop0', JSON.stringify({ companyName: 'prop0 Co' }));
 for (const id of ['prop1', 'prop0']) kv.set(`mail:${id}`, JSON.stringify({ provider: 'resend', fromEmail: `hi@${id}.com`, apiKey: 're_x' }));
@@ -176,7 +176,7 @@ const BLOCKS = `How we work\n${HOW}\n\nWork you can see\n- Clinic site we built 
 
 // ── 4. Follow-ups after a proposal: days 3, 7 and 12, skipped when there's nothing true to say ─
 const COMMITS = 'Fixed quote. Two rounds of changes included.';
-db.exec(`INSERT INTO crm_settings VALUES ('nud1','ai',0,'pro',0,0), ('nud0','ai',0,'pro',0,0), ('nudx','ai',0,'pro',0,0)`);
+db.exec(`INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('nud1','ai',0,'pro',0,0), ('nud0','ai',0,'pro',0,0), ('nudx','ai',0,'pro',0,0)`);
 kv.set('client:nud1', JSON.stringify({ companyName: 'nud1 Co', proof: [PROOF], commitments: COMMITS, actNow: { text: 'Founding clients get 20% off', until: '2099-01-31' } }));
 kv.set('client:nud0', JSON.stringify({ companyName: 'nud0 Co' }));
 kv.set('client:nudx', JSON.stringify({ companyName: 'nudx Co', actNow: { text: 'An old offer', until: '2026-01-31' } }));

@@ -116,7 +116,7 @@ let env = base;
 const ctx = { waitUntil: p => p };
 
 const client = (id, plan = 'free', cfg = {}, trialEnds = 0) => {
-    db.prepare('INSERT INTO crm_settings VALUES (?, ?, 0, ?, ?, ?)').run(id, 'ai', plan, trialEnds ? now - DAY : 0, trialEnds);
+    db.prepare('INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES (?, ?, 0, ?, ?, ?)').run(id, 'ai', plan, trialEnds ? now - DAY : 0, trialEnds);
     db.prepare('INSERT INTO users (email, created_at) VALUES (?, 0)').run(`o@${id}.com`);
     kv.set(`client:${id}`, JSON.stringify({ mode: 'scripted', showBranding: true, allowedDomains: [`${id}.com`], ...cfg }));
     kv.set(`email_client:o@${id}.com`, id);
@@ -707,6 +707,13 @@ await part('the job that ends trials', async () => {
     KV.put = async (k, v) => { if (k === 'client:job2') { KV.put = realPut; await changed(d); } return realPut(k, v); };
     await mod.__internals.handleVerificationCron(env);
     ok('also when it lands as the job is saving', planOf('job2') === 'business' && cfgOf('job2').mode === 'ai_plus', `${planOf('job2')} ${cfgOf('job2').mode}`);
+    // The job has picked its clients; the payment is handled in full before it reads this one's settings
+    const e = await joined('job3', 'free', { mode: 'ai' }, now - 1000);
+    sub('sub_job3', e, 'pro');
+    KV.get = async (k) => { if (k === 'client:job3') { KV.get = realGet; await changed(e); } return realGet(k); };
+    await mod.__internals.handleVerificationCron(env);
+    KV.get = realGet;
+    ok('and when the settings the job reads are already the paid plan\'s', planOf('job3') === 'pro' && cfgOf('job3').mode === 'ai', `${planOf('job3')} ${cfgOf('job3').mode}`);
 });
 await part('a settings save', async () => {
     const c = await joined('save1'); sub('sub_save1', c, 'pro');

@@ -138,7 +138,7 @@ ok('a grant for a client deleted since gives no session', stGone === 401 && !jGo
 ok('and starts none', !OT.mp.has(`active_session:${userIdOf('ses1@x.com')}`));
 const [stLive, jLive] = await redeem(await grantFor('ses-bbbb', 'ses2@x.com'));
 ok('a live client\'s grant still gives a session', stLive === 200 && !!jLive.sessionToken, String(stLive));
-OT.mp.set('session_grant:00000000-0000-4000-8000-000000000001', JSON.stringify({ role: 'admin', clientId: 'agency_demo', provider: 'google', userId: 9001, nonce: nonce('n'), maxAge: 3600 }));
+OT.mp.set('session_grant:00000000-0000-4000-8000-000000000001', JSON.stringify({ role: 'admin', clientId: 'agency_demo', provider: 'google', userId: 9001, email: 'boss@bytesfx.com', nonce: nonce('n'), maxAge: 3600 }));
 const [stAdm, jAdm] = await redeem('00000000-0000-4000-8000-000000000001');
 ok('an admin grant is not affected', stAdm === 200 && !!jAdm.sessionToken, String(stAdm));
 ok('a live client\'s session works', (await get('/api/leads', jLive.sessionToken))[0] === 200);

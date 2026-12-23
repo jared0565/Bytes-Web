@@ -8,16 +8,22 @@ on:
   # Manual start: redeploys main when a push's run never started (GitHub lost #151's during an outage)
   workflow_dispatch:
 
+# The runs only read the code; deploys use the Cloudflare token
+permissions:
+  contents: read
+
+# Each action is named by its full commit, so the code that runs here changes only by a pull request. To move to
+# a newer release, see docs/how-to/deploy.md
 jobs:
   # Runs on every pull request and before every deploy. Nothing below is deployed unless all of it passes.
   test:
     # Pinned: ubuntu-latest moves to Ubuntu 26 from 19 Oct 2026; deploys were last proven on 24.04
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       # crm-api's tests use node:sqlite (Node 22.5 or later); 24 is the version they are run on locally
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -47,15 +53,15 @@ jobs:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
       # chatbot-api first: crm-api binds to its LlmService entrypoint
       - name: Deploy Worker (API)
-        uses: cloudflare/wrangler-action@v4
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           # wrangler.jsonc needs Wrangler >= 3.91; the action defaults to 3.90
@@ -63,7 +69,7 @@ jobs:
           workingDirectory: 'chatbot-api'
 
       - name: Deploy CRM API Worker
-        uses: cloudflare/wrangler-action@v4
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           wranglerVersion: '4.169.1'
@@ -78,7 +84,7 @@ jobs:
           npm run build
 
       - name: Deploy Website (Dashboard & Widget)
-        uses: cloudflare/wrangler-action@v4
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           wranglerVersion: '4.169.1'

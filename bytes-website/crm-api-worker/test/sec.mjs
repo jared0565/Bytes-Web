@@ -74,6 +74,8 @@ r = await req('POST', '/api/auth/login', { body: { key: 'super-secret' }, origin
 r = await req('POST', '/api/auth/login', { body: { key: 'super-secret' }, origin: 'https://web.bytesfx.com', headers: { 'CF-Connecting-IP': '7.7.7.7' } }); const lj = await r.json(); ok('key login → totp step', lj.step === 'totp');
 for (let i = 0; i < 5; i++) r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.pendingId }, origin: 'https://web.bytesfx.com' });
 r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.pendingId }, origin: 'https://web.bytesfx.com' }); ok('totp pending dies after 5 wrong codes', r.status === 401 && !OT.mp.has(`totp:pending:${lj.pendingId}`));
+// (Those wrong codes also paused code entry after the key: test/admins.mjs. The checks below start from no count)
+db.exec('UPDATE admin_key_2fa SET signin_fails = 0, signin_paused_until = 0, pause_level = 0');
 // H6b the code is a second factor that works once. Someone who has the admin key and has seen the admin type
 // a code (over a shoulder) must not be able to sign in with it after the admin did, or beside them.
 // The clock stands still here, in the middle of a 30-second step, so the codes for the steps either side of
@@ -127,7 +129,8 @@ r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.
     ok('key login: a code from before the last one used is refused too', st === 401 && /just used/i.test(j.error || '') && !j.sessionToken, `${st} ${JSON.stringify(j).slice(0, 80)}`);
     Date.now = realNow;
 
-    // Migration 0007 makes the same table the worker makes on first use, and can run twice
+    // Migration 0007 makes the same table the worker makes on first use, and can run twice. The worker then adds
+    // the count of wrong codes to it
     const { readFileSync } = await import('node:fs');
     let sql = '';
     try { sql = readFileSync(new URL('../../migrations/0007_key_login_code.sql', import.meta.url), 'utf8'); } catch { sql = ''; }
@@ -137,7 +140,8 @@ r = await req('POST', '/api/auth/totp', { body: { code: '000000', pendingId: lj.
     const cols = (d) => { try { return d.prepare('PRAGMA table_info(admin_key_2fa)').all().map(c => `${c.name} ${c.type} ${c.notnull} ${c.dflt_value} ${c.pk}`).join(', '); } catch { return ''; } };
     // One row only, in both: a second row is refused
     const oneRowOnly = (d) => { try { d.exec('INSERT INTO admin_key_2fa (id, last_step) VALUES (2, 0)'); return false; } catch { return true; } };
-    ok('migration 0007 applies twice and makes the table the worker makes: the same columns, one row only', applied && !!cols(mdb) && cols(mdb) === cols(db) && oneRowOnly(mdb) && oneRowOnly(db), `${applied} [${cols(mdb)}] vs [${cols(db)}]`);
+    const counted = ['signin_fails', 'signin_paused_until', 'pause_level'].map(c => `, ${c} INTEGER 1 0 0`).join('');
+    ok('migration 0007 applies twice and makes the table the worker makes, less the count it adds: one row only', applied && !!cols(mdb) && cols(mdb) + counted === cols(db) && oneRowOnly(mdb) && oneRowOnly(db), `${applied} [${cols(mdb)}] vs [${cols(db)}]`);
     // The checks above left the last step one ahead of the real clock: cleared, so a later check that finishes
     // a key login with a real-time code is not refused as "just used"
     db.exec('DELETE FROM admin_key_2fa');

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 const mod = await import('./src/index.js');
 const db = new DatabaseSync(':memory:'); const now = Date.now();
 db.exec(`CREATE TABLE crm_settings (client_id TEXT PRIMARY KEY, default_campaign_mode TEXT, auto_approve_campaigns INTEGER, plan TEXT, trial_started_at INTEGER, trial_ends_at INTEGER);
-INSERT INTO crm_settings VALUES ('acme','ai',1,'pro',0,0);
+INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('acme','ai',1,'pro',0,0);
 CREATE TABLE leads (id INTEGER PRIMARY KEY, client_id TEXT, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, is_verified INTEGER, verification_token TEXT, pipeline_stage TEXT, next_best_action TEXT, timestamp INTEGER, updated_at INTEGER, session_id TEXT);
 INSERT INTO leads (id, client_id, name, email, service, budget, summary, is_verified, verification_token, pipeline_stage, timestamp) VALUES (1,'acme','Priya Shah','priya@clinic.com','Website','Pending','Wants a clinic site',0,'tok-1','lead',${now - 3600e3});
 CREATE TABLE email_sequences (id INTEGER PRIMARY KEY, lead_id INTEGER, client_id TEXT, email_number INTEGER, subject TEXT, body TEXT, status TEXT, scheduled_for INTEGER);
@@ -11,7 +11,7 @@ const prep = (sql) => { let a = []; const o = { bind: (...x) => { a = x; return 
 const sent = []; let mxOk = true;
 const kv = new Map([['client:biz', JSON.stringify({ mode: 'ai_plus', showBranding: false, widgetName: 'Zed', widgetAccentColor: '#123456' })], ['client:fr', '{}'], ['client:tb', '{}'], ['client:ent', '{}']]);
 const KV = { get: async k => kv.get(k) ?? null, put: async (k, v) => kv.set(k, v), delete: async k => kv.delete(k), list: async ({ prefix }) => ({ keys: [...kv.keys()].filter(k => k.startsWith(prefix)).map(name => ({ name })), list_complete: true }) };
-db.exec(`INSERT INTO crm_settings VALUES ('biz','ai',0,'business',0,0); INSERT INTO crm_settings VALUES ('fr','ai',0,'free',0,0); INSERT INTO crm_settings VALUES ('ent','ai',0,'enterprise',0,0); INSERT INTO crm_settings VALUES ('tb','ai',0,'business',${now - 864e5},${now + 5 * 864e5});`);
+db.exec(`INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('biz','ai',0,'business',0,0); INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('fr','ai',0,'free',0,0); INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('ent','ai',0,'enterprise',0,0); INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('tb','ai',0,'business',${now - 864e5},${now + 5 * 864e5});`);
 const env = { DB: { prepare: prep, batch: async s => { for (const x of s) await x.run(); } }, JWT_SECRET: 'x', OAUTH_TOKENS: KV, CLIENT_SETTINGS: KV };
 const ctx = { waitUntil: p => p };
 const ok = (l, c, x = '') => console.log(c ? 'PASS' : 'FAIL', l, x);
@@ -48,11 +48,11 @@ kv.set('client:dw2', JSON.stringify({ mode: 'ai_plus', allowedDomains: siteList(
 kv.set('client:dw3', JSON.stringify({ mode: 'ai', allowedDomains: siteList(10, 'p') }));        // pro
 kv.set('client:dw4', JSON.stringify({ mode: 'scripted', allowedDomains: siteList(3, 'old') })); // free
 kv.set('client:default', JSON.stringify({ mode: 'ai', allowedDomains: siteList(4, 'house') })); // the Bytes website
-db.exec(`INSERT INTO crm_settings VALUES ('dw1','ai',0,'business',0,0);
-         INSERT INTO crm_settings VALUES ('dw2','ai',0,'enterprise',0,0);
-         INSERT INTO crm_settings VALUES ('dw3','ai',0,'pro',0,0);
-         INSERT INTO crm_settings VALUES ('dw4','ai',0,'free',0,0);
-         INSERT INTO crm_settings VALUES ('default','ai',0,'free',0,0);`);
+db.exec(`INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('dw1','ai',0,'business',0,0);
+         INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('dw2','ai',0,'enterprise',0,0);
+         INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('dw3','ai',0,'pro',0,0);
+         INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('dw4','ai',0,'free',0,0);
+         INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('default','ai',0,'free',0,0);`);
 const listOf = (id) => JSON.parse(kv.get(`client:${id}`)).allowedDomains;
 [st, j] = await call(await tok('', 'admin'), 'POST', '/api/admin/clients/dw1/plan', { plan: 'free' });
 ok('Business → Free: the website list is cut to 1', listOf('dw1').length === 1, listOf('dw1').length);

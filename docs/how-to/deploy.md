@@ -3,6 +3,10 @@
 **Every push to `main` deploys to production.** The workflow is `.github/workflows/deploy-worker.yml`, named
 "Deploy Agency" in GitHub Actions. Merging a pull request is a deploy. Check the run in the Actions tab after each merge.
 
+GitHub takes changes to `main` only through a pull request whose `test` check has passed, from everyone. No approval is
+needed. So don't rename the `test` job: GitHub waits for a check with that name. If GitHub Actions is down and a fix
+can't wait, the owner can lift the rule for a moment under **Settings**, then **Branches**, and put it back afterwards.
+
 ## What runs, in order
 
 ```mermaid
@@ -17,7 +21,7 @@ flowchart LR
    its place.
 3. **The website** deploys last, as static assets from `bytes-website/dist`.
 
-Each step installs Wrangler 4.149.0, which needs Node 22 or newer on the runner. The runner is pinned to `ubuntu-24.04`
+Each step installs Wrangler 4.169.1, which needs Node 22 or newer on the runner. The runner is pinned to `ubuntu-24.04`
 (not `ubuntu-latest`) so that the runner image does not change under the deploy.
 
 The `CLOUDFLARE_API_TOKEN` secret lives in GitHub, and it is the only secret the workflow uses. The workflow does not set
@@ -44,7 +48,11 @@ Worker secrets.
 
 - Keep the `plans.json` import in crm-api as a plain `import x from '../../public/plans.json'`. Do not add
   `with { type: 'json' }`: the test runner rewrites that exact line.
-- The Wrangler version is pinned in the workflow (4.149.0). The action's own default (3.90) is too old for
+- Each action in the workflow is named by its full commit, with the release beside it (`# v4.1.3`), so a release tag that
+  is moved changes nothing here. To take a newer release, get its commit with
+  `gh api repos/cloudflare/wrangler-action/commits/v4.1.3 --jq .sha` and change both. A pull request runs the `test` job
+  only, so a new version of the Cloudflare action first runs on the merge: watch that deploy.
+- The Wrangler version is pinned in the workflow (4.169.1). The action's own default (3.90) is too old for
   `wrangler.jsonc`, so do not remove the pin.
 - The crm-api `package.json` migration scripts (`migrate:local`, `migrate:remote`) name a database, `crm-database`,
   that the config does not bind. `migrate:local` stops with an error and changes nothing (checked on 17 Oct 2026;
