@@ -1,0 +1,445 @@
+// The Plan & billing page (billing-page.js): what each client sees, and what the page does when they press.
+// The server decides what a client may do (GET /api/billing, tested in crm-api-worker/test/billing.mjs); these
+// tests hold the page to saying it plainly, never offering a purchase it shouldn't, and never saying that a
+// payment went through before the server does.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { makeBillingPage, billingHtml, lostLines, addedLines, keepBillingReturn } from '../public/dashboard/billing-page.js';
+import { takeAfterSigninView, AFTER_SIGNIN_KEY } from '../public/dashboard/account.js';
+
+const read = (f) => readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const DATA = JSON.parse(read('plans.json'));
+const END = Date.UTC(2027, 0, 22, 12);
+const FREE = { show: true, selling: true, plan: 'free', inTrial: false, subscribed: false, status: '', settling: false, canBuy: true, byHand: false, manage: false, periodEnd: 0, cancelAt: 0, next: null, smaller: [] };
+const PRO = { ...FREE, plan: 'pro', subscribed: true, status: 'active', canBuy: false, manage: true, periodEnd: END, smaller: [
+  { plan: 'starter', lost: { websites: ['a.com', 'b<b>.com'], badge: true } },
+  { plan: 'free', lost: { websites: ['a.com'], mode: 'scripted', badge: true, aiFollowUps: true, leads: { perDay: 10, contacts: 50, have: 61 } } },
+] };
+const html = (b, more = {}) => billingHtml({ b, data: DATA, waiting: '', contactUrl: (plan) => `https://contact/${plan || ''}`, ...more });
+const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&#x27;/g, "'").replace(/\s+/g, ' ');
+const buttons = (h) => [...h.matchAll(/<button[^>]*data-act="(\w+)"(?: data-plan="(\w+)")?[^>]*>([^<]*)</g)].map(m => [m[1], m[2] || '', m[3]]);
+
+test('a Free client sees the plans above theirs, each with its price and what it adds', () => {
+  const h = html(FREE);
+  assert.deepEqual(buttons(h), [['buy', 'starter', 'Upgrade to Starter'], ['buy', 'pro', 'Upgrade to Pro'], ['buy', 'business', 'Upgrade to Business']]);
+  for (const p of DATA.plans.filter(p => p.price)) assert.match(text(h), new RegExp(`${p.name} \\$${p.price} a month`));
+  assert.match(h, /https:\/\/contact\/enterprise/, 'Enterprise is asked for, not bought');
+  assert.match(text(h), /US dollars/);
+  assert.match(text(h), /Cancel any time/);
+  assert.match(text(h), /first payment in full if you ask within 14 days/);
+});
+
+test('what a plan adds is only what the client does not have', () => {
+  const plan = (id) => DATA.plans.find(p => p.id === id);
+  const starter = addedLines(plan('free'), plan('starter'), DATA).join('|');
+  assert.match(starter, /3 websites/); assert.match(starter, /Unlimited leads/); assert.match(starter, /follow-ups/); assert.doesNotMatch(starter, /badge/);
+  const pro = addedLines(plan('starter'), plan('pro'), DATA);
+  assert.equal(pro.length, 2, pro.join('|')); assert.match(pro.join(), /10 websites/); assert.match(pro.join(), /badge/);
+  assert.match(addedLines(plan('pro'), plan('business'), DATA).join(), /5,000 chatbot messages a day/);
+});
+
+test('each plan says what it adds to the one before it, so nothing is listed twice', () => {
+  const t = text(html(FREE));
+  assert.equal(t.split('AI email follow-ups').length, 2);
+  assert.match(t, /Everything in Starter, and: 10 websites No “Powered by BytesFX” badge/);
+  assert.match(t, /Everything in Business, and: 50 websites Setup done with you/);
+  assert.doesNotMatch(t, /Everything in Free/);
+  assert.match(text(html(PRO)), /Business \$149 a month 5,000/, 'the first one is over their own plan');
+});
+
+test('that settings stay lost is said only where settings are lost', () => {
+  const says = (lost) => /don't come back by themselves/.test(text(html({ ...PRO, smaller: [{ plan: 'free', lost }] })));
+  assert.equal(says({ websites: ['a.com'] }), true); assert.equal(says({ badge: true }), true); assert.equal(says({ branding: true }), true);
+  assert.equal(says({ mode: 'scripted', aiFollowUps: true }), false);
+});
+
+test('someone on the trial is told that they pay today and that the trial ends', () => {
+  const h = html({ ...FREE, inTrial: true });
+  assert.ok(buttons(h).every(([, , t]) => /and pay today$/.test(t)), JSON.stringify(buttons(h)));
+  assert.match(text(h), /trial ends when you pay/);
+});
+
+test('a client whose plan BytesFX set is told so, and is offered nothing to buy', () => {
+  const h = html({ ...FREE, plan: 'pro', canBuy: false, byHand: true });
+  assert.deepEqual(buttons(h), []);
+  assert.match(text(h), /BytesFX looks after this plan/);
+  assert.match(h, /https:\/\/contact\//);
+});
+
+test('a Free client while nothing can be bought is told to contact us', () => {
+  const h = html({ ...FREE, selling: false, canBuy: false });
+  assert.deepEqual(buttons(h), []);
+  assert.match(text(h), /can't be bought here right now/);
+});
+
+test('a subscriber sees when it renews, larger plans, and what each smaller one takes away', () => {
+  const h = html(PRO), t = text(h);
+  assert.match(t, /Renews on 22 January 2027/);
+  assert.deepEqual(buttons(h), [['manage', '', 'Manage billing'], ['move', 'business', 'Upgrade to Business'], ['move', 'starter', 'Move to Starter'], ['move', 'free', 'Cancel my plan']]);
+  assert.match(t, /You keep Pro until 22 January 2027/);
+  assert.match(t, /a\.com/);
+  assert.ok(h.includes('b&lt;b&gt;.com') && !h.includes('b<b>.com'), 'a website name is text, never markup');
+  assert.doesNotMatch(t, /\$79/, 'what they pay may be an older price: Stripe says it');
+  assert.match(t, /difference/);
+});
+
+test('what is lost is said in words, and no more than what is lost', () => {
+  assert.deepEqual(lostLines({}, DATA), []);
+  const all = lostLines(PRO.smaller[1].lost, DATA).join('|');
+  assert.match(all, /1 website stops showing the chatbot: a\.com/);
+  assert.match(all, /AI replies/); assert.match(all, /follow-ups/); assert.match(all, /badge/);
+  assert.match(all, /61 leads/); assert.match(all, /no new leads are saved/i);
+  assert.doesNotMatch(all, /name, colour/);
+  assert.match(lostLines({ leads: { perDay: 10, contacts: 50, have: 3 } }, DATA).join(), /10 a day/);
+  assert.doesNotMatch(lostLines({ leads: { perDay: 10, contacts: 50, have: 3 } }, DATA).join(), /no new leads/i);
+  assert.match(lostLines({ mode: 'ai' }, DATA).join(), /2,000/);
+  assert.match(lostLines({ aiOn: true }, DATA).join(), /switches to AI replies/);
+  assert.match(lostLines({ branding: true }, DATA).join(), /name, colour and picture/);
+  assert.match(text(html({ ...PRO, smaller: [{ plan: 'starter', lost: {} }] })), /Nothing you use now changes/);
+});
+
+test('a payment that failed: the card first, no larger plan, and they can still cancel', () => {
+  const h = html({ ...PRO, status: 'past_due' });
+  assert.deepEqual(buttons(h).map(b => b.slice(0, 2)), [['manage', ''], ['move', 'free']]);
+  assert.match(text(h), /last payment didn't go through/);
+  assert.equal(buttons(h)[0][2], 'Update card');
+});
+
+test('a subscription that is not being paid says the plan is off', () => {
+  for (const status of ['unpaid', 'paused']) {
+    const h = html({ ...PRO, plan: 'free', status, smaller: [] });
+    assert.deepEqual(buttons(h).map(b => b.slice(0, 2)), [['manage', ''], ['move', 'free']], status);
+    assert.equal(buttons(h)[1][2], 'Cancel the subscription');
+    assert.match(text(h), /you're on the Free plan/, status);
+    const gone = html({ ...PRO, plan: 'free', status, smaller: [], cancelAt: END });
+    assert.deepEqual(buttons(gone), [['manage', '', 'Manage billing']], 'not cancelled twice');
+    assert.match(text(gone), /Your subscription is cancelled and ends on 22 January 2027/);
+    assert.doesNotMatch(text(gone), /get your plan back/);
+  }
+});
+
+test('overdue and cancelled, or with a move booked: both are said', () => {
+  let h = html({ ...PRO, status: 'past_due', cancelAt: END });
+  assert.match(text(h), /didn't go through/); assert.match(text(h), /You keep Pro until 22 January 2027, then move to Free/);
+  assert.doesNotMatch(text(h), /stay on it/);
+  assert.ok(!buttons(h).some(([, p]) => p === 'free'), 'it is cancelled already');
+  h = html({ ...PRO, status: 'past_due', next: { plan: 'starter', at: END } });
+  assert.match(text(h), /Update your card/); assert.match(text(h), /You move to Starter on 22 January 2027/);
+});
+
+test('while a plan is being switched: no claim which way, nothing to buy, and billing stays in reach', () => {
+  const h = html({ ...PRO, settling: true });
+  assert.deepEqual(buttons(h), [['manage', '', 'Manage billing']]);
+  assert.match(text(h), /Your plan is being updated/);
+});
+
+test('cancelled, and a move that is booked: what happens, when, and where to take it back', () => {
+  let h = html({ ...PRO, cancelAt: END });
+  assert.deepEqual(buttons(h).map(b => b.slice(0, 2)), [['manage', '']]);
+  assert.match(text(h), /You keep Pro until 22 January 2027, then move to Free/);
+  assert.match(text(h), /61 leads/, 'what Free takes away stays on the page');
+  h = html({ ...PRO, next: { plan: 'starter', at: END } });
+  assert.deepEqual(buttons(h).map(b => b.slice(0, 2)), [['manage', '']]);
+  assert.match(text(h), /You move to Starter on 22 January 2027/);
+  assert.doesNotMatch(text(h), /61 leads/);
+  h = html({ ...PRO, next: { plan: '', at: 0 } });
+  assert.match(text(h), /change to your plan is booked/i);
+  assert.doesNotMatch(text(h), /1970|undefined|null/);
+});
+
+test('a subscriber while Stripe cannot be reached from here is told whom to ask', () => {
+  for (const status of ['active', 'past_due']) {
+    const h = html({ ...PRO, manage: false, status });
+    assert.deepEqual(buttons(h), [], status);
+    assert.match(text(h), /can't be managed here right now/);
+  }
+});
+
+test('someone who has left can still open their invoices', () => {
+  for (const canBuy of [true, false]) assert.deepEqual(buttons(html({ ...FREE, status: 'canceled', manage: true, canBuy })).slice(0, 1), [['manage', '', 'See past invoices']]);
+  assert.match(html({ ...FREE, status: 'canceled', manage: true, canBuy: false }), /https:\/\/contact\//);
+});
+
+test('back from paying: nothing to buy, and no claim that it is paid', () => {
+  for (const waiting of ['wait', 'long']) {
+    const h = html(FREE, { waiting });
+    assert.ok(!buttons(h).some(([a]) => a === 'buy'), waiting);
+    assert.doesNotMatch(text(h), /plan is on|payment received|thank/i, waiting);
+  }
+  assert.match(text(html(FREE, { waiting: 'wait' })), /Waiting for Stripe to confirm/);
+  assert.match(text(html(FREE, { waiting: 'long' })), /don't pay again/);
+  assert.deepEqual(buttons(html(FREE, { waiting: 'long' })), [['check', '', 'Check again']]);
+});
+
+test('no customer text has an em-dash', () => {
+  const every = [FREE, PRO, { ...FREE, inTrial: true }, { ...PRO, status: 'past_due' }, { ...PRO, cancelAt: END }, { ...PRO, status: 'unpaid' }, { ...FREE, byHand: true, canBuy: false, plan: 'pro' }].map(b => html(b)).join() + html(FREE, { waiting: 'wait' }) + html(FREE, { waiting: 'long' });
+  assert.ok(!every.includes('\u2014'));
+});
+
+// ── The page at work, with a pretend server ─────────────────────────────────
+function element() {
+  return { hidden: false, textContent: '', disabled: false, dataset: {}, listeners: {}, sets: 0, _html: '', buttons: [],
+    set innerHTML(v) { this._html = v; this.sets++; }, get innerHTML() { return this._html; },
+    addEventListener(t, f) { this.listeners[t] = f; }, querySelectorAll() { return this.buttons; }, focus() {} };
+}
+const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+function rig(answers, { post = { ok: true, status: 200, json: { url: 'https://checkout.stripe.com/c/1' } } } = {}) {
+  const els = {}, calls = [], went = [], told = [], timers = [];
+  const win = element();
+  const page = makeBillingPage({
+    document: { getElementById: (id) => (els[id] ||= element()) }, window: win, API_BASE: 'API',
+    apiFetch: async (url, o = {}) => {
+      calls.push([o.method || 'GET', url.replace('API', ''), o.body ? JSON.parse(o.body) : undefined]);
+      let r = o.method === 'POST' ? post : { ok: true, status: 200, json: answers.length > 1 ? answers.shift() : answers[0] };
+      if (r.json instanceof Error) throw r.json;
+      if (typeof r === 'function') r = await r();
+      return { ok: r.ok, status: r.status, json: async () => r.json };
+    },
+    loadPlans: async () => DATA, contactUrl: () => 'https://contact/', go: (u) => went.push(u), onChange: (b) => told.push(b),
+    setTimeout: (f, ms) => { timers.push([f, ms]); return timers.length; },
+  });
+  const press = async (act, plan = '') => {
+    const btn = Object.assign(element(), { dataset: { act, plan }, textContent: 'Press me' });
+    els['billing-body'].buttons = [btn];
+    await els['billing-body'].listeners.click({ target: { closest: () => btn }, preventDefault() {} });
+    return btn;
+  };
+  const tick = async () => { const t = timers.shift(); if (!t) return false; t[0](); await settle(); return t[1]; };
+  return { page, els, calls, went, told, timers, press, tick, win };
+}
+
+test('buying goes to Stripe\'s page for that plan, and presses once', async () => {
+  const r = rig([FREE]); await r.page.open(); await settle();
+  const btn = await r.press('buy', 'pro');
+  assert.deepEqual(r.calls.at(-1), ['POST', '/api/billing/checkout', { plan: 'pro' }]);
+  assert.deepEqual(r.went, ['https://checkout.stripe.com/c/1']);
+  assert.equal(btn.disabled, true, 'it stays off while the browser leaves');
+  await r.press('buy', 'pro');
+  assert.equal(r.went.length, 1);
+});
+
+test('Manage billing, a move and a cancel open the portal, naming the plan', async () => {
+  const r = rig([PRO]); await r.page.open(); await settle();
+  await r.press('manage'); assert.deepEqual(r.calls.at(-1), ['POST', '/api/billing/portal', {}]);
+  const r2 = rig([PRO]); await r2.page.open(); await settle();
+  await r2.press('move', 'free'); assert.deepEqual(r2.calls.at(-1), ['POST', '/api/billing/portal', { plan: 'free' }]);
+});
+
+test('a refusal is shown in the server\'s words, the button comes back, and the page looks again', async () => {
+  const r = rig([FREE, PRO], { post: { ok: false, status: 409, json: { error: 'You already have a subscription.' } } });
+  await r.page.open(); await settle();
+  const btn = await r.press('buy', 'starter'); await settle();
+  assert.equal(r.els['billing-error'].textContent, 'You already have a subscription.');
+  assert.equal(btn.disabled, false); assert.equal(btn.textContent, 'Press me');
+  assert.deepEqual(r.calls.at(-1).slice(0, 2), ['GET', '/api/billing?check=1']);
+  assert.match(r.els['billing-body'].innerHTML, /Renews on/);
+  const down = rig([FREE], { post: { json: new Error('offline') } }); await down.page.open(); await settle();
+  await down.press('buy', 'starter');
+  assert.match(down.els['billing-error'].textContent, /Check your connection/);
+  assert.equal(down.went.length, 0);
+});
+
+test('back from paying: it asks until the plan is on, then says so', async () => {
+  const r = rig([FREE, { ...PRO, plan: 'free', settling: true }, { ...PRO, plan: 'starter' }]);
+  r.page.expect('done'); await r.page.open(); await settle();
+  assert.equal(r.calls[0][1], '/api/billing?check=1');
+  assert.match(r.els['billing-body'].innerHTML, /Waiting for Stripe/);
+  assert.equal(r.els['billing-status'].textContent, '');
+  await r.tick();
+  assert.equal(r.els['billing-status'].textContent, '', 'being switched on is not on yet');
+  await r.tick();
+  assert.equal(r.els['billing-status'].textContent, 'Your Starter plan is on.');
+  assert.equal(r.told.at(-1).plan, 'starter', 'the rest of the dashboard hears of it');
+  assert.equal(r.timers.length, 0, 'and it stops asking');
+});
+
+test('it stops asking after about a minute, and says not to pay again', async () => {
+  const r = rig([FREE]); r.page.expect('done'); await r.page.open(); await settle();
+  let total = 0, n = 0;
+  for (let ms; n < 50 && (ms = await r.tick()) !== false; n++) total += ms;
+  assert.ok(total >= 45000 && total <= 90000, String(total)); assert.ok(n <= 12, String(n));
+  assert.match(r.els['billing-body'].innerHTML, /pay again/);
+  const before = r.calls.length;
+  await r.press('check'); await settle();
+  assert.ok(r.calls.length > before);
+});
+
+test('leaving the payment page claims nothing about a client who has paid, or who has no page', async () => {
+  for (const b of [PRO, { ...FREE, settling: true, canBuy: false }, { ...FREE, show: false }]) {
+    const r = rig([b]); r.page.expect('cancelled'); await r.page.open(); await settle();
+    assert.equal(r.els['billing-status'].textContent, '');
+  }
+});
+
+test('a plan that is still being switched is looked at again until it is done', async () => {
+  const r = rig([{ ...PRO, settling: true }, { ...PRO, settling: true }, { ...PRO, settling: true }, PRO]); await r.page.open(); await settle();
+  assert.match(r.els['billing-body'].innerHTML, /being updated/);
+  let n = 0; while (n < 50 && await r.tick() !== false) n++;
+  assert.match(r.els['billing-body'].innerHTML, /Renews on/);
+  assert.ok(r.calls.slice(1).every(c => c[1].endsWith('?check=1')));
+  assert.ok(n <= 3, String(n));
+  assert.equal(r.els['billing-status'].textContent, '', 'no payment was waited for, so none is announced');
+});
+
+test('a switch that takes too long: the page stops promising to update itself, and can be asked to look', async () => {
+  const r = rig([{ ...PRO, settling: true }]); await r.page.open(); await settle();
+  let n = 0; while (n < 50 && await r.tick() !== false) n++;
+  assert.ok(n < 50);
+  const h = r.els['billing-body'].innerHTML;
+  assert.doesNotMatch(h, /updates by itself/);
+  assert.match(text(h), /still being updated/);
+  assert.match(h, /<a class="bill-a" href="https:\/\/contact\/"[^>]*>contact us<\/a>/);
+  assert.deepEqual(buttons(h), [['check', '', 'Check again'], ['manage', '', 'Manage billing']]);
+  const calls = r.calls.length;
+  await r.press('check'); await settle();
+  assert.equal(r.calls.length, calls + 1);
+  assert.match(r.els['billing-body'].innerHTML, /updates by itself/);
+  assert.doesNotMatch(r.els['billing-body'].innerHTML, /payment/, 'nobody paid just now');
+});
+
+test('opening the page again while it is asking looks once more, and starts no second round', async () => {
+  const r = rig([FREE]); r.page.expect('done'); await r.page.open(); await settle();
+  const calls = r.calls.length; await r.page.open(); await settle();
+  assert.equal(r.calls.length, calls + 1); assert.equal(r.timers.length, 1);
+  assert.match(r.els['billing-body'].innerHTML, /Waiting for Stripe/);
+});
+
+test('"Try again" asks at once, also while a payment is waited for', async () => {
+  const r = rig([new Error('offline'), FREE]); r.page.expect('done'); await r.page.open(); await settle();
+  assert.match(r.els['billing-body'].innerHTML, /data-act="reload"/);
+  await r.press('reload'); await settle();
+  assert.match(r.els['billing-body'].innerHTML, /Waiting for Stripe/);
+});
+
+test('if the browser never leaves for Stripe, the buttons come back', async () => {
+  const r = rig([FREE]); await r.page.open(); await settle();
+  await r.press('buy', 'pro');
+  const drawn = r.els['billing-body'].sets;
+  assert.ok(await r.tick() >= 5000);
+  assert.equal(r.els['billing-body'].sets, drawn + 1);
+  await r.press('buy', 'pro'); assert.equal(r.went.length, 2);
+});
+
+test('after a refusal the keyboard is where it was, or on the page if that button has gone', async () => {
+  for (const isConnected of [true, false]) {
+    const r = rig([FREE], { post: { ok: false, status: 409, json: { error: 'No.' } } }); await r.page.open(); await settle();
+    let on = ''; r.els['billing-body'].focus = () => { on = 'page'; };
+    const btn = Object.assign(element(), { dataset: { act: 'buy', plan: 'pro' }, isConnected, focus: () => { on = 'button'; } });
+    await r.els['billing-body'].listeners.click({ target: { closest: () => btn } });
+    assert.equal(on, isConnected ? 'button' : 'page');
+  }
+});
+
+test('leaving the payment page says that nothing was charged', async () => {
+  const r = rig([FREE]); r.page.expect('cancelled'); await r.page.open(); await settle();
+  assert.equal(r.calls[0][1], '/api/billing?check=1', 'Stripe is asked first: another tab may have paid');
+  assert.match(r.els['billing-status'].textContent, /Nothing was charged/);
+  assert.match(r.els['billing-body'].innerHTML, /data-act="buy"/);
+});
+
+test('back from Manage billing: Stripe is asked, not its message waited for', async () => {
+  const r = rig([PRO]); r.page.expect('back'); await r.page.open(); await settle();
+  assert.equal(r.calls[0][1], '/api/billing?check=1');
+  assert.equal(r.els['billing-status'].textContent, '');
+});
+
+test('the browser\'s Back button brings a page whose buttons work', async () => {
+  const r = rig([FREE]); await r.page.open(); await settle();
+  await r.press('buy', 'pro');
+  r.win.listeners.pageshow({ persisted: true }); await settle();
+  await r.press('buy', 'starter');
+  assert.equal(r.went.length, 2);
+});
+
+test('an unchanged answer does not redraw the page: an opened plan stays open', async () => {
+  const r = rig([PRO]); await r.page.open(); await settle();
+  const drawn = r.els['billing-body'].sets;
+  await r.page.open(); await settle();
+  assert.equal(r.els['billing-body'].sets, drawn);
+});
+
+test('an answer that arrives while Stripe is being opened leaves the pressed button alone', async () => {
+  let late, posted;
+  const r = rig([FREE, new Promise(res => { late = res; })], { post: { ok: false, status: 503, json: new Promise(res => { posted = res; }) } });
+  await r.page.open(); await settle();
+  const again = r.page.open(); await settle();
+  const pressed = r.press('buy', 'pro'); await settle();
+  const drawn = r.els['billing-body'].sets;
+  late({ ...FREE, inTrial: true }); await again; await settle();
+  assert.equal(r.els['billing-body'].sets, drawn);
+  posted({ error: 'No.' }); await pressed;
+  assert.match(r.els['billing-body'].innerHTML, /pay today/, 'and is shown once the buttons are back');
+  assert.equal(r.els['billing-error'].textContent, 'No.');
+});
+
+test('an old answer that arrives last is not used', async () => {
+  let old;
+  const r = rig([new Promise(res => { old = res; }), PRO]);
+  const first = r.page.start(); await settle();
+  await r.page.open(); await settle();
+  old(FREE); await first; await settle();
+  assert.equal(r.told.at(-1).plan, 'pro');
+  assert.equal(r.page.takes('starter'), true);
+  assert.equal(r.told.length, 1);
+});
+
+test('when it can\'t be loaded the page says so, with a way to try again', async () => {
+  const r = rig([new Error('offline')]); await r.page.open(); await settle();
+  assert.match(r.els['billing-body'].innerHTML, /data-act="reload"/);
+  assert.equal(r.told.length, 0);
+});
+
+test('an upgrade button leads here only for a client who can buy or change here, and never for Enterprise', async () => {
+  for (const [b, plan, here] of [[FREE, 'pro', true], [PRO, 'business', true], [PRO, 'enterprise', false], [{ ...FREE, selling: false, canBuy: false, show: false }, 'pro', false], [{ ...FREE, plan: 'pro', byHand: true, canBuy: false }, 'business', false], [{ ...PRO, manage: false }, 'business', false]]) {
+    const r = rig([b]); await r.page.start(); await settle();
+    assert.equal(r.page.takes(plan), here, `${b.plan} ${plan}`);
+  }
+  assert.equal(rig([FREE]).page.takes('pro'), false, 'not before the server has answered');
+});
+
+test('the failed-payment line is on every page, for a payment that failed and nothing else', async () => {
+  for (const [b, shown] of [[PRO, false], [FREE, false], [{ ...PRO, status: 'past_due' }, true], [{ ...PRO, status: 'unpaid', plan: 'free' }, true], [{ ...PRO, status: 'past_due', manage: false }, false], [{ ...PRO, status: 'past_due', cancelAt: END }, false]]) {
+    const r = rig([b]); await r.page.start(); await settle();
+    assert.equal(r.els['billing-banner'].hidden, !shown, `${b.status}`);
+  }
+});
+
+// ── Coming back from Stripe ─────────────────────────────────────────────────
+test('the way back survives a sign-in, and leaves the address clean', () => {
+  const m = new Map(), store = { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: k => m.delete(k) };
+  const urls = [];
+  const at = (search) => keepBillingReturn({ location: { href: `https://web.bytesfx.com/dashboard/${search}` }, history: { replaceState: (a, b, u) => urls.push(String(u)) }, localStorage: store });
+  at('?billing=done&x=1');
+  assert.equal(urls[0], 'https://web.bytesfx.com/dashboard/?x=1');
+  assert.equal(takeAfterSigninView(store), 'billing-done');
+  assert.equal(takeAfterSigninView(store), null, 'once');
+  at('?billing=evil'); at('');
+  assert.equal(m.has(AFTER_SIGNIN_KEY), false);
+  assert.equal(urls.length, 1);
+});
+
+// ── How the dashboard holds it ──────────────────────────────────────────────
+test('the page and its menu button are hidden until the server says otherwise', () => {
+  const page = read('dashboard/index.html');
+  assert.match(page, /<button class="nav-item" data-view="billing" id="billing-nav" hidden>/);
+  assert.match(page, /<section id="billing-view" class="view hidden">/);
+  assert.match(page, /<div id="billing-banner"[^>]*hidden>/);
+  const src = read('dashboard/main.js');
+  assert.match(src, /billing: 'Plan & billing'/);
+  assert.match(src, /getElementById\('billing-nav'\)\.hidden = !b\.show;/);
+  assert.match(src.slice(src.indexOf("if (userRole !== 'admin') {\n        const clientsNav"), src.indexOf('startLogsBadge();\n')), /billingPage\.start\(\);/, 'asked for clients only');
+  assert.match(src, /if \(fromStripe\) \{ billingPage\.expect\(fromStripe\); requestedView = 'billing'; \}/);
+  assert.match(src, /switchView\(requestedView === \(userRole === 'admin' \? 'billing' : 'site-settings'\) \? 'leads'/);
+  assert.match(src, /planStatus\.plan !== b\.plan \|\| planStatus\.inTrial !== b\.inTrial\)\) loadPlanStatus\(\);/);
+  // An empty line that is not drawn is not read out when it fills
+  assert.match(read('dashboard/style.css'), /#billing-view > \.acc-status:empty \{ display: block; margin: 0; \}/);
+  assert.match(page, /<div id="billing-body" class="acc-wrap" tabindex="-1">/);
+  assert.match(src, /if \(viewName === 'billing'\) billingPage\.open\(\);/);
+  // The way back is taken from the address before anything can sign the client in
+  assert.ok(src.indexOf('keepBillingReturn(') > 0 && src.indexOf('keepBillingReturn(') < src.indexOf('(async () => {'));
+  // Once a plan is bought, the "Free Plan" line has to go: the banner has a state for "nothing to say"
+  const banner = src.slice(src.indexOf('function renderPlanBanner()'), src.indexOf('// --- User Profile ---'));
+  assert.match(banner, /\} else banner\.style\.display = 'none';/);
+  assert.match(read('dashboard/style.css'), /\.nav-item\[hidden\] \{ display: none; \}/, 'the menu button\'s own display would show it');
+});

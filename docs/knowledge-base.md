@@ -503,16 +503,25 @@ the filled button. Move the flag to change the recommended plan.
 
 Older mode names map across: `free` and `standard` become `scripted`; `pro` becomes `ai`; `elite` becomes `ai_plus`.
 
-**Payments (Stripe).** Built, and off: `PAYMENTS` in crm-api's `wrangler.toml` is `off`, no key is set, and the
-dashboard has no page for it yet. To switch it on, follow [Set up Stripe](how-to/set-up-stripe.md).
+**Payments (Stripe).** Built, and off: `PAYMENTS` in crm-api's `wrangler.toml` is `off` and no key is set. To switch it
+on, follow [Set up Stripe](how-to/set-up-stripe.md).
 
 | Route | What it does |
 |---|---|
-| `GET /api/billing` | The client's subscription, and whether they can buy |
+| `GET /api/billing` | How the client's plan is paid for, what they can do, and what each smaller plan would take away. `?check=1` asks Stripe first |
 | `POST /api/billing/checkout` | `{ plan }`: the address of a Stripe page to pay on |
-| `POST /api/billing/portal` | The address of Stripe's page for card, plan, invoices and cancelling |
+| `POST /api/billing/portal` | The address of Stripe's page for card, plan, invoices and cancelling. With `{ plan }`, the page that confirms that move (`free` = cancel) |
 | `POST /api/webhooks/stripe` | Signed messages from Stripe |
 
+- **The page.** Clients see "Plan & billing" in the dashboard's menu (`billing-page.js`) once `show` in `GET /api/billing` is
+  true: when they can buy, or have been to pay before. Until then their upgrade buttons open the website's prices.
+  Admins never see it. The server decides what is offered, and the page only words it.
+- Back from paying, the page asks for about a minute until the server says that the plan is on. It never says so itself.
+- What a smaller plan takes away (`lostOnSmaller`) is worked out by trying the move on a copy of the client's settings.
+  The page shows it before it opens Stripe, whose own pages can't.
+- A move booked for the end of the month is on a schedule in Stripe. It is kept in `billing.next_plan` and `next_at` for the
+  page only. If it can't be read, the plan still follows the subscription, and an error is logged.
+- If Stripe won't open the page for one move, the client gets its front page, where they can do the same by hand.
 - A message only says whose subscription to look up. `syncBilling` asks Stripe for the current state and moves the plan
   to it, so repeated, late and out-of-order messages do no harm. A daily check at 03:07 UTC looks everyone up again.
 - A client has one payment page at a time. Buying closes their earlier pages, asks Stripe whether they already
@@ -1081,8 +1090,8 @@ model-catalogue requests mocked. Never point a UI check at production.
 
 The owner's full list, with the detail, is in `HANDOVER.md` section 11. The main points:
 
-- **Payments.** The server side of Stripe is built and switched off (section 6, "Payments"). The dashboard has no page
-  for it, and it has not been tried against Stripe. Plans are set by admins until then.
+- **Payments.** Payment through Stripe is built and switched off (section 6, "Payments"). It has not been tried against
+  Stripe. Plans are set by admins until then.
 - **Test clients.** On 12 Oct 2026 `HANDOVER.md` listed seven test clients to delete with the Delete client button
   (not re-checked here: that needs the live dashboard).
 - **Lead-limit caps.** Paid plans say "unlimited". Caps would be added in `plans.json`; enforcement already reads them.

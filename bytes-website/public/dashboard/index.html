@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>BytesFX Agency Dashboard</title>
     <link rel="icon" type="image/png" href="/favicon.png">
-    <link rel="stylesheet" href="style.css?v=10">
+    <link rel="stylesheet" href="style.css?v=11">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 
@@ -186,6 +186,11 @@
                     <svg viewBox="0 0 24 24"><path d="M5 9.2h3V19H5zM10.6 5h2.8v14h-2.8zm5.6 8H19v6h-2.8z"/></svg>
                     Analytics
                 </button>
+                <!-- Clients only, once the server says there is something to show (billing-page.js) -->
+                <button class="nav-item" data-view="billing" id="billing-nav" hidden>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4v-6h16v6zm0-10H4V6h16v2z"/></svg>
+                    Plan &amp; billing
+                </button>
             </nav>
             <div class="sidebar-footer">
                 <button id="setup-guide-btn" class="sidebar-footer-btn" type="button" hidden>
@@ -211,6 +216,12 @@
             <div id="mail-banner" class="mail-banner" role="status" hidden>
                 <p class="mail-banner-text"><strong>Emails aren't sending yet.</strong> Your leads get no confirmation email and you get no lead alerts until you connect your email sender.</p>
                 <button type="button" id="mail-banner-btn" class="mail-banner-btn">Connect email sender</button>
+            </div>
+
+            <!-- A payment that failed (clients who pay online): shown on every page until it is paid -->
+            <div id="billing-banner" class="mail-banner" role="status" hidden>
+                <p class="mail-banner-text"><strong>Your last payment didn't go through.</strong> <span id="billing-banner-text"></span></p>
+                <button type="button" id="billing-banner-btn" class="mail-banner-btn">Go to Plan &amp; billing</button>
             </div>
 
             <header class="content-header">
@@ -958,6 +969,13 @@
 
             <!-- Account settings: only the signed-in person's own information (account.js). The business
                  settings are on the Chatbot page and behind the sidebar cog, never here. -->
+            <!-- Plan & billing: drawn by billing-page.js from what the server says this client can do -->
+            <section id="billing-view" class="view hidden">
+                <p id="billing-status" class="acc-status" role="status" aria-live="polite"></p>
+                <p id="billing-error" class="error acc-error" role="alert"></p>
+                <div id="billing-body" class="acc-wrap" tabindex="-1"></div>
+            </section>
+
             <section id="account-view" class="view hidden">
                 <div class="acc-wrap">
                     <p id="acc-no-profile" class="acc-note" hidden>This sign-in has no account profile.</p>
@@ -1544,8 +1562,8 @@
         <p class="sg-note">You can open this again any time from Setup guide in the menu.</p>
     </dialog>
 
-    <script type="module" src="modules.js?v=10"></script>
-    <script defer src="main.js?v=16"></script>
+    <script type="module" src="modules.js?v=11"></script>
+    <script defer src="main.js?v=17"></script>
 
     <!-- Starfield background — mirrors home page for brand consistency -->
     <script src="stars.js"></script>

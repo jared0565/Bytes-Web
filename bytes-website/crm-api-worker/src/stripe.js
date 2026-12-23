@@ -110,6 +110,15 @@ export function readSubscriptions(subs, row, order) {
     const overdueRise = sub.status === 'past_due' && order.indexOf(plan) > order.indexOf(row.plan);
     return { sub, plan: overdueRise ? row.plan : plan, problem };
 }
+// A move to another plan that is booked for later, which Stripe keeps on a schedule beside the subscription:
+// { plan, at }, or null when it holds no move. plan is '' when the price does not name one.
+export async function bookedMove(env, sub) {
+    const schedule = await stripe(env, 'GET', `/subscription_schedules/${sub.schedule}`, { 'expand[]': 'phases.items.price' });
+    const next = (schedule.phases || []).filter(p => p.start_date >= schedule.current_phase?.end_date).sort((a, b) => a.start_date - b.start_date)[0];
+    if (!next) return null;
+    const plan = next.items?.[0]?.price?.metadata?.plan || '';
+    return plan && plan === sub.items?.data?.[0]?.price?.metadata?.plan ? null : { plan, at: next.start_date * 1000 };
+}
 export function subscriptionDates(sub) {
     const end = (sub.items?.data?.[0]?.current_period_end || 0) * 1000;
     return { periodEnd: end, cancelAt: sub.cancel_at ? sub.cancel_at * 1000 : sub.cancel_at_period_end ? end : 0 };
