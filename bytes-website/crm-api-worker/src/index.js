@@ -1924,6 +1924,14 @@ async function closeCheckouts(env, { customer_id: customer, checkout_id: id }, m
         .catch(err => { if (err.code === 'resource_missing') return {}; throw err; });
     for (const s of data || []) if (s.status === 'open' && s.id !== id && !(s.created * 1000 >= madeBefore)) await closeCheckout(env, s.id);
 }
+// Stripe makes nothing new for a customer who was deleted there. They are taken off the client's row, so that buying makes a
+// new one. Only after syncBilling: the plan they paid for has to end first. Returns the row as it is then
+async function dropDeletedCustomer(env, row) {
+    if (!row?.customer_id || LIVE.has(row.status) || !(await stripe(env, 'GET', `/customers/${row.customer_id}`)).deleted) return row;
+    await env.DB.prepare(`UPDATE billing SET customer_id = NULL, subscription_id = NULL, status = NULL, plan = NULL, period_end = 0, cancel_at = 0, next_plan = NULL, next_at = 0, claim = NULL, updated_at = ?
+        WHERE client_id = ? AND live = ? AND customer_id = ? AND pending = 0`).bind(Date.now(), row.client_id, row.live, row.customer_id).run();
+    return billingRow(env, row.client_id);
+}
 // Closes the customer's payment pages, then cancels every subscription: in that order, so one paid meanwhile is
 // seen. Returns how many it cancelled
 async function endCustomer(env, row) {
@@ -2085,7 +2093,7 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
         const lastPage = row?.checkout_id || '';
         if (row?.customer_id) {
             await closeCheckouts(env, row, justNow);
-            row = await syncBilling(env, row);
+            row = await dropDeletedCustomer(env, await syncBilling(env, row));
             if (!row) return closed();
         }
         if (LIVE.has(row?.status)) return c.json({ error: 'You already have a subscription. Use Manage billing to change it.', manage: true }, 409);
@@ -2176,7 +2184,14 @@ app.post('/api/billing/portal', requireAuth, async (c) => {
             console.error('[Billing] Stripe would not open the page for this change:', clientId, plan, err);
             return c.json({ url: await open() });
         }
-    } catch (err) { return stripeDown(c, err); }
+    } catch (err) {
+        if (err.code !== 'resource_missing') return stripeDown(c, err);
+        try {
+            await closeCheckouts(env, row);
+            if ((await dropDeletedCustomer(env, await syncBilling(env, row)))?.customer_id) return stripeDown(c, err);
+        } catch (e) { return stripeDown(c, e); }
+        return c.json({ error: 'You have no billing to manage any more.' }, 409);
+    }
 });
 
 // POST /api/webhooks/stripe — a signed message from Stripe. It is answered with success only once the plan is
