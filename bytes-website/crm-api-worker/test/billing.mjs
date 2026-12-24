@@ -14,7 +14,7 @@ const price = (plan, amount, over = {}) => ({
     id: `price_${plan}`, object: 'price', lookup_key: `bytesfx_${plan}_monthly`, unit_amount: amount, currency: 'usd', active: true,
     type: 'recurring', recurring: { interval: 'month', interval_count: 1 }, metadata: { plan }, livemode: true, ...over,
 });
-const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set(), answers: new Map(), schedules: new Map(), invoices: new Map(), mails: [], mailDown: false, mailGate: null };
+const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set(), deleted: new Set(), answers: new Map(), schedules: new Map(), invoices: new Map(), mails: [], mailDown: false, mailGate: null };
 const resetPrices = () => { S.prices = { starter: price('starter', 2900), pro: price('pro', 7900), business: price('business', 14900) }; };
 resetPrices();
 const sub = (id, customer, plan, status = 'active') => S.subs.set(id, {
@@ -72,6 +72,8 @@ const answer = async (url, init) => {
         S.sessions.set(id, { id, object: 'checkout.session', created: Math.floor(Date.now() / 1000), status: 'open', customer: form.customer, client_reference_id: form.client_reference_id, metadata: { bytesfx_client_id: form['metadata[bytesfx_client_id]'] }, url: `https://checkout.stripe.com/c/${id}` });
         return J(S.sessions.get(id));
     }
+    // For a customer deleted in Stripe it still lists the subscriptions, but not the payment pages. One it never knew has neither
+    if (method === 'GET' && path === '/checkout/sessions' && [S.gone, S.deleted].some(s => s.has(u.searchParams.get('customer')))) return missing('customer');
     if (method === 'GET' && path === '/checkout/sessions') return J({ object: 'list', data: [...S.sessions.values()].filter(s => s.customer === u.searchParams.get('customer')), has_more: false });
     if ((m = path.match(/^\/checkout\/sessions\/(\w+)(\/expire)?$/))) {
         const s = S.sessions.get(m[1]);
@@ -488,6 +490,24 @@ S.fail = null;
 sub('sub_o', cOpen, 'starter');
 await changed(cOpen);
 ok('after a delete that was refused, their payments count again', st === 502 && planOf('openpage') === 'starter', `${st} ${planOf('openpage')}`);
+// Their customer was deleted in Stripe: its subscriptions end there, but a payment page stays open
+S.deleted.add(await joined('nocust1'));
+[st, j] = await call('admin', 'POST', '/api/admin/clients/nocust1/plan', { plan: 'pro' });
+ok('a client whose customer was deleted in Stripe can be given a plan by hand', st === 200 && planOf('nocust1') === 'pro', `${st} ${j.error}`);
+const cGone = await joined('nocust2'), goneRow = row('nocust2');
+S.deleted.add(cGone);
+[st, j] = await call('admin', 'DELETE', '/api/admin/clients/nocust2', { confirm: 'nocust2' });
+ok('and can be deleted, with their payment page closed', st === 200 && planOf('nocust2') === undefined && !row('nocust2') && S.sessions.get(goneRow.checkout_id)?.status === 'expired', `${st} ${j.error}`);
+const cUnknown = await joined('nocust3');
+S.gone.add(cUnknown);
+[st, j] = await call('admin', 'DELETE', '/api/admin/clients/nocust3', { confirm: 'nocust3' });
+S.gone.delete(cUnknown);
+ok('one Stripe says it never knew is kept: the key may be for another account', st === 502 && planOf('nocust3') === 'free' && !!cfgOf('nocust3'), st);
+S.deleted.add(cUnknown);
+S.fail = c => c.method === 'GET' && c.path === '/checkout/sessions';
+[st] = await call('admin', 'DELETE', '/api/admin/clients/nocust3', { confirm: 'nocust3' });
+S.fail = null;
+ok('and so is one whose payment pages could not be read', st === 502 && planOf('nocust3') === 'free' && !!cfgOf('nocust3'), st);
 let crossed = 0;
 // A client deleted while they are buying: whatever the timing, no page is left that could be paid
 for (const [label, path, before] of [['a first purchase, before their customer is made', '/prices', false], ['a first purchase, as the page is made', '/checkout/sessions', false], ['a later purchase, as the page is made', '/checkout/sessions', true]]) {

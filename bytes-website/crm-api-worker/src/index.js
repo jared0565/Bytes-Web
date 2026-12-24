@@ -1916,10 +1916,12 @@ async function closeCheckout(env, id) {
 }
 
 // Closes every payment page the customer has open: the one on their row, and any other Stripe lists that was made
-// before `madeBefore`
+// before `madeBefore`. For a customer who was deleted in Stripe, it lists none and says there is no such customer. It says so
+// too of one it never knew, so every caller reads the subscriptions next: Stripe still lists those of a deleted customer
 async function closeCheckouts(env, { customer_id: customer, checkout_id: id }, madeBefore = Infinity) {
     await closeCheckout(env, id);
-    const { data } = await stripe(env, 'GET', '/checkout/sessions', { customer, limit: '100' });
+    const { data } = await stripe(env, 'GET', '/checkout/sessions', { customer, limit: '100' })
+        .catch(err => { if (err.code === 'resource_missing') return {}; throw err; });
     for (const s of data || []) if (s.status === 'open' && s.id !== id && !(s.created * 1000 >= madeBefore)) await closeCheckout(env, s.id);
 }
 // Closes the customer's payment pages, then cancels every subscription: in that order, so one paid meanwhile is
