@@ -3,7 +3,8 @@
 How to switch on payment for Starter, Pro and Business. Do it all in a Stripe **sandbox** (the practice area) first, then
 again in live mode. How it works is in the [knowledge base, section 6](../knowledge-base.md#6-plans-bot-modes-and-limits).
 
-**Not finished.** The tests use a pretend Stripe. Finish "Practise" below before any live key is set.
+**Status, 24 Dec 2026:** everything under "Practise" was checked in a sandbox, except the one item marked "tests only", and
+what real Stripe did differently is fixed. The test clients are deleted, so nobody can buy. Live mode is not set up yet.
 
 ## In Stripe
 
@@ -86,6 +87,7 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 - a refund with no cancellation, and what it does to the plan
 - deleting the client
 - deleting a client whose customer was already deleted in Stripe. It works like any other delete
+- buying again after the customer was deleted in Stripe. A new customer is made. (Tests only.)
 
 Also confirm what the pretend Stripe could only assume: finding a price by its lookup key, listing a customer's payment
 pages, the `bytesfx_client_id` metadata on a `checkout.session.completed` message, the shape of an error reply, and a message

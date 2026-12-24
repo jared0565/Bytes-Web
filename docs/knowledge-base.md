@@ -557,6 +557,8 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
 - Deleting a client closes their payment pages and cancels their subscription first. If that fails, nothing is deleted.
   A payment that still arrives for a deleted client is cancelled, logged as an error and emailed to BytesFX. Refund it in
   Stripe. A delete cancels every subscription of that customer in Stripe, also one for other work.
+- If a customer is deleted in Stripe, their subscription ends there and the client moves to Free. When they next buy or open
+  Stripe's page, the old customer is taken off their record, and buying makes a new one.
 - A message that arrives during a delete is answered 503, so Stripe sends it again. While a client is being deleted, their
   plan can't be changed.
 - A delete writes the "deleted" line of the settings history first. A save still under way then removes what it wrote.
@@ -1109,8 +1111,8 @@ model-catalogue requests mocked. Never point a UI check at production.
 
 The owner's full list, with the detail, is in `HANDOVER.md` section 11. The main points:
 
-- **Payments.** Payment through Stripe is built and switched off (section 6, "Payments"). It has not been tried against
-  Stripe. Plans are set by admins until then.
+- **Payments.** Payment through Stripe is built and was tried in a Stripe sandbox in December 2026 (section 6, "Payments").
+  Nobody can buy yet: live mode is not set up. Plans are set by admins until then.
 - **Test clients.** On 12 Oct 2026 `HANDOVER.md` listed seven test clients to delete with the Delete client button
   (not re-checked here: that needs the live dashboard).
 - **Lead-limit caps.** Paid plans say "unlimited". Caps would be added in `plans.json`; enforcement already reads them.

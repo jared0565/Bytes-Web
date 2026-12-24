@@ -51,6 +51,9 @@ const answer = async (url, init) => {
         return J({ object: 'list', data: Object.values(S.prices).filter(p => keys.includes(p.lookup_key) && p.active) });
     }
     if (method === 'POST' && path === '/customers') return J({ id: `cus_${++S.customers}`, object: 'customer' });
+    if (method === 'GET' && (m = path.match(/^\/customers\/(\w+)$/))) return S.gone.has(m[1]) ? missing('id') : J({ id: m[1], object: 'customer', ...(S.deleted.has(m[1]) && { deleted: true }) });
+    // Nothing new can be made for a customer who was deleted
+    if (method === 'POST' && ['/checkout/sessions', '/billing_portal/sessions'].includes(path) && [S.gone, S.deleted].some(s => s.has(form.customer))) return missing('customer');
     if (method === 'GET' && path === '/subscriptions') {
         if (S.gone.has(u.searchParams.get('customer'))) return missing('customer');
         const all = u.searchParams.get('status') === 'all';
@@ -508,6 +511,36 @@ S.fail = c => c.method === 'GET' && c.path === '/checkout/sessions';
 [st] = await call('admin', 'DELETE', '/api/admin/clients/nocust3', { confirm: 'nocust3' });
 S.fail = null;
 ok('and so is one whose payment pages could not be read', st === 502 && planOf('nocust3') === 'free' && !!cfgOf('nocust3'), st);
+// Deleting a customer in Stripe ends their subscription. This is the moment after, before we hear of it
+const removed = async (id, plan) => { const c = await joined(id); sub(`sub_${id}`, c, plan); await changed(c); S.subs.get(`sub_${id}`).status = 'canceled'; S.deleted.add(c); return c; };
+const cBack = await removed('nocust4', 'pro');
+[st, j] = await buy('nocust4');
+ok('a client whose customer was deleted in Stripe can buy again, as a new customer', st === 200 && !!j.url && planOf('nocust4') === 'free' && !!row('nocust4').customer_id && row('nocust4').customer_id !== cBack, `${st} ${j.error} ${planOf('nocust4')}`);
+sub('sub_new4', row('nocust4').customer_id, 'starter');
+await changed(row('nocust4').customer_id);
+ok('and gets the plan they pay for', planOf('nocust4') === 'starter' && row('nocust4').subscription_id === 'sub_new4', planOf('nocust4'));
+await changed(cBack);
+ok('a late message about the old customer changes nothing', planOf('nocust4') === 'starter' && row('nocust4').subscription_id === 'sub_new4', planOf('nocust4'));
+await removed('nocust5', 'pro');
+const page5 = row('nocust5').checkout_id;
+[st, j] = await call('nocust5', 'POST', '/api/billing/portal', {});
+const after5 = (await call('nocust5', 'GET', '/api/billing'))[1];
+ok('one who opens Stripe\'s page is told there is nothing to manage, and is moved to Free', st === 409 && /no billing to manage/.test(j.error || '') && planOf('nocust5') === 'free', `${st} ${j.error} ${planOf('nocust5')}`);
+ok('their page then offers the plans, not Stripe\'s page', after5.canBuy === true && after5.manage === false, JSON.stringify(after5));
+ok('and their old payment page is closed', S.sessions.get(page5)?.status === 'expired', S.sessions.get(page5)?.status);
+const cTabs = await removed('nocust6', 'pro');
+// Both have heard that the customer is deleted before either takes them off the row
+let heard = 0, bothHeard;
+const bothKnow = new Promise(r => { bothHeard = r; });
+S.gate = async (c) => { if (c.path === `/customers/${cTabs}`) { if (++heard === 2) bothHeard(); await bothKnow; } };
+const tabs = await Promise.all([buy('nocust6'), buy('nocust6')]);
+S.gate = null;
+ok('from two tabs at once, they get one payment page, for the new customer', heard === 2 && tabs.map(t => t[0]).sort().join() === '200,409' && [...S.sessions.values()].filter(s => s.client_reference_id === 'nocust6' && s.status === 'open').length === 1 && row('nocust6').customer_id !== cTabs, JSON.stringify(tabs));
+const cKeep = await joined('nocust7');
+S.gone.add(cKeep);
+const kept7 = [(await buy('nocust7'))[0], (await call('nocust7', 'POST', '/api/billing/portal', {}))[0]];
+S.gone.delete(cKeep);
+ok('a customer Stripe says it never knew stays on the record', kept7.join() === '502,502' && row('nocust7').customer_id === cKeep, kept7.join());
 let crossed = 0;
 // A client deleted while they are buying: whatever the timing, no page is left that could be paid
 for (const [label, path, before] of [['a first purchase, before their customer is made', '/prices', false], ['a first purchase, as the page is made', '/checkout/sessions', false], ['a later purchase, as the page is made', '/checkout/sessions', true]]) {
