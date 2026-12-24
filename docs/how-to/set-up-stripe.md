@@ -85,8 +85,7 @@ With a test client, Stripe's test cards and a test clock, check each of these in
   Stripe's retries run out, even if that is before the date on the cancellation
 - a refund with no cancellation, and what it does to the plan
 - deleting the client
-- deleting a client whose customer was already deleted in Stripe. If Stripe answers with an error, the delete refuses
-  every time, and the code needs a change first
+- deleting a client whose customer was already deleted in Stripe. It works like any other delete
 
 Also confirm what the pretend Stripe could only assume: finding a price by its lookup key, listing a customer's payment
 pages, the `bytesfx_client_id` metadata on a `checkout.session.completed` message, the shape of an error reply, and a message
