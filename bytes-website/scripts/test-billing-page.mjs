@@ -121,7 +121,9 @@ test('a subscription that is not being paid says the plan is off', () => {
 
 test('overdue and cancelled, or with a move booked: both are said', () => {
   let h = html({ ...PRO, status: 'past_due', cancelAt: END });
-  assert.match(text(h), /didn't go through/); assert.match(text(h), /You keep Pro until 22 January 2027, then move to Free/);
+  assert.match(text(h), /didn't go through/);
+  // Stripe ends it when its retries run out, which can be before the date the cancellation is for
+  assert.match(text(h), /You move to Free on 22 January 2027, or sooner if the payment keeps failing/); assert.doesNotMatch(text(h), /keep Pro until/);
   assert.doesNotMatch(text(h), /stay on it/);
   assert.ok(!buttons(h).some(([, p]) => p === 'free'), 'it is cancelled already');
   h = html({ ...PRO, status: 'past_due', next: { plan: 'starter', at: END } });

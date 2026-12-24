@@ -70,7 +70,7 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
     }
     else if (b.byHand) { says = 'BytesFX looks after this plan for you. Contact us to change it.'; action = contact('Contact us'); }
     else if (b.subscribed && !b.manage) { says = 'You have a subscription, but it can\'t be managed here right now. Contact us if you want to change it.'; action = contact('Contact us'); }
-    else if (b.subscribed && b.status === 'past_due' && ends) { alert = true; says = `Your last payment didn't go through, and your plan is cancelled. You keep ${name} until ${day(ends)}, then move to Free.`; action = manage(); }
+    else if (b.subscribed && b.status === 'past_due' && ends) { alert = true; says = `Your last payment didn't go through, and your plan is cancelled. You move to Free on ${day(ends)}, or sooner if the payment keeps failing.`; action = manage(); }
     else if (b.subscribed && b.status === 'past_due') { alert = true; says = `Your last payment didn't go through. You keep ${name} while Stripe tries again. Update your card to stay on it.${b.next ? ` ${moving}` : ''}`; action = manage('Update card', true); }
     else if (b.subscribed && ends && ['unpaid', 'paused'].includes(b.status)) { says = `You're on the Free plan. Your subscription is cancelled and ends on ${day(ends)}.`; action = manage(); }
     else if (b.subscribed && b.status === 'unpaid') { alert = true; says = 'Your last payment didn\'t go through, so you\'re on the Free plan. Pay the open invoice to get your plan back.'; action = manage('Pay the invoice', true) + stop; }

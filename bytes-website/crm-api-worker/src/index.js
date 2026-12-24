@@ -1866,7 +1866,7 @@ async function tellNews(env, saved, sub, sure) {
             if (sub.status === 'past_due') add(again('failed'), 'Payment failed: {who}', saved.plan ? `They keep ${plan} while Stripe tries again.` : 'They get no plan until it is paid.', 'Their dashboard asks them to update their card.');
             if (!paid) add(again('stopped'), 'Plan switched off: {who}', sub.status === 'paused' ? 'Their subscription is paused.' : 'Their payment failed and Stripe has stopped trying.', 'They are on the Free plan until it is paid.');
         }
-        if (now.cancel && now.cancel !== was.cancel) add(again('cancel'), 'Subscription cancelled: {who}', `It ends on ${dayOf(now.cancel)}. They move to Free then, unless they renew before.`);
+        if (now.cancel && now.cancel !== was.cancel) add(again('cancel'), 'Subscription cancelled: {who}', `It ends on ${dayOf(now.cancel)}${sub.status === 'past_due' ? ', or sooner if the overdue payment keeps failing' : ''}. They move to Free then, unless they renew before.`);
         if (was.cancel && !now.cancel) add(again('stays'), 'Staying after all: {who}', 'They took back their cancellation.');
     }
     try {
