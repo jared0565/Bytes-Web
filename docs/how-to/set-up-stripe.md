@@ -81,7 +81,8 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 - signing out while on Stripe's page, then coming back
 - a failed payment, then a paid one
 - a failed payment that is never paid: the plan goes to Free, and "See past invoices" has nothing left to pay
-- cancelling, also with a payment overdue, and renewing before the month ends
+- cancelling, also with a payment overdue, and renewing before the month ends. With a payment overdue, the plan ends when
+  Stripe's retries run out, even if that is before the date on the cancellation
 - a refund with no cancellation, and what it does to the plan
 - deleting the client
 - deleting a client whose customer was already deleted in Stripe. If Stripe answers with an error, the delete refuses

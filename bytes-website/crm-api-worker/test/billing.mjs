@@ -1216,7 +1216,7 @@ await part('what BytesFX is told', async () => {
     s.items.data[0].price = S.prices.business; m = await say1();
     ok('a move is told, from what to what', m.length === 1 && /Starter to Business/.test(m[0].html + m[0].subject), JSON.stringify(m));
     s.cancel_at_period_end = true; m = await say1();
-    ok('a cancellation is told, with its date', m.length === 1 && /cancelled/i.test(m[0].subject) && /202\d/.test(m[0].html), JSON.stringify(m));
+    ok('a cancellation is told, with its date', m.length === 1 && /cancelled/i.test(m[0].subject) && /ends on \d+ \w+ 20\d\d\. They move/.test(m[0].html), JSON.stringify(m));
     m = await say1();
     ok('once', m.length === 0, m.length);
     s.cancel_at_period_end = false; m = await say1();
@@ -1225,6 +1225,9 @@ await part('what BytesFX is told', async () => {
     ok('a failed payment is told', m.length === 1 && /payment failed/i.test(m[0].subject), JSON.stringify(m));
     m = [...await say1(), ...await say1()]; await check(); m.push(...await mailed('tell1'));
     ok('once, not at every try', m.length === 0, JSON.stringify(m));
+    s.cancel_at_period_end = true; m = await say1();
+    ok('a cancellation with a payment overdue can end sooner than its date', m.length === 1 && /ends on \d+ \w+ 20\d\d, or sooner if the overdue payment keeps failing/.test(m[0].html), JSON.stringify(m));
+    s.cancel_at_period_end = false; await say1();
     s.status = 'active'; m = await say1();
     ok('and that it was paid after all', m.length === 1 && /paid/i.test(m[0].subject), JSON.stringify(m));
     s.status = 'unpaid'; m = await say1();
