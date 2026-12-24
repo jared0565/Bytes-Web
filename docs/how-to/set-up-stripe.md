@@ -20,19 +20,21 @@ again in live mode. How it works is in the [knowledge base, section 6](../knowle
 
    Give all three the same "Include tax in price" setting. Its default can differ from one form to the next.
 
-2. **Public details.** Set the address of the terms of service. The payment page asks clients to accept them, and Stripe
-   refuses to open it without an address.
+2. **Public details.** Set the addresses of the terms of service and the privacy policy. The payment page asks clients to
+   accept the terms, and Stripe refuses to open it without that address. Stripe's pages link to the policy.
 3. **Customer portal.** Let clients update their card, see invoices, switch between the three prices, and cancel **at the
    end of the billing period**. Charge the difference for a move up straight away. Schedule a move down for the end of
    the billing period. Switch **Pause** off: it can start switched on.
 4. **Failed payments.** Retry for two weeks (the setting can start at three), then **cancel the subscription**. Switch on
    Stripe's own emails for failed card payments and expiring cards. For updating a card, choose "Link to a Stripe-hosted page".
+   Leave invoices as they are when every retry fails. Marking them uncollectible still lets the client pay. The code voids
+   them instead, once the subscription has ended.
 5. **Webhook endpoint.** `https://crm-api.bmorris0565.workers.dev/api/webhooks/stripe`, with these events:
    `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, and `customer.subscription.` followed by
    `created`, `updated`, `deleted`, `paused` and `resumed`. Choose the **Snapshot** payload style, and the API version in
    `src/stripe.js` (`API_VERSION`): the form starts on the account's own version, which can be years old.
 6. **A secret key with custom permissions** (Stripe used to call it a restricted key): write for Customers, Checkout Sessions,
-   Customer Portal and Subscriptions, read for Prices. Nothing else, and nothing under "In connected accounts".
+   Customer Portal, Subscriptions and Invoices, read for Prices. Nothing else, and nothing under "In connected accounts".
    Subscriptions covers the schedules that booked moves are kept on.
 
 ## In Cloudflare
@@ -78,7 +80,7 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 - buying in the trial: the payment page asks for the money that day
 - signing out while on Stripe's page, then coming back
 - a failed payment, then a paid one
-- a failed payment that is never paid
+- a failed payment that is never paid: the plan goes to Free, and "See past invoices" has nothing left to pay
 - cancelling, also with a payment overdue, and renewing before the month ends
 - a refund with no cancellation, and what it does to the plan
 - deleting the client

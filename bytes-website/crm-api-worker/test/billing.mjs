@@ -14,7 +14,7 @@ const price = (plan, amount, over = {}) => ({
     id: `price_${plan}`, object: 'price', lookup_key: `bytesfx_${plan}_monthly`, unit_amount: amount, currency: 'usd', active: true,
     type: 'recurring', recurring: { interval: 'month', interval_count: 1 }, metadata: { plan }, livemode: true, ...over,
 });
-const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set(), answers: new Map(), schedules: new Map(), mails: [], mailDown: false, mailGate: null };
+const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set(), answers: new Map(), schedules: new Map(), invoices: new Map(), mails: [], mailDown: false, mailGate: null };
 const resetPrices = () => { S.prices = { starter: price('starter', 2900), pro: price('pro', 7900), business: price('business', 14900) }; };
 resetPrices();
 const sub = (id, customer, plan, status = 'active') => S.subs.set(id, {
@@ -82,6 +82,22 @@ const answer = async (url, init) => {
         }
         return J(s);
     }
+    if (method === 'GET' && path === '/invoices') {
+        const unknown = [...u.searchParams.keys()].find(k => !['subscription', 'customer', 'status', 'limit'].includes(k));
+        if (unknown) return J({ error: { type: 'invalid_request_error', message: 'not taken', param: unknown } }, 400);
+        const q = (k) => u.searchParams.get(k), is = (i, k) => !q(k) || i[k] === q(k);
+        const data = [...S.invoices.values()].filter(i => is(i, 'subscription') && is(i, 'customer') && is(i, 'status')).slice(0, Number(q('limit') || 10));
+        return J({ object: 'list', data: data.map(({ subscription, ...i }) => i), has_more: false }); // it names its subscription elsewhere
+    }
+    if ((m = path.match(/^\/invoices\/(\w+)(\/void)?$/)) && method === (m[2] ? 'POST' : 'GET')) {
+        const i = S.invoices.get(m[1]);
+        if (!i) return missing('invoice');
+        if (m[2]) {
+            if (!UNPAID.includes(i.status)) return J({ error: { type: 'invalid_request_error', message: 'only open or uncollectible' } }, 400);
+            i.status = 'void';
+        }
+        return J(i);
+    }
     // Read apart from the subscription: a key that may not read it answers 403
     if (method === 'GET' && (m = path.match(/^\/subscription_schedules\/(\w+)$/))) return S.schedules.has(m[1]) ? J(S.schedules.get(m[1])) : J({ error: { type: 'invalid_request_error', message: 'no permission' } }, 403);
     if (method === 'POST' && path === '/billing_portal/sessions' && S.portal?.(form)) return J({ error: { type: 'invalid_request_error', message: 'not allowed here' } }, 400);
@@ -92,6 +108,9 @@ const answer = async (url, init) => {
 // payment_method_types, which was removed in 2026-09-30.endive
 const PAGE_TAKES = new Set(['mode', 'customer', 'client_reference_id', 'metadata', 'line_items', 'subscription_data', 'expires_at', 'adaptive_pricing',
     'allowed_payment_method_types', 'consent_collection', 'success_url', 'cancel_url']);
+// The only ones that Stripe can void
+const UNPAID = ['open', 'uncollectible'];
+const bill1 = (id, subscription, status = 'open', billing_reason = 'subscription_cycle') => S.invoices.set(id, { id, object: 'invoice', customer: S.subs.get(subscription).customer, subscription, status, billing_reason });
 const made = (method, path) => S.calls.filter(c => c.method === method && c.path === path);
 const states = () => JSON.stringify([...S.sessions.values()].map(s => s.status));
 
@@ -1399,6 +1418,46 @@ await part('notices that must not be lost or mislead', async () => {
     onRun = async (sql) => { if (/^INSERT INTO crm_settings/.test(sql)) { onRun = null; S.subs.get('sub_race').status = 'canceled'; await changed(c6); } };
     await setPlan('race1', { extendTrialDays: 7 }); onRun = null;
     ok('trial days added as a plan ends still switch AI replies on', planOf('race1') === 'free' && cfgOf('race1').mode === 'ai', planOf('race1') + ' ' + cfgOf('race1').mode);
+});
+await part('the last bill of a plan that ended', async () => {
+    const is = (...ids) => ids.map(id => S.invoices.get(id).status).join();
+    const c = await joined('last1'); sub('sub_last', c, 'pro'); const s = S.subs.get('sub_last'); await changed(c); await mailed('last1');
+    other('sub_lastx', c, { status: 'canceled' });
+    bill1('in_open', 'sub_last'); bill1('in_given', 'sub_last', 'uncollectible'); bill1('in_up', 'sub_last', 'open', 'subscription_update');
+    bill1('in_paid', 'sub_last', 'paid'); bill1('in_draft', 'sub_last', 'draft'); bill1('in_hand', 'sub_last', 'open', 'manual'); bill1('in_work', 'sub_lastx');
+    for (const status of ['past_due', 'unpaid', 'paused', 'active']) { s.status = status; await changed(c); }
+    s.cancel_at_period_end = true; await changed(c); await check();
+    ok('no bill is touched while the subscription can go on', is('in_open', 'in_given', 'in_up') === 'open,uncollectible,open', is('in_open', 'in_given', 'in_up'));
+    await mailed('last1'); s.status = 'canceled'; s.cancellation_details = { reason: 'payment_failed' };
+    const all = await Promise.all([changed(c), hook('customer.subscription.deleted', { customer: c }), changed(c)]);
+    ok('once it has ended, its unpaid bills are cancelled', planOf('last1') === 'free' && is('in_open', 'in_given', 'in_up') === 'void,void,void', planOf('last1') + ' ' + is('in_open', 'in_given', 'in_up'));
+    ok('a paid one, a draft, one made by hand and one for other work are not', is('in_paid', 'in_draft', 'in_hand', 'in_work') === 'paid,draft,open,open', is('in_paid', 'in_draft', 'in_hand', 'in_work'));
+    let m = await mailed('last1');
+    ok('messages that arrive together do it without a false alarm', all.every(x => x === 200) && m.length === 1 && /ended/i.test(m[0].subject), all + JSON.stringify(m.map(x => x.subject)));
+    ok('and the email about the end says what becomes of the bill', /unpaid bill/i.test(m[0]?.html || ''), m[0]?.html);
+
+    for (const [id, what, method, path] of [['last2', 'reading', 'GET', /^\/invoices$/], ['last3', 'cancelling', 'POST', /^\/invoices\/\w+\/void$/]]) {
+        const c = await joined(id); sub('sub_' + id, c, 'pro'); await changed(c); await mailed(id);
+        bill1('in_' + id, 'sub_' + id); S.subs.get('sub_' + id).status = 'canceled';
+        S.fail = x => x.method === method && path.test(x.path);
+        const answered = [await changed(c), await changed(c)]; m = await mailed(id);
+        ok(`a fault in ${what} the bill never holds up the plan`, answered.join() === '200,200' && planOf(id) === 'free' && is('in_' + id) === 'open', answered + ' ' + planOf(id));
+        ok('BytesFX is told once, with what to do', m.filter(x => /needs a look/.test(x.subject) && /Void/.test(x.html) && /Invoices/.test(x.html)).length === 1 && m.length === 2, JSON.stringify(m));
+        S.fail = null; await check();
+        ok('and the next daily check does it', is('in_' + id) === 'void', is('in_' + id));
+    }
+
+    const c4 = await joined('last4'); sub('sub_last4', c4, 'pro'); await changed(c4); await mailed('last4');
+    bill1('in_last4', 'sub_last4'); S.subs.get('sub_last4').status = 'canceled';
+    S.gate = async x => { if (x.path === '/invoices/in_last4/void') S.invoices.get('in_last4').status = 'paid'; };
+    await changed(c4); S.gate = null; m = await mailed('last4');
+    ok('one that is paid at that very moment is left, and is no fault', is('in_last4') === 'paid' && m.length === 1, JSON.stringify(m));
+
+    const c5 = await joined('last5'); sub('sub_last5', c5, 'pro'); await changed(c5);
+    bill1('in_last5', 'sub_last5'); S.subs.get('sub_last5').status = 'canceled'; S.fail = x => /\/void$/.test(x.path); await changed(c5); S.fail = null;
+    sub('sub_again5', c5, 'starter'); await changed(c5); S.subs.get('sub_again5').status = 'past_due'; bill1('in_again5', 'sub_again5'); other('sub_work5', c5, { status: 'canceled' }); bill1('in_work5', 'sub_work5');
+    await changed(c5); await check();
+    ok('one that is left over when they buy again is still cancelled by the daily check, and only that one', planOf('last5') === 'starter' && row('last5').subscription_id === 'sub_again5' && is('in_last5', 'in_again5', 'in_work5') === 'void,open,open', is('in_last5', 'in_again5', 'in_work5'));
 });
 await part('only what changed is told', async () => {
     const c = await joined('only1'); sub('sub_only', c, 'pro'); const s = S.subs.get('sub_only');
