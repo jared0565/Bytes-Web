@@ -1006,7 +1006,7 @@ the login setup page and authenticator apps. The old name was replaced on 11 Oct
   - `client_id` is `default` for BytesFX, `''` when the caller named no client, and `(deleted)` for deleted clients: deleting
     a client moves its rows there (`unnameAiCosts` in crm-api), so a month's total stays right with no client's name on it.
   - The table holds numbers only: no words from a chat or an email, and nothing about a visitor. Days are UTC.
-  - Nothing limits or stops spending. The AI companies' own bills are the exact figure.
+  - This only reports costs: it changes no limit. The AI companies' own bills are the exact figure.
 - **Client Chatbot page:** install code and websites, behaviour (read-only), services, campaigns and sales follow-up
   (with Proof and offers), and the email sender.
 - **No email sender yet** (since 2 Nov 2026). There is no shared agency sender, so a client without their own sends

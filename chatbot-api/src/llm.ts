@@ -183,7 +183,7 @@ async function callAnthropic(env: LlmEnv, model: string, effort: Effort | null, 
 	// for a few categories), and the top-level numbers are only those of the attempt that answered.
 	const hops = (response.usage?.iterations || []).flatMap((h) => (h.type === 'message' || h.type === 'fallback_message' ? [h] : []));
 	for (const h of hops.length ? hops : [{ ...response.usage, model: response.model }]) {
-		const ran = h.model || model;
+		const ran = String(h.model || model).replace(/-\d{8}$/, ''); // some answers name the model with its date
 		if (h.output_tokens !== 0) spent(env, ran, count(h.input_tokens, h.cache_read_input_tokens, h.cache_creation_input_tokens), count(h.output_tokens), ran === model ? price : findModel(ran));
 	}
 	if (response.stop_reason === 'refusal') throw new Error(`Anthropic refusal (${response.stop_details?.category ?? 'unknown'})`);
