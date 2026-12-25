@@ -17,6 +17,7 @@ import { makeDomainList } from './domain-list.js';
 import { makeProposalEdits } from './proposal-edits.js';
 import { upgradeTarget } from './upgrade-links.js';
 import { makeAiCosts } from './ai-costs.js';
+import { makeFindPerson } from './find-person.js';
 import { makeBillingPage, keepBillingReturn } from './billing-page.js';
 
 Object.assign(window, {
@@ -24,5 +25,5 @@ Object.assign(window, {
     CB_MODE_NOTES, CB_MODE_NOTES_MODEL_HIDDEN, cbModeNote, makeSigninLink, makeSiteForm, makeClientForms,
     makeClientEditor, makeDeviceForget, makeAccountPage, makeCodesPanel, wireAvatarMenu, setRecoveryInput, takeAfterSigninView,
     makeResetRequest, makeResetDecision, wireLimitNotes, clearLimitNotes, wireCodeBoxes,
-    makeCampaignWindow, makeDomainList, makeProposalEdits, upgradeTarget, makeBillingPage, keepBillingReturn, makeAiCosts,
+    makeCampaignWindow, makeDomainList, makeProposalEdits, upgradeTarget, makeBillingPage, keepBillingReturn, makeAiCosts, makeFindPerson,
 });

@@ -3,6 +3,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { routePath } from 'hono/route';
 import { AuthProvider } from './auth.js';
+import { MARKS_TABLE, MARK_LIFE_MS, emailMark, chatMark, holdsOther, hasAddress } from './deletion-mark.js';
 import PostalMime from 'postal-mime';
 // The public list of shared endings ("co.uk", "github.io"), for the website-rule check
 import { getPublicSuffix, getDomain } from 'tldts';
@@ -369,6 +370,18 @@ async function addColumn(env, table, column, type) {
     if (await there()) return;
     try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).run(); }
     catch (err) { if (!(await there())) throw err; }
+}
+// chatbot-api adds these columns to its chat log and to leads. This worker reads them too, and must not depend on which of the two
+// ran first. A row flagged 'deleted' is what a deleted chat leaves for the day: no text and no chat id, only what the
+// daily message limits count. Nothing that shows or counts chats for people may include it: NOT_DELETED.
+const NOT_DELETED = "flag IS NOT 'deleted'"; // most rows of a scripted bot have no flag at all
+let chatsReady = false;
+async function ensureChats(env) {
+    if (chatsReady) return;
+    for (const column of ['session_id', 'flag', 'visitor']) await addColumn(env, 'chat_logs', column, 'TEXT');
+    await addColumn(env, 'leads', 'session_id', 'TEXT');
+    await env.DB.prepare(MARKS_TABLE).run();
+    chatsReady = true;
 }
 let planMarkReady = false;
 async function ensurePlanMark(env) {
@@ -1353,9 +1366,10 @@ app.get('/api/chatbot/status', requireAuth, async (c) => {
     if (!clientId) return c.json({ error: 'No client is linked to this account' }, 403);
     const since = Date.now() - 7 * 86400000;
     try {
+        await ensureChats(c.env);
         const [last, msgs, leads, mail, cfgRaw] = await Promise.all([
-            c.env.DB.prepare('SELECT MAX(timestamp) AS t FROM chat_logs WHERE client_id = ?').bind(clientId).first(),
-            c.env.DB.prepare('SELECT COUNT(*) AS n FROM chat_logs WHERE client_id = ? AND timestamp >= ?').bind(clientId, since).first(),
+            c.env.DB.prepare('SELECT MAX(timestamp) AS t FROM chat_logs WHERE client_id = ? AND ' + NOT_DELETED).bind(clientId).first(),
+            c.env.DB.prepare('SELECT COUNT(*) AS n FROM chat_logs WHERE client_id = ? AND timestamp >= ? AND ' + NOT_DELETED).bind(clientId, since).first(),
             c.env.DB.prepare('SELECT COUNT(*) AS n FROM leads WHERE client_id = ? AND timestamp >= ?').bind(clientId, since).first(),
             getMailSettings(c.env, clientId),
             c.env.CLIENT_SETTINGS.get(`client:${clientId}`),
@@ -1523,10 +1537,11 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
     if ((c.get('user') || {}).role !== 'admin') return c.json({ error: 'Admins only' }, 403);
     const now = Date.now(), d30 = now - 30 * DAY_MS;
     try {
+        await ensureChats(c.env);
         const [settings, leadStats, chatStats, kvList, ownerList] = await Promise.all([
             c.env.DB.prepare('SELECT client_id, plan, trial_started_at, trial_ends_at, default_campaign_mode, auto_approve_campaigns FROM crm_settings').all(),
             c.env.DB.prepare('SELECT client_id, COUNT(*) AS total, SUM(CASE WHEN timestamp >= ? THEN 1 ELSE 0 END) AS recent, MAX(timestamp) AS last FROM leads GROUP BY client_id').bind(d30).all(),
-            c.env.DB.prepare('SELECT client_id, COUNT(*) AS total, SUM(CASE WHEN timestamp >= ? THEN 1 ELSE 0 END) AS recent, MAX(timestamp) AS last FROM chat_logs GROUP BY client_id').bind(d30).all(),
+            c.env.DB.prepare('SELECT client_id, COUNT(*) AS total, SUM(CASE WHEN timestamp >= ? THEN 1 ELSE 0 END) AS recent, MAX(timestamp) AS last FROM chat_logs WHERE ' + NOT_DELETED + ' GROUP BY client_id').bind(d30).all(),
             c.env.CLIENT_SETTINGS.list({ prefix: 'client:', limit: 1000 }),
             c.env.OAUTH_TOKENS.list({ prefix: 'email_client:', limit: 1000 }),
         ]);
@@ -3534,7 +3549,9 @@ app.post('/api/webhooks/new-lead', async (c) => {
         if (lead?.email) {
             c.executionCtx.waitUntil((async () => {
                 const { subject, html } = verificationEmail(c.env, lead.name, verificationToken, false);
-                const result = await sendMail(await getMailSettings(c.env, lead.client_id), lead.email, subject, html);
+                const mail = await getMailSettings(c.env, lead.client_id);
+                if (await leadGone(c.env, leadId)) return;
+                const result = await sendMail(mail, lead.email, subject, html);
                 if (!result.ok) console.warn(`[Mail] Verification email to lead ${leadId} not sent: ${result.error}`);
             })().catch(e => console.error('[Mail] Verification send error:', e)));
         }
@@ -3573,36 +3590,175 @@ app.put('/api/leads/:id/stage', requireAuth, async (c) => {
     }
 });
 
-// Delete a lead, its email sequence and its email conversation (e.g. a data-deletion request). Owner or admin only.
+// ─── Deleting a person ───────────────────────────────────────────────────────
+// A deletion leaves a mark for a few hours (deletion-mark.js), and everything that saves or sends for a lead looks the
+// lead up again first (leadGone, LEAD_THERE): an answer, an email or a campaign may be half-way when it is pressed.
+const leadGone = async (env, id) => !(await env.DB.prepare('SELECT 1 AS n FROM leads WHERE id = ?').bind(id).first());
+const LEAD_THERE = 'WHERE EXISTS (SELECT 1 FROM leads WHERE id = ?)'; // for INSERT ... SELECT: nothing is stored for a lead that has gone
+const setMark = (env, clientId, mark) => env.DB.prepare('INSERT INTO deletion_marks (client_id, mark, at) VALUES (?, ?, ?) ON CONFLICT (client_id, mark) DO UPDATE SET at = excluded.at').bind(clientId, mark, Date.now());
+// One chat, by the client and the chat's id together. Rows from today are emptied, not removed: the daily message
+// limits count them, and deleting a chat must not hand out more AI replies. The hourly job removes them the next day.
+function deleteChat(env, clientId, sessionId) {
+    const day = Date.now() - Date.now() % DAY_MS; // midnight, UTC
+    return [
+        setMark(env, clientId, chatMark(sessionId)),
+        env.DB.prepare('DELETE FROM chat_logs WHERE client_id = ? AND session_id = ? AND timestamp < ?').bind(clientId, sessionId, day),
+        env.DB.prepare("UPDATE chat_logs SET user_message = '', bot_response = '', session_id = NULL, flag = 'deleted' WHERE client_id = ? AND session_id = ?").bind(clientId, sessionId),
+    ];
+}
+
+// Delete a lead with its emails, files and chat (e.g. a data-deletion request). Owner or admin only. The chat goes only
+// with ?chat=1, which the dashboard sends once its question names the chat.
 app.delete('/api/leads/:id', requireAuth, async (c) => {
     const leadId = parseInt(c.req.param('id'), 10);
     if (!leadId) return c.json({ error: 'Invalid lead ID' }, 400);
     const user = c.get('user') || {};
+    let lead, chat = 'none', why;
     try {
-        const lead = await c.env.DB.prepare('SELECT id, client_id FROM leads WHERE id = ?').bind(leadId).first();
+        lead = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(leadId).first();
         if (!lead || (user.role !== 'admin' && lead.client_id !== user.clientId)) return c.json({ error: 'Lead not found' }, 404);
         await ensureSales(c.env);
+        await ensureChats(c.env);
+        const email = String(lead.email || '').trim().toLowerCase();
+        // The files first: they take a while, and the check of the chat must be the last thing before the deletion
         while (await deleteLeadFiles(c.env, 'lead_id = ?', [leadId])) { /* in batches of 200 */ }
+        if (lead.session_id) {
+            const { results: said } = await c.env.DB.prepare('SELECT user_message FROM chat_logs WHERE client_id = ? AND session_id = ?').bind(lead.client_id, lead.session_id).all();
+            // Another address typed by the visitor may be another person's, on the same screen. The bot's own words don't count
+            if (said.some(m => holdsOther(m.user_message, email))) { chat = 'kept'; why = 'other-address'; }
+            else if (said.length) chat = c.req.query('chat') === '1' ? 'deleted' : 'kept';
+        }
         await c.env.DB.batch([
+            ...(email ? [setMark(c.env, lead.client_id, await emailMark(c.env.WEBHOOK_SECRET, lead.client_id, email))] : []),
+            // A chat that stays is marked too: nothing typed in it so far may bring the person back
+            ...(chat === 'deleted' ? deleteChat(c.env, lead.client_id, lead.session_id) : lead.session_id ? [setMark(c.env, lead.client_id, chatMark(lead.session_id))] : []),
             c.env.DB.prepare('DELETE FROM email_sequences WHERE lead_id = ?').bind(leadId),
             c.env.DB.prepare('DELETE FROM lead_messages WHERE lead_id = ?').bind(leadId),
             c.env.DB.prepare('DELETE FROM leads WHERE id = ?').bind(leadId),
         ]);
-        return c.json({ success: true });
     } catch (err) {
         console.error('[Leads] Delete error:', err);
         return c.json({ error: 'Failed to delete lead' }, 500);
     }
+    // What else holds the address. It is deleted only when somebody chooses it (Find a person)
+    let otherLeads = null, otherChats = null, near; // null: could not be counted
+    try {
+        const { leads, chats } = lead.email ? await findPerson(c.env, lead.client_id, lead.email) : { leads: [], chats: [] }, holds = (l) => l.filter(x => !x.near && !x.byChat).length;
+        [otherLeads, otherChats, near] = [holds(leads), holds(chats), [...leads, ...chats].filter(x => x.near).length];
+    }
+    catch (err) { console.error('[Leads] Others not counted:', err); }
+    return c.json({ success: true, chat, why, otherLeads, otherChats, near });
 });
+
+// Every lead and chat of one client that holds exactly this address. The database narrows them down (instr: LIKE has a
+// length limit there), then whole addresses are compared here. `own`: the address is the lead's own, not one that is
+// only mentioned in it, its emails or its files. `byChat`: a chat on the list made this lead, under another address (a typing
+// mistake that was put right). `near`: only something close to the address (joann@ for ann@, or a space missing after
+// it), so perhaps somebody else. Those come last, and nothing counts them as holding the address.
+const FIND_MAX = 100;
+async function findPerson(env, clientId, address) {
+    const email = String(address).trim().toLowerCase();
+    await ensureSales(env);
+    await ensureChats(env);
+    const together = (columns) => columns.map(x => `COALESCE(${x}, '')`).join(" || ' ' || ");
+    const holds = (...columns) => `instr(lower(${together(columns)}), ?) > 0`;
+    const all = async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results || [];
+    const LEAD = ['email', 'name', 'service', 'budget', 'summary', 'brief', 'proposal', 'next_best_action', 'lost_reason', 'deal_value'];
+    // What is kept for a lead in other tables: its emails, its campaign and the names of its files
+    const PARTS = { lead_messages: ['from_addr', 'to_addr', 'subject', 'body'], email_sequences: ['subject', 'body'], lead_files: ['name'] };
+    const parts = Object.entries(PARTS).map(([table, columns]) => `SELECT lead_id, ${together(columns)} AS held FROM ${table} WHERE client_id = ? AND ${holds(...columns)}`).join(' UNION ALL ');
+    const partArgs = Object.keys(PARTS).flatMap(() => [clientId, email]);
+    const [leadRows, partRows, chatRows] = await Promise.all([
+        all(`SELECT * FROM leads WHERE client_id = ? AND (${holds(...LEAD)} OR id IN (SELECT lead_id FROM (${parts}))) ORDER BY timestamp DESC`, clientId, email, ...partArgs),
+        all(parts, ...partArgs),
+        // Whole chats. A message from before chats had ids stands alone, under its own number
+        all(`SELECT id, session_id, user_message, bot_response, timestamp FROM chat_logs WHERE client_id = ? AND ${NOT_DELETED} AND (${holds('user_message', 'bot_response')}
+            OR session_id IN (SELECT session_id FROM chat_logs WHERE client_id = ? AND ${holds('user_message', 'bot_response')})) ORDER BY id`, clientId, email, clientId, email),
+    ]);
+    const inPart = new Set(partRows.filter(x => hasAddress(x.held, email)).map(x => x.lead_id));
+    const inLead = (l) => LEAD.some(k => hasAddress(String(l[k] ?? '').replace(/\\[nrt]/g, ' '), email)); // a brief and a proposal are JSON: a new line is \n there
+    const show = (l, more) => ({ id: l.id, name: l.name, email: l.email, service: l.service, summary: l.summary, timestamp: l.timestamp, hasChat: !!l.session_id, own: false, ...more });
+    const leads = leadRows.map(l => { const own = String(l.email || '').trim().toLowerCase() === email; return show(l, { own, near: !own && !inPart.has(l.id) && !inLead(l) }); });
+    const chats = new Map();
+    for (const m of chatRows) {
+        const id = m.session_id || `row:${m.id}`;
+        if (!chats.has(id)) chats.set(id, { id, start: m.timestamp, end: m.timestamp, messages: [], found: false });
+        const chat = chats.get(id);
+        chat.end = m.timestamp;
+        chat.found ||= hasAddress(m.user_message, email) || hasAddress(m.bot_response, email);
+        chat.messages.push({ t: m.timestamp, user: m.user_message || '', bot: m.bot_response || '' });
+    }
+    const madeBy = new Map((await all('SELECT id, name, email, service, summary, timestamp, session_id FROM leads WHERE client_id = ? AND session_id IS NOT NULL', clientId)).map(l => [l.session_id, l]));
+    for (const id of chats.keys()) { const l = madeBy.get(id); if (l && !leads.some(x => x.id === l.id)) leads.push(show(l, { byChat: true, near: !chats.get(id).found })); }
+    const nearLast = (a, b) => a.near - b.near;
+    return {
+        leads: leads.sort(nearLast),
+        chats: [...chats.values()].sort((a, b) => b.end - a.end).map(({ found, ...x }) => ({ ...x, near: !found, leadId: madeBy.get(x.id)?.id || null })).sort(nearLast),
+    };
+}
+// Whose chats and leads a search or a deletion is about: a client's own, or the one client an admin names
+const personScope = (c, asked) => { const user = c.get('user') || {}; return user.role === 'admin' ? String(asked || '').trim() : user.clientId || ''; };
+
+// POST, not GET: the address must not end up in a web address
+app.post('/api/people/find', requireAuth, async (c) => {
+    let body; try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const email = typeof body?.email === 'string' ? body.email.trim() : '';
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return c.json({ error: 'Type the whole email address.' }, 400);
+    const clientId = personScope(c, body.clientId);
+    if (!clientId) return c.json({ error: 'Choose a client first.' }, 400);
+    try {
+        const { leads, chats } = await findPerson(c.env, clientId, email);
+        return c.json({ leads: leads.slice(0, FIND_MAX), chats: chats.slice(0, FIND_MAX), more: leads.length > FIND_MAX || chats.length > FIND_MAX });
+    } catch (err) {
+        console.error('[Find a person] Error:', err);
+        return c.json({ error: 'The search failed. Try again.' }, 500);
+    }
+});
+
+// Deletes one chat chosen in Find a person. Its lead, if it made one, is a deletion of its own. `messages` is how many the
+// person was shown: a chat that has grown since then may hold somebody else's words by now, so it is shown again first.
+app.delete('/api/chats/:id', requireAuth, async (c) => {
+    const id = c.req.param('id'), clientId = personScope(c, c.req.query('clientId'));
+    if (!clientId) return c.json({ error: 'Choose a client first.' }, 400);
+    try {
+        await ensureChats(c.env);
+        const row = /^row:(\d{1,15})$/.exec(id)?.[1], one = row ? ['id = ? AND session_id IS NULL', Number(row)] : ['session_id = ?', id];
+        const { n } = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM chat_logs WHERE client_id = ? AND ${one[0]} AND ${NOT_DELETED}`).bind(clientId, one[1]).first();
+        if (!n) return c.json({ error: 'Chat not found' }, 404);
+        if (n !== Number(c.req.query('messages'))) return c.json({ error: 'This chat has new messages. Read them first.' }, 409);
+        if (row) await c.env.DB.prepare(`DELETE FROM chat_logs WHERE client_id = ? AND ${one[0]}`).bind(clientId, one[1]).run();
+        else await c.env.DB.batch(deleteChat(c.env, clientId, id));
+        return c.json({ success: true });
+    } catch (err) {
+        console.error('[Chats] Delete error:', err);
+        return c.json({ error: 'Failed to delete the chat' }, 500);
+    }
+});
+
+// Every hour: what deletions leave behind for a while. Emptied chat rows count towards their own day's limits only.
+async function cleanupDeleted(env) {
+    await ensureSales(env);
+    await ensureChats(env);
+    // So that this doesn't read the whole chat log every hour
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_chat_logs_deleted ON chat_logs (timestamp) WHERE flag = 'deleted'").run();
+    await env.DB.batch([
+        env.DB.prepare("DELETE FROM chat_logs WHERE flag = 'deleted' AND timestamp < ?").bind(Date.now() - Date.now() % DAY_MS),
+        env.DB.prepare('DELETE FROM deletion_marks WHERE at < ?').bind(Date.now() - MARK_LIFE_MS),
+        // Emails and tasks stored for a lead at the very moment it was deleted
+        env.DB.prepare('DELETE FROM email_sequences WHERE lead_id NOT IN (SELECT id FROM leads)'),
+        env.DB.prepare('DELETE FROM lead_messages WHERE lead_id NOT IN (SELECT id FROM leads)'),
+    ]);
+}
 
 // Chat logs (read-only)
 app.get('/api/logs', requireAuth, async (c) => {
     try {
         // Admins see every client's logs; others only their own (was unscoped for everyone)
         const user = c.get('user') || {};
+        await ensureChats(c.env);
         const { results } = user.role === 'admin'
-            ? await c.env.DB.prepare('SELECT * FROM chat_logs ORDER BY timestamp DESC LIMIT 200').all()
-            : await c.env.DB.prepare('SELECT * FROM chat_logs WHERE client_id = ? ORDER BY timestamp DESC LIMIT 200').bind(user.clientId || '').all();
+            ? await c.env.DB.prepare('SELECT * FROM chat_logs WHERE ' + NOT_DELETED + ' ORDER BY timestamp DESC LIMIT 200').all()
+            : await c.env.DB.prepare('SELECT * FROM chat_logs WHERE client_id = ? AND ' + NOT_DELETED + ' ORDER BY timestamp DESC LIMIT 200').bind(user.clientId || '').all();
         // chatbot-api stores a scrambled visitor id with each message for its per-visitor limits: it stays on the server
         return c.json((results || []).map(({ visitor, ...row }) => row));
     } catch (err) {
@@ -3637,11 +3793,12 @@ app.get('/api/conversations', requireAuth, async (c) => {
     const where = ['timestamp >= ?', 'timestamp <= ?'], args = [from - SESSION_GAP_MS, to + SESSION_GAP_MS];
     if (clientFilter) { where.push('client_id = ?'); args.push(clientFilter); }
     try {
+        await ensureChats(c.env);
         const [logsRes, leadsRes, clientsRes] = await Promise.all([
             // Newest first so a capped read drops the oldest messages, not whole clients later in the alphabet
-            c.env.DB.prepare(`SELECT id, client_id, user_message, bot_response, timestamp FROM chat_logs WHERE ${where.join(' AND ')} ORDER BY timestamp DESC LIMIT 20000`).bind(...args).all(),
+            c.env.DB.prepare(`SELECT id, client_id, user_message, bot_response, timestamp FROM chat_logs WHERE ${where.join(' AND ')} AND ${NOT_DELETED} ORDER BY timestamp DESC LIMIT 20000`).bind(...args).all(),
             c.env.DB.prepare(`SELECT id, client_id, name, email, service, budget, pipeline_stage, timestamp FROM leads WHERE ${where.join(' AND ')}`).bind(...args).all(),
-            isAdmin ? c.env.DB.prepare('SELECT DISTINCT client_id FROM chat_logs ORDER BY client_id').all() : Promise.resolve({ results: [] }),
+            isAdmin ? c.env.DB.prepare('SELECT DISTINCT client_id FROM chat_logs WHERE ' + NOT_DELETED + ' ORDER BY client_id').all() : Promise.resolve({ results: [] }),
         ]);
 
         // Group into conversations
@@ -3815,11 +3972,12 @@ app.get('/api/analytics', requireAuth, async (c) => {
 
     try {
         await ensureSales(c.env);
+        await ensureChats(c.env);
         const [leadsRes, logsRes, sentRes, clientsRes] = await Promise.all([
             bind(c.env.DB.prepare(`SELECT id, name, service, budget, timestamp, pipeline_stage, is_verified, replied_at, outcome, deal_value, closed_at FROM leads${scope} ORDER BY timestamp ASC`)).all(),
-            bind(c.env.DB.prepare(`SELECT client_id, timestamp, substr(bot_response, 1, 160) AS bot FROM chat_logs${scope} ORDER BY timestamp DESC LIMIT 100000`)).all(),
+            bind(c.env.DB.prepare(`SELECT client_id, timestamp, substr(bot_response, 1, 160) AS bot FROM chat_logs${scope ? scope + ' AND' : ' WHERE'} ${NOT_DELETED} ORDER BY timestamp DESC LIMIT 100000`)).all(),
             bind(c.env.DB.prepare(`SELECT scheduled_for AS ts FROM email_sequences${scope ? scope + " AND status = 'sent'" : " WHERE status = 'sent'"}`)).all(),
-            isAdmin ? c.env.DB.prepare('SELECT client_id FROM chat_logs UNION SELECT client_id FROM leads ORDER BY 1').all() : Promise.resolve({ results: [] }),
+            isAdmin ? c.env.DB.prepare('SELECT client_id FROM chat_logs WHERE ' + NOT_DELETED + ' UNION SELECT client_id FROM leads ORDER BY 1').all() : Promise.resolve({ results: [] }),
         ]);
         const leads = (leadsRes.results || []).filter(l => l.timestamp);
         const sessions = sessionsOf(byClientThenTime((logsRes.results || []).filter(l => l.timestamp)));
@@ -4313,6 +4471,7 @@ app.get('/api/analytics/visitors', requireAuth, async (c) => {
         const shift = -tz * 60000;
         const startLocal = Math.floor((from + shift) / DAY_MS) * DAY_MS;
 
+        await ensureChats(c.env);
         const [current, previous, pages, sources, countries, devices, browsers, campaigns, seriesRows, live, logs, leadRow] = await Promise.all([
             totals(from, to),
             hasPrev ? totals(from - len, from) : Promise.resolve(null),
@@ -4324,7 +4483,7 @@ app.get('/api/analytics/visitors', requireAuth, async (c) => {
             top('campaign', " AND entry = 1 AND campaign IS NOT NULL AND campaign != ''"),
             all(`SELECT CAST((ts + ? - ?) / ? AS INTEGER) AS b, COUNT(*) AS views, COUNT(DISTINCT day || visitor) AS visitors FROM page_views WHERE ${W} GROUP BY b`, shift, startLocal, bucketMs, site, from, to),
             c.env.DB.prepare('SELECT COUNT(DISTINCT visitor) AS n FROM page_views WHERE site = ? AND ts >= ?').bind(site, now - 5 * 60000).first(),
-            all('SELECT client_id, timestamp FROM chat_logs WHERE client_id = ? AND timestamp >= ? AND timestamp < ? ORDER BY timestamp ASC LIMIT 50000', site, from, to),
+            all('SELECT client_id, timestamp FROM chat_logs WHERE client_id = ? AND timestamp >= ? AND timestamp < ? AND ' + NOT_DELETED + ' ORDER BY timestamp ASC LIMIT 50000', site, from, to),
             c.env.DB.prepare('SELECT COUNT(*) AS n FROM leads WHERE client_id = ? AND timestamp >= ? AND timestamp < ?').bind(site, from, to).first(),
         ]);
         const nBuckets = Math.max(1, Math.min(400, Math.ceil((to - 1 + shift - startLocal + 1) / bucketMs)));
@@ -4735,10 +4894,11 @@ app.post('/api/public/website-lead', async (c) => {
         c.executionCtx.waitUntil((async () => {
             const mail = await getMailSettings(c.env, HOUSE_CLIENT_ID);
             const v = verificationEmail(c.env, name, token, false);
+            if (await leadGone(c.env, meta?.last_row_id)) return;
             const r1 = await sendMail(mail, email, v.subject, v.html);
             if (!r1.ok) console.warn('[Website lead] Confirmation not sent:', r1.error);
             const admins = (c.env.ADMIN_EMAILS || '').split(',').map(e => e.trim()).filter(Boolean);
-            if (admins.length) {
+            if (admins.length && !(await leadGone(c.env, meta?.last_row_id))) {
                 const html = emailShell(`<p><strong>New website enquiry</strong></p>
                     <p>${escapeHtml(name)} &lt;${escapeHtml(email)}&gt;<br>${escapeHtml(service)}</p>
                     ${message ? `<p style="white-space:pre-wrap">${escapeHtml(message)}</p>` : ''}
@@ -4866,12 +5026,13 @@ JSON format: {"next_best_action": "...", "emails": [{"email_number": 1, "subject
     const offers = offersOf(cfg);
 
     const stmts = emails.map((email, i) =>
-        env.DB.prepare('INSERT INTO email_sequences (lead_id, client_id, email_number, subject, body, status, scheduled_for) VALUES (?, ?, ?, ?, ?, ?, ?)')
-            .bind(leadId, lead.client_id, email.email_number, email.subject, email.body + campaignPS(offers, email.email_number), status, Date.now() + offsets[i])
+        env.DB.prepare(`INSERT INTO email_sequences (lead_id, client_id, email_number, subject, body, status, scheduled_for) SELECT ?, ?, ?, ?, ?, ?, ? ${LEAD_THERE}`)
+            .bind(leadId, lead.client_id, email.email_number, email.subject, email.body + campaignPS(offers, email.email_number), status, Date.now() + offsets[i], leadId)
     );
     // Won/lost leads keep their stage; replied leads stay where the owner can see them
     stmts.push(env.DB.prepare("UPDATE leads SET pipeline_stage = CASE WHEN pipeline_stage IN ('won', 'lost') THEN pipeline_stage ELSE ? END, next_best_action = ? WHERE id = ?").bind(pipelineStage, nextAction, leadId));
     await env.DB.batch(stmts);
+    if (await leadGone(env, leadId)) throw new Error('Lead not found'); // deleted meanwhile: none were stored
 
     return { success: true, count: emails.length, next_best_action: nextAction };
 }
@@ -4908,11 +5069,11 @@ async function generateRuleSequence(env, leadId, shouldApprove = false) {
     const dayOf = (i) => CAMPAIGN_DAYS[i] ?? CAMPAIGN_DAYS[CAMPAIGN_DAYS.length - 1] + 3 * (i - CAMPAIGN_DAYS.length + 1);
 
     const stmts = steps.map((step, i) =>
-        env.DB.prepare('INSERT INTO email_sequences (lead_id, client_id, email_number, subject, body, status, scheduled_for) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        env.DB.prepare(`INSERT INTO email_sequences (lead_id, client_id, email_number, subject, body, status, scheduled_for) SELECT ?, ?, ?, ?, ?, ?, ? ${LEAD_THERE}`)
             .bind(leadId, lead.client_id, step.email_number ?? i + 1,
                 step.subject.replaceAll('{name}', first),
                 step.body.replaceAll('{name}', first),
-                status, Date.now() + dayOf(i) * DAY)
+                status, Date.now() + dayOf(i) * DAY, leadId)
     );
     stmts.push(env.DB.prepare('UPDATE leads SET pipeline_stage = ?, next_best_action = ? WHERE id = ?').bind(pipelineStage, 'Standard sequence applied and approved.', leadId));
     await env.DB.batch(stmts);
@@ -4958,7 +5119,7 @@ app.post('/api/generate-sequence', requireAuth, async (c) => {
     } catch (err) {
         console.error('[AI] Generate sequence error:', err);
         const msg = (err.message === 'Sequence already exists' || err.message === 'Lead not found') ? err.message : 'Failed to generate sequence';
-        return c.json({ error: msg }, 500);
+        return c.json({ error: msg }, msg === 'Lead not found' ? 404 : 500);
     }
 });
 
@@ -4979,8 +5140,9 @@ app.put('/api/sequences', requireAuth, async (c) => {
             const lead = await accessibleLead(c, leadId);
             if (!lead) return c.json({ error: 'Lead not found' }, 404);
             // The new email's id goes back to the page: without it, saving again would add the same email again
-            const added = await c.env.DB.prepare("INSERT INTO email_sequences (lead_id, client_id, email_number, subject, body, status, scheduled_for) VALUES (?, ?, ?, ?, ?, 'draft', ?) RETURNING id")
-                .bind(leadId, lead.client_id, email_number, subject, emailBody, Date.now() + email_number * 24 * 60 * 60 * 1000).first();
+            const added = await c.env.DB.prepare("INSERT INTO email_sequences (lead_id, client_id, email_number, subject, body, status, scheduled_for) SELECT ?, ?, ?, ?, ?, 'draft', ? " + LEAD_THERE + ' RETURNING id')
+                .bind(leadId, lead.client_id, email_number, subject, emailBody, Date.now() + email_number * 24 * 60 * 60 * 1000, leadId).first();
+            if (!added) return c.json({ error: 'Lead not found' }, 404); // deleted meanwhile
             return c.json({ success: true, id: added.id });
         } else {
             return c.json({ error: 'Missing id or (leadId and email_number)' }, 400);
@@ -5705,9 +5867,10 @@ async function sendThreadEmail(env, lead, { kind, body, automatic = true, optOut
     const headers = { 'Message-ID': messageId };
     if (refs.length) { headers['In-Reply-To'] = refs[refs.length - 1]; headers.References = refs.join(' '); }
     if (optOut) headers['List-Unsubscribe'] = `<${unsub}>`;
+    if (await leadGone(env, lead.id)) return { ok: false, gone: true, error: 'Lead not found' }; // deleted while the email was being written
     const result = await sendMail(mail, lead.email, subject, html, { replyTo, headers, text: optOut ? `${text}\n\n--\nDon't want these emails? Unsubscribe: ${unsub}` : text });
-    await env.DB.prepare('INSERT INTO lead_messages (lead_id, client_id, direction, kind, subject, body, from_addr, to_addr, message_id, status, error, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(lead.id, lead.client_id, 'out', kind, subject, text, mail?.fromEmail || '', lead.email, messageId, result.ok ? 'sent' : 'failed', result.ok ? null : String(result.error || '').slice(0, 300), Date.now()).run();
+    await env.DB.prepare('INSERT INTO lead_messages (lead_id, client_id, direction, kind, subject, body, from_addr, to_addr, message_id, status, error, ts) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ' + LEAD_THERE)
+        .bind(lead.id, lead.client_id, 'out', kind, subject, text, mail?.fromEmail || '', lead.email, messageId, result.ok ? 'sent' : 'failed', result.ok ? null : String(result.error || '').slice(0, 300), Date.now(), lead.id).run();
     return result;
 }
 
@@ -5719,6 +5882,7 @@ async function alertOwner(env, lead, subject, lines) {
         const to = alertAddress(env, lead.client_id, cfg, mail);
         if (!to) return;
         const html = emailShell(`${lines.map(l => `<p>${escapeHtml(l).replace(/\n/g, '<br>')}</p>`).join('')}<p><a href="${DASH(env)}" style="display:inline-block;background:#3987e5;color:#fff;padding:0.6rem 1.1rem;border-radius:8px;text-decoration:none;">Open the Leads page</a></p>`);
+        if (await leadGone(env, lead.id)) return;
         const r = await sendMail(mail, to, subject, html, { replyTo: lead.email });
         if (!r.ok) console.warn(`[Alert] lead ${lead.id}: ${r.error}`);
     } catch (e) { console.error('[Alert]', e); }
@@ -5787,8 +5951,8 @@ async function startCloseFlow(env, leadId) {
 }
 
 async function scheduleTask(env, lead, kind, days) {
-    await env.DB.prepare("INSERT INTO lead_messages (lead_id, client_id, direction, kind, status, scheduled_for, ts) VALUES (?, ?, 'task', ?, 'scheduled', ?, ?)")
-        .bind(lead.id, lead.client_id, kind, Date.now() + days * 86400000, Date.now()).run();
+    await env.DB.prepare("INSERT INTO lead_messages (lead_id, client_id, direction, kind, status, scheduled_for, ts) SELECT ?, ?, 'task', ?, 'scheduled', ?, ? " + LEAD_THERE)
+        .bind(lead.id, lead.client_id, kind, Date.now() + days * 86400000, Date.now(), lead.id).run();
 }
 
 // Closing emails per the client's campaign settings: approved when auto-send is on, drafts otherwise
@@ -5980,8 +6144,9 @@ async function handleInboundEmail(message, env) {
     const fresh = stripQuoted(full) || full.slice(0, 4000);
     const from = parsed.from?.address || message.from || '';
     const now = Date.now();
-    const msgRow = await env.DB.prepare("INSERT INTO lead_messages (lead_id, client_id, direction, kind, subject, body, from_addr, to_addr, message_id, status, ts) VALUES (?, ?, 'in', 'reply', ?, ?, ?, ?, ?, 'sent', ?)")
-        .bind(lead.id, lead.client_id, String(parsed.subject || '').slice(0, 300), full, from.slice(0, 200), to.slice(0, 200), String(parsed.messageId || '').slice(0, 300), now).run();
+    const msgRow = await env.DB.prepare("INSERT INTO lead_messages (lead_id, client_id, direction, kind, subject, body, from_addr, to_addr, message_id, status, ts) SELECT ?, ?, 'in', 'reply', ?, ?, ?, ?, ?, 'sent', ? " + LEAD_THERE)
+        .bind(lead.id, lead.client_id, String(parsed.subject || '').slice(0, 300), full, from.slice(0, 200), to.slice(0, 200), String(parsed.messageId || '').slice(0, 300), now, lead.id).run();
+    if (msgRow?.meta?.changes === 0) { message.setReject('Unknown recipient'); return; } // the lead was deleted meanwhile
     await env.DB.prepare("UPDATE leads SET replied_at = COALESCE(replied_at, ?), last_reply_at = ?, updated_at = ?, pipeline_stage = CASE WHEN COALESCE(pipeline_stage, 'lead') IN ('lead', 'campaign', 'active', 'drafting', 'sequence_generated') THEN 'priority' ELSE pipeline_stage END WHERE id = ?")
         .bind(now, now, now, lead.id).run();
     // A real reply ends the automatic emails; the owner (or the reply-based draft) takes over
@@ -6116,7 +6281,7 @@ app.post('/api/leads/:id/messages', requireAuth, async (c) => {
     const lead = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(id).first();
     if (lead.unsubscribed) return c.json({ error: 'This lead unsubscribed from emails.' }, 409);
     const r = await sendThreadEmail(c.env, lead, { kind: 'manual', body: text, automatic: false });
-    if (!r.ok) return c.json({ error: r.error || 'Could not send.' }, 502);
+    if (!r.ok) return c.json({ error: r.error || 'Could not send.' }, r.gone ? 404 : 502);
     await c.env.DB.prepare('UPDATE leads SET updated_at = ? WHERE id = ?').bind(Date.now(), id).run();
     return c.json({ success: true });
 });
@@ -6152,7 +6317,7 @@ app.post('/api/leads/:id/proposal', requireAuth, async (c) => {
     const r = await sendThreadEmail(c.env, lead, { kind: 'proposal', body: text, automatic: false });
     if (!r.ok) {
         await c.env.DB.prepare('UPDATE leads SET proposal = ? WHERE id = ?').bind(JSON.stringify({ ...(current || {}), status: 'draft', body: text, editedAt: now }), id).run();
-        return c.json({ error: r.error || 'Could not send.' }, 502);
+        return c.json({ error: r.error || 'Could not send.' }, r.gone ? 404 : 502);
     }
     const p = { ...(current || { ai: false, draftedAt: now }), status: 'sent', body: text, sentAt: now, acceptedAt: null };
     await c.env.DB.prepare("UPDATE leads SET proposal = ?, updated_at = ?, pipeline_stage = CASE WHEN outcome IS NULL THEN 'opportunity' ELSE pipeline_stage END WHERE id = ?").bind(JSON.stringify(p), now, id).run();
@@ -6266,6 +6431,7 @@ export default {
         ctx.waitUntil(sendBillingNotices(env).catch(e => console.error('[Billing notices]', e)));
         if (new Date(event.scheduledTime || Date.now()).getUTCMinutes() === 7) {
             ctx.waitUntil(cleanupLeadFiles(env).catch(e => console.error('[Files cleanup]', e)));
+            ctx.waitUntil(cleanupDeleted(env).catch(e => console.error('[Deletion cleanup]', e)));
             ctx.waitUntil(migrateBotModes(env).catch(e => console.error('[Migrate modes]', e)));
             ctx.waitUntil(enforcePlanLimits(env).catch(e => console.error('[Plan limits]', e)));
             ctx.waitUntil(ensurePageViews(env).then(() => env.DB.prepare('DELETE FROM page_views WHERE ts < ?').bind(Date.now() - 400 * DAY_MS).run()).catch(e => console.error('[Pageview retention]', e)));
