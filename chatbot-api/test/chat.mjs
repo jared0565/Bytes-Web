@@ -20,7 +20,7 @@ kv.set('client:script', JSON.stringify({ mode: 'scripted', companyName: 'Script 
 kv.set('client:tiny', JSON.stringify({ mode: 'scripted', companyName: 'Tiny', allowedDomains: ['tiny.test'] }));
 
 // The AI: `brain` writes the chat reply (or returns { status } to fail), `facts` is what the lead reader finds
-const seen = { chat: [], facts: [], hooks: [], router: [] };
+const seen = { chat: [], facts: [], hooks: [], router: [], trouble: [] };
 let brain = () => '[business] Happy to help.';
 let facts = () => ({ name: '', need: '', budget: '', timeline: '', summary: '' });
 let hold = null; // a promise here makes the lead reader wait until it resolves
@@ -29,6 +29,7 @@ globalThis.fetch = async (u, o) => {
   const url = String(u), body = o?.body ? JSON.parse(o.body) : {};
   await new Promise(res => setImmediate(res)); // a real network call lets other requests run meanwhile
   if (url.includes('/webhooks/new-lead')) { seen.hooks.push(body); return new Response('{}'); }
+  if (url.includes('/webhooks/ai-trouble')) { seen.trouble.push(`${body.problem}:${body.what}`); return new Response('{}'); }
   // The lead reader is told apart by its instruction, not its model: the backup chat models are flash-lite models too
   if (url.includes('generativelanguage') && (body.system_instruction?.parts?.[0]?.text || '').startsWith('You extract facts')) { seen.facts.push(body); if (hold) await hold; return gem(JSON.stringify(facts())); }
   if (url.includes('openrouter.ai/api/v1/chat/completions')) { seen.router.push(body.model); return new Response(JSON.stringify({ choices: [{ message: { content: '[business] From the default model.' } }] })); }
@@ -379,6 +380,37 @@ const broken = { ...env }; Object.defineProperty(broken, 'OPENROUTER_API_KEY', {
 c = chat();
 r = await send(c, 'Please email me, di@outage4.co', broken); await settled();
 ok('an unexpected error while answering: the enquiry is saved too', r.status === 200 && r.text.startsWith(DOWN) && logs(c).length === 1 && leadsOf(c).length === 1, `${r.status} ${r.text}`);
+
+// ─── BytesFX is told when AI fails ────────────────────────────────────────────
+// Each server copy says a thing at most every ten minutes, so the clock is moved on before each check
+const clock = Date.now; let ahead = 0; Date.now = () => clock() + ahead;
+const later = () => { ahead += 11 * 60e3; seen.trouble.length = 0; };
+later(); brain = down;
+await send(chat(), 'hello there'); await send(chat(), 'hello again'); await settled();
+ok('no model answers a visitor: the dashboard server is told, once for many failures', seen.trouble.join() === 'down:chat', seen.trouble.join());
+later(); await send(chat(), 'hello there'); await settled();
+ok('it is told again if that is still so ten minutes later', seen.trouble.join() === 'down:chat', seen.trouble.join());
+later(); brain = () => '[business] Hi.'; await send(chat(), 'hello there'); await settled();
+ok('nothing is said when a model answers', seen.trouble.length === 0, seen.trouble.join());
+const usual = globalThis.fetch;
+const refuse = (host, status, message) => { globalThis.fetch = async (u, o) => (String(u).includes(host) && !String(u).includes('/models?') && !String(u).endsWith('/models') ? new Response(JSON.stringify({ error: { message } }), { status, headers: { 'content-type': 'application/json' } }) : usual(u, o)); };
+later(); refuse('openrouter.ai', 402, 'This request requires more credits, or fewer max_tokens.');
+r = await send(chat(), 'hello there', { ...env, OPENROUTER_API_KEY: 'test' }); await settled();
+ok('out of credit at OpenRouter: that is said, though a backup answered', r.text === 'Hi.' && seen.trouble.join() === 'credit:openrouter', `${r.text} | ${seen.trouble.join()}`);
+later(); refuse('openrouter.ai', 500, 'Internal error');
+await send(chat(), 'hello there', { ...env, OPENROUTER_API_KEY: 'test' }); await settled();
+ok('another kind of failure with a working backup is not a credit problem', seen.trouble.length === 0, seen.trouble.join());
+later(); refuse('generativelanguage', 429, 'You exceeded your current quota, please check your plan and billing details.');
+await send(chat(), 'hello there'); await settled();
+ok('Google refuses for its quota and nothing else answers: both are said', [...seen.trouble].sort().join() === 'credit:google,down:chat', seen.trouble.join());
+later(); refuse('api.anthropic.com', 400, 'Your credit balance is too low to access the Anthropic API.');
+await send(chat(), 'I am Eve, eve@credit1.co, and I need a site', { ...env, OPENROUTER_API_KEY: 'test', ANTHROPIC_API_KEY: 'test' }); await settled();
+ok('out of credit at Anthropic', seen.trouble.includes('credit:anthropic') && !seen.trouble.includes('down:chat'), seen.trouble.join());
+kv.set('client:routed', JSON.stringify({ mode: 'ai_plus', companyName: 'Routed', allowedDomains: ['web.bytesfx.com'], llmModel: 'openrouter:anthropic/claude-haiku-5.5' }));
+later(); c = chat('routed');
+r = await send(c, 'I am Flo, flo@credit2.co, and I need a site', { ...env, OPENROUTER_API_KEY: 'test', ANTHROPIC_API_KEY: 'test' }); await settled();
+ok('the chat works through OpenRouter, but Anthropic refuses to read the lead: that is said too', r.text === 'From the default model.' && seen.trouble.join() === 'credit:anthropic' && leadsOf(c).length === 1, `${r.text} | ${seen.trouble.join()}`);
+globalThis.fetch = usual; Date.now = clock;
 
 const fill = db.prepare('INSERT INTO chat_logs (client_id, user_message, bot_response, timestamp, session_id) VALUES (?, ?, ?, ?, ?)');
 for (let i = 0; i < plans.modes.scripted.dailyMessages; i++) fill.run('tiny', 'm', 'b', Date.now(), 'old-chat-00000000');

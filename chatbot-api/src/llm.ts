@@ -805,6 +805,11 @@ export async function leadReaderModel(env: LlmEnv): Promise<string> {
 	const chosen = (await platformModels(env)).chatFallback;
 	return chosen && usableFallback(env, chosen) ? chosen : lastResort(env);
 }
+// The company that refused a call because the account is out of credit or over its limit, or '' for any other failure
+export function outOfCredit(model: string, err: any): 'openrouter' | Provider | '' {
+	if (!/^\w+ 402\b|requires more credits|key limit exceeded|credit balance is too low|insufficient_quota|exceeded your current quota|credits are depleted/i.test(String(err?.message || err || ''))) return '';
+	return model.startsWith(OPENROUTER_PREFIX) ? 'openrouter' : isGoogleModel(model) ? 'google' : model.startsWith('claude-') ? 'anthropic' : 'openai';
+}
 export const isGoogleModel = (id: string) => id.startsWith('gemini-');
 // Calls a backup: a Google model with no thinking setting, as before; another supplier's at low effort
 export async function callFallback(env: LlmEnv, model: string, system: string, contents: Turn[]): Promise<string> {

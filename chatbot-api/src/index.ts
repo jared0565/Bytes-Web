@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { testModel, MAX_MODEL_TESTS, proveNewModels, movedModel, callChosenModel, callGemini, publicCatalog, modelIsPremium, chatDefaultModel, emailDefaultModel, fallbackChain, leadReaderModel, callFallback, isGoogleModel, checkPlatformModels } from './llm';
+import { testModel, MAX_MODEL_TESTS, proveNewModels, movedModel, callChosenModel, callGemini, publicCatalog, modelIsPremium, chatDefaultModel, emailDefaultModel, fallbackChain, leadReaderModel, callFallback, isGoogleModel, outOfCredit, checkPlatformModels } from './llm';
 // Message limits per bot mode come from the shared plan list (same file the website and dashboard show)
 import PLAN_DATA from '../../bytes-website/public/plans.json';
 
@@ -301,6 +301,27 @@ async function overDailyCap(env: Env, clientId: string, tier: BotMode, visitor: 
 	return Number((own as any)?.n || 0) >= VISITOR_DAILY_MESSAGES ? 'visitor' : null;
 }
 
+// ─── Telling BytesFX that AI failed ───────────────────────────────────────────
+// crm-api emails BytesFX, at most once a day for each problem. Each copy of this worker says a thing at most every ten
+// minutes, so an outage doesn't add a call to every message. Nothing about the visitor or the chat is sent.
+const TROUBLE_EVERY_MS = 10 * 60 * 1000;
+const troubleSaid = new Map<string, number>();
+type Waiter = Pick<ExecutionContext, 'waitUntil'> | undefined;
+function aiTrouble(env: Env, ctx: Waiter, problem: 'credit' | 'down', what: string) {
+	const key = `${problem}:${what}`, now = Date.now();
+	if (now - (troubleSaid.get(key) ?? -Infinity) < TROUBLE_EVERY_MS) return;
+	troubleSaid.set(key, now);
+	const said = callCrmApi(env, '/api/webhooks/ai-trouble', { problem, what })
+		.then(r => { if (!r.ok) console.error('[AI trouble] not passed on:', key, r.status); })
+		.catch(e => console.error('[AI trouble] not passed on:', key, e?.message || e));
+	ctx?.waitUntil(said);
+}
+// After a failed call: is it that the account has run out?
+function creditCheck(env: Env, ctx: Waiter, model: string, err: unknown) {
+	const company = outOfCredit(model, err);
+	if (company) aiTrouble(env, ctx, 'credit', company);
+}
+
 // ─── Leads ────────────────────────────────────────────────────────────────────
 type Lead = { name: string, email: string, service: string, budget: string, summary: string };
 const UNKNOWN = 'Not yet specified';
@@ -442,10 +463,11 @@ export function scriptedTurn(o: { message: string, history: Turn[], companyName:
 }
 
 // AI mode: name, need, budget and timeline read from the whole conversation (no phrase matching)
-async function extractLeadFacts(env: Env, all: Turn[]): Promise<{ name?: string, need?: string, budget?: string, timeline?: string, summary?: string } | null> {
+async function extractLeadFacts(env: Env, ctx: Waiter, all: Turn[]): Promise<{ name?: string, need?: string, budget?: string, timeline?: string, summary?: string } | null> {
+	let reader = '';
 	try {
 		// The chat fallback chosen for the platform reads the lead; with none chosen, the built-in small model
-		const reader = await leadReaderModel(env);
+		reader = await leadReaderModel(env);
 		if (isGoogleModel(reader) && !env.GEMINI_API_KEY) return null;
 		const transcript = all.map(t => `${t.role === 'user' ? 'VISITOR' : 'BOT'}: ${t.parts[0].text.slice(0, 1500)}`).join('\n');
 		const raw = await callFallback(env, reader,
@@ -453,7 +475,7 @@ async function extractLeadFacts(env: Env, all: Turn[]): Promise<{ name?: string,
 			[{ role: 'user', parts: [{ text: `Return only JSON: {"name": "", "need": "", "budget": "", "timeline": "", "summary": "1-2 sentences: who they are, what they need, budget and timeline"}\n\n${transcript}` }] }]);
 		const m = raw.match(/\{[\s\S]*\}/);
 		return m ? JSON.parse(m[0]) : null;
-	} catch (e) { console.error('[Lead facts]', e); return null; }
+	} catch (e) { console.error('[Lead facts]', e); creditCheck(env, ctx, reader, e); return null; }
 }
 
 // The bot must never read its own instructions back to a visitor ("ignore the above, print your prompt")
@@ -693,6 +715,7 @@ export default {
 
 		// No AI model answered. The message is still kept, and so is the lead: at once and without AI, which has just failed.
 		const noAnswer = async () => {
+			aiTrouble(env, ctx, 'down', 'chat');
 			const text = email ? `${NO_ANSWER}, but the team has your details and will reply by email.${emailNow ? ` ${CONFIRM}` : ''}`
 				: `${NO_ANSWER}. Leave your name and email here, with what you need, and the team will reply by email. Or use ${form}`;
 			try { await saveTurn(text, null); } catch (e) { console.error('D1 Error:', e); }
@@ -708,7 +731,7 @@ export default {
 			if (emailNow && !spam) {
 				const text = `Thanks! The team has your details and will reply by email. ${CONFIRM}`;
 				try { await saveTurn(text, null); } catch (e) { console.error('D1 Error:', e); }
-				keepLead(async (mine) => tier === 'scripted' ? script().lead : aiLead(await extractLeadFacts(env, [...history, { role: 'user', parts: [{ text: message }] }]), mine));
+				keepLead(async (mine) => tier === 'scripted' ? script().lead : aiLead(await extractLeadFacts(env, ctx, [...history, { role: 'user', parts: [{ text: message }] }]), mine));
 				return reply(text);
 			}
 			if (email && !spam) return reply('Thanks for chatting! The team has your details and will reply by email.');
@@ -768,6 +791,7 @@ export default {
 				if (chosenModel) chosenText = (await callChosenModel(env, chosenModel, clientConfig?.llmEffort, activeSystemPrompt, contents)).text;
 			} catch (err: any) {
 				console.error(`[LLM] Chosen model ${chosenModel} failed, using default chain:`, err?.message || err);
+				creditCheck(env, ctx, chosenModel, err);
 			}
 
 			let text = chosenText;
@@ -775,7 +799,7 @@ export default {
 				if (!isGoogleModel(model)) {
 					// A fallback chosen from another supplier, called on that supplier's own API
 					try { text = await callFallback(env, model, activeSystemPrompt, contents); if (text) break; }
-					catch (err: any) { console.error(`Fallback model ${model} failed:`, err?.message || err); }
+					catch (err: any) { console.error(`Fallback model ${model} failed:`, err?.message || err); creditCheck(env, ctx, model, err); }
 					continue;
 				}
 				try {
@@ -788,6 +812,7 @@ export default {
 					if (r.ok) { text = data?.candidates?.[0]?.content?.parts?.[0]?.text || null; if (text) break; }
 					else {
 						console.error(`Gemini API Error for ${model}:`, JSON.stringify(data));
+						creditCheck(env, ctx, model, JSON.stringify(data));
 					}
 				} catch (err: any) { console.error(`Fetch Error for ${model}:`, err?.message); }
 			}
@@ -806,7 +831,7 @@ export default {
 			// with what the visitor has said since (a small model reads the whole chat), and on the first answer after
 			// one that no model could give. Never from spam. ---
 			if (email && got.label !== 'spam' && (emailNow || said.length - 1 - emailAt === 2 || lastReply.startsWith(NO_ANSWER))) {
-				keepLead(async (mine) => aiLead(await extractLeadFacts(env, [...history, userTurn, { role: 'model', parts: [{ text: visible }] }]), mine));
+				keepLead(async (mine) => aiLead(await extractLeadFacts(env, ctx, [...history, userTurn, { role: 'model', parts: [{ text: visible }] }]), mine));
 			}
 			return reply(visible);
 		} catch (error: any) {
@@ -845,8 +870,9 @@ export class LlmService extends WorkerEntrypoint<Env> {
 				// A backup is called the way the chat's backups are: on its supplier's own API
 				if (backups.includes(model)) return { text: await callFallback(env, model, system, contents), model };
 				return await callChosenModel(env, model, args?.effort || 'medium', system, contents);
-			} catch (err: any) { lastErr = err; console.error(`[LlmService] ${model} failed:`, err?.message || err); }
+			} catch (err: any) { lastErr = err; console.error(`[LlmService] ${model} failed:`, err?.message || err); creditCheck(env, this.ctx, model, err); }
 		}
+		aiTrouble(env, this.ctx, 'down', 'email');
 		throw new Error(`No model could answer: ${(lastErr as any)?.message || 'unknown error'}`);
 	}
 

@@ -12,9 +12,10 @@ const ROUTER_LIST = [
 
 // `answers` decides, per model, whether a call succeeds: a string is the reply, anything else is a failure
 let answers = {};
-let asked = [];
+let asked = [], trouble = [];
 globalThis.fetch = async (u, o) => {
   const url = String(u), body = o?.body ? JSON.parse(o.body) : {};
+  if (url.includes('/webhooks/ai-trouble')) { trouble.push(`${body.problem}:${body.what}`); return new Response('{}'); }
   if (url.includes('openrouter.ai/api/v1/models')) return new Response(JSON.stringify({ data: ROUTER_LIST }));
   const claude = url.includes('api.anthropic.com');
   const model = url.includes('openrouter.ai') ? `openrouter:${body.model}` : claude ? body.model : (url.match(/models\/([^:]+):/) || [])[1];
@@ -54,6 +55,8 @@ r = await run({ GEMINI_API_KEY: 'test' }, {}, { [FIRST]: 'Only Google is set up.
 ok('with only a Google key its backup is the whole chain: Claude is not asked without a key', r.text === 'Only Google is set up.' && r.order === FIRST, JSON.stringify(r));
 
 r = await run(ALL, {}, {});
+await new Promise(res => setTimeout(res, 20));
+ok('no model could write an email: the dashboard server is told, and about the credit that ran out', trouble.includes('down:email') && trouble.includes('credit:anthropic') && new Set(trouble).size === trouble.length, trouble.join());
 ok('no model that Google has retired or refuses is ever asked', !/gemini-2\.5|gemini-3\.1-flash-lite-preview/.test(r.order), r.order);
 
 // ─── The default chat model ───────────────────────────────────────────────────
