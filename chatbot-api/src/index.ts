@@ -304,6 +304,9 @@ async function overDailyCap(env: Env, clientId: string, tier: BotMode, visitor: 
 // ─── Leads ────────────────────────────────────────────────────────────────────
 type Lead = { name: string, email: string, service: string, budget: string, summary: string };
 const UNKNOWN = 'Not yet specified';
+// How every reply starts when no AI model answers, and how a lead's summary starts when no AI has read the chat
+const NO_ANSWER = "I can't answer right now";
+const OWN_WORDS = "In the visitor's words: ";
 // test@test.com, a@a.com, name@example.com: addresses nobody reads, so they are not taken as the visitor's email
 const placeholderEmail = (e: string) => { const [local, domain = ''] = e.toLowerCase().split('@'); return /^(example\.(com|org|net)|test\.com)$/.test(domain) || local === domain.split('.')[0]; };
 const emailIn = (text: string, emailRegex: RegExp) => { const m = text.match(emailRegex)?.[0] || ''; return m && !placeholderEmail(m) ? m : ''; };
@@ -669,22 +672,34 @@ export default {
 				.bind(next.name, next.service, next.budget, next.summary, old.id, clientId, sessionId).run();
 		};
 		// Saves or updates this chat's lead once the reply is on its way. `make` builds it: for AI bots a small model reads the chat.
-		const keepLead = (make: () => Lead | null | Promise<Lead | null>) => ctx.waitUntil((async () => {
+		const keepLead = (make: (mine: SavedLead | null) => Lead | null | Promise<Lead | null>) => ctx.waitUntil((async () => {
 			const [mine, known] = await Promise.all([
 				env.DB.prepare('SELECT id, name, service, budget, summary FROM leads WHERE client_id = ? AND session_id = ? LIMIT 1').bind(clientId, sessionId).first() as Promise<SavedLead | null>,
 				env.DB.prepare('SELECT id FROM leads WHERE client_id = ? AND lower(email) = lower(?) AND timestamp > ? LIMIT 1').bind(clientId, email, Date.now() - 30 * 86400000).first(),
 			]);
 			if (!mine && known) return; // an address this chatbot already has
-			const lead = await make();
+			const lead = await make(mine);
 			if (lead) await (mine ? updateLead(mine, lead) : insertLead(lead));
 		})().catch(e => console.error('Lead Error:', e)));
-		const aiLead = (f: Awaited<ReturnType<typeof extractLeadFacts>>): Lead => ({
-			name: clip(f?.name, 80) || 'Visitor', email, service: clip(f?.need, 120) || UNKNOWN, budget: clip(f?.budget, 80) || UNKNOWN, summary: clip(f?.summary, 600),
+		// With no facts (no model could read the chat), the summary is what the visitor said, unless AI wrote the one already saved
+		const aiLead = (f: Awaited<ReturnType<typeof extractLeadFacts>>, mine: SavedLead | null): Lead => ({
+			name: clip(f?.name, 80) || 'Visitor', email, service: clip(f?.need, 120) || UNKNOWN, budget: clip(f?.budget, 80) || UNKNOWN,
+			summary: clip(f?.summary, 600) || (!mine || mine.summary.startsWith(OWN_WORDS) ? clip(OWN_WORDS + said.join(' / '), 600) : ''),
 		});
 		const script = () => scriptedTurn({ message, history, companyName, services, booking, house, emailRegex });
 		const saveTurn = (botText: string, label: Label | null) => env.DB.prepare(
 			'INSERT INTO chat_logs (client_id, user_message, bot_response, timestamp, session_id, flag, visitor) VALUES (?, ?, ?, ?, ?, ?, ?)'
 		).bind(clientId, message, botText.slice(0, 4000), Date.now(), sessionId, label, visitor).run();
+
+		// No AI model answered. The message is still kept, and so is the lead: at once and without AI, which has just failed.
+		const noAnswer = async () => {
+			const text = email ? `${NO_ANSWER}, but the team has your details and will reply by email.${emailNow ? ` ${CONFIRM}` : ''}`
+				: `${NO_ANSWER}. Leave your name and email here, with what you need, and the team will reply by email. Or use ${form}`;
+			try { await saveTurn(text, null); } catch (e) { console.error('D1 Error:', e); }
+			if (email) keepLead((mine) => aiLead(null, mine));
+			return reply(text);
+		};
+		const lastReply = history.length ? history[history.length - 1].parts[0].text : '';
 
 		// 4. A chat that is over gets a fixed reply: no AI reply, and nothing logged or counted
 		if (over) {
@@ -693,7 +708,7 @@ export default {
 			if (emailNow && !spam) {
 				const text = `Thanks! The team has your details and will reply by email. ${CONFIRM}`;
 				try { await saveTurn(text, null); } catch (e) { console.error('D1 Error:', e); }
-				keepLead(async () => tier === 'scripted' ? script().lead : aiLead(await extractLeadFacts(env, [...history, { role: 'user', parts: [{ text: message }] }])));
+				keepLead(async (mine) => tier === 'scripted' ? script().lead : aiLead(await extractLeadFacts(env, [...history, { role: 'user', parts: [{ text: message }] }]), mine));
 				return reply(text);
 			}
 			if (email && !spam) return reply('Thanks for chatting! The team has your details and will reply by email.');
@@ -706,7 +721,8 @@ export default {
 		if ((message.match(/https?:\/\/|www\./gi) || []).length >= 3) return reply("I can't open links here. Could you tell me in a few words what you need?");
 		// The same message again is most likely a retry, so it gets the same answer. Short answers ("not sure") may repeat.
 		const same = (a: string, b: string) => a.toLowerCase().replace(/\s+/g, ' ') === b.toLowerCase().replace(/\s+/g, ' ');
-		if (message.length >= 20 && history.length && same(history[history.length - 2].parts[0].text, message)) return reply(history[history.length - 1].parts[0].text);
+		// After a reply that no model wrote, it is a retry worth making.
+		if (message.length >= 20 && history.length && !lastReply.startsWith(NO_ANSWER) && same(history[history.length - 2].parts[0].text, message)) return reply(lastReply);
 
 		// --- Scripted mode: a guided enquiry built from the client's own services and booking link ---
 		if (tier === 'scripted') {
@@ -716,7 +732,7 @@ export default {
 			return reply(out.text, { _mode: 'scripted' });
 		}
 
-		if (!env.GEMINI_API_KEY) return json({ error: 'The chatbot is temporarily unavailable.' }, 503, cors);
+		if (!env.GEMINI_API_KEY) return noAnswer();
 
 		// The prompt, and `guard`: the part of it a reply must never repeat. Facts the bot is meant to share
 		// (what the business does, prices, links) are left out of the guard, or quoting a price would look like a leak.
@@ -755,7 +771,6 @@ export default {
 			}
 
 			let text = chosenText;
-			let quotaHit = false;
 			for (const model of chosenText ? [] : await fallbackChain(env, 'chat')) {
 				if (!isGoogleModel(model)) {
 					// A fallback chosen from another supplier, called on that supplier's own API
@@ -772,17 +787,11 @@ export default {
 					const data = await r.json() as any;
 					if (r.ok) { text = data?.candidates?.[0]?.content?.parts?.[0]?.text || null; if (text) break; }
 					else {
-						const details = JSON.stringify(data);
-						console.error(`Gemini API Error for ${model}:`, details);
-						if (r.status === 429 || details.includes('RESOURCE_EXHAUSTED')) quotaHit = true;
+						console.error(`Gemini API Error for ${model}:`, JSON.stringify(data));
 					}
 				} catch (err: any) { console.error(`Fetch Error for ${model}:`, err?.message); }
 			}
-			if (!text) {
-				return quotaHit
-					? reply(`I can't answer right now because we're very busy. Please try again shortly, or use ${form}`)
-					: json({ error: "I'm having trouble responding right now. Please try again in a moment.", sessionId }, 502, cors);
-			}
+			if (!text) return noAnswer();
 
 			// The label comes off before anything else looks at the reply. No label counts as [business].
 			const got = splitLabel(text);
@@ -794,14 +803,15 @@ export default {
 
 			try { await saveTurn(visible, got.label); } catch (e) { console.error('D1 Persistence Error:', e); }
 			// --- Lead: saved on the message that first carries an email, then updated once, two messages later,
-			// with what the visitor has said since (a small model reads the whole chat). Never from spam. ---
-			if (email && got.label !== 'spam' && (emailNow || said.length - 1 - emailAt === 2)) {
-				keepLead(async () => aiLead(await extractLeadFacts(env, [...history, userTurn, { role: 'model', parts: [{ text: visible }] }])));
+			// with what the visitor has said since (a small model reads the whole chat), and on the first answer after
+			// one that no model could give. Never from spam. ---
+			if (email && got.label !== 'spam' && (emailNow || said.length - 1 - emailAt === 2 || lastReply.startsWith(NO_ANSWER))) {
+				keepLead(async (mine) => aiLead(await extractLeadFacts(env, [...history, userTurn, { role: 'model', parts: [{ text: visible }] }]), mine));
 			}
 			return reply(visible);
 		} catch (error: any) {
 			console.error('Worker Error:', error);
-			return json({ error: "I'm having trouble responding right now. Please try again in a moment.", sessionId }, 500, cors);
+			return noAnswer();
 		}
 	},
 

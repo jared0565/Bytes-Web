@@ -334,6 +334,52 @@ ok('a rate-limited visitor is pointed to the contact form', !r.asked && r.text.i
 brain = () => ({ status: 429 });
 r = await send(chat(), 'hello there');
 ok('when the AI is out of quota the reply points to the contact form', r.status === 200 && r.text.includes(FORM) && !/linkedin/i.test(r.text), r.text);
+
+// ─── No model answers: the enquiry is still saved ─────────────────────────────
+const DOWN = "I can't answer right now";
+const settled = async () => { while (waits.length) await Promise.all(waits.splice(0)); };
+const down = () => ({ status: 500 });
+brain = down; let factsBefore = seen.facts.length, hooksBefore = seen.hooks.length;
+c = chat();
+r = await send(c, 'I need a booking website for my salon'); await settled();
+ok('no model answers: the visitor is told so and asked for a name and email, and the message is kept', r.status === 200 && r.text.startsWith(DOWN) && /name and email/i.test(r.text) && r.text.includes(FORM) && logs(c).length === 1 && leadsOf(c).length === 0, r.text);
+r = await send(c, 'Ana, ana@outage1.co'); await settled();
+let kept = leadsOf(c)[0];
+ok('an email given while no model answers is a lead, in the visitor\'s own words', leadsOf(c).length === 1 && kept?.email === 'ana@outage1.co' && kept?.summary.includes('booking website for my salon') && kept?.summary.includes('Ana'), JSON.stringify(kept));
+ok('that visitor is told the team will reply, and about the confirmation email', r.status === 200 && r.text.startsWith(DOWN) && /will reply by email/.test(r.text) && /confirm your address/.test(r.text) && !/name and email/i.test(r.text), r.text);
+ok('that lead is announced once, and no AI is asked to read it', seen.hooks.length === hooksBefore + 1 && seen.facts.length === factsBefore);
+r = await send(c, 'My budget is about 2000 pounds'); await settled();
+ok('what they add while no model answers joins the lead', leadsOf(c).length === 1 && leadsOf(c)[0]?.summary.includes('2000 pounds') && !/confirm your address/.test(r.text), JSON.stringify(leadsOf(c)[0]));
+await send(c, 'We open in the spring'); await settled(); // so the next one isn't the message that always updates a lead
+brain = () => '[business] Got it, thanks.'; facts = () => ({ name: 'Ana', need: 'Salon website', budget: '2000 pounds', timeline: '', summary: 'Ana needs a salon booking website.' });
+r = await send(c, 'It should also take payments'); await settled(); kept = leadsOf(c)[0];
+ok('the replies given while no model answered go back to it with a normal label', r.asked && !JSON.stringify(seen.chat.at(-1).contents).includes('[null]') && seen.chat.at(-1).contents.filter(x => x.role === 'model').every(x => x.parts[0].text.startsWith('[business]\n' + DOWN)));
+ok('when a model answers again, it fills in that lead', r.text === 'Got it, thanks.' && kept?.name === 'Ana' && kept?.service === 'Salon website' && kept?.summary === 'Ana needs a salon booking website.', JSON.stringify(kept));
+brain = down;
+await send(c, 'Are you still there, I have one more question'); await settled();
+ok('a summary written by AI is not replaced by the visitor\'s words', leadsOf(c)[0]?.summary === 'Ana needs a salon booking website.', leadsOf(c)[0]?.summary);
+
+c = chat();
+await send(c, 'Can you build an online shop for me?');
+brain = () => '[business] Yes, we can.';
+r = await send(c, 'Can you build an online shop for me?');
+ok('the same message sent again after an outage gets a real answer', r.asked && r.text === 'Yes, we can.', r.text);
+
+brain = () => '[business] Noted.'; facts = () => { throw new Error('reader down'); };
+c = chat();
+await send(c, 'I want an app for my gym, bo@outage2.co'); await settled();
+ok('the chat model works but the lead reader fails: the lead holds the visitor\'s words', leadsOf(c)[0]?.summary.includes('app for my gym'), JSON.stringify(leadsOf(c)[0]));
+facts = () => ({ name: '', need: '', budget: '', timeline: '', summary: '' });
+
+c = chat();
+r = await send(c, 'Please call me, cy@outage3.co', { ...env, GEMINI_API_KEY: '' }); await settled();
+ok('no AI key at all: the enquiry is saved too', r.status === 200 && r.text.startsWith(DOWN) && leadsOf(c).length === 1, `${r.status} ${r.text}`);
+
+const broken = { ...env }; Object.defineProperty(broken, 'OPENROUTER_API_KEY', { get() { throw new Error('broken'); } });
+c = chat();
+r = await send(c, 'Please email me, di@outage4.co', broken); await settled();
+ok('an unexpected error while answering: the enquiry is saved too', r.status === 200 && r.text.startsWith(DOWN) && logs(c).length === 1 && leadsOf(c).length === 1, `${r.status} ${r.text}`);
+
 const fill = db.prepare('INSERT INTO chat_logs (client_id, user_message, bot_response, timestamp, session_id) VALUES (?, ?, ?, ?, ?)');
 for (let i = 0; i < plans.modes.scripted.dailyMessages; i++) fill.run('tiny', 'm', 'b', Date.now(), 'old-chat-00000000');
 r = await send(chat('tiny'), 'hello there');
