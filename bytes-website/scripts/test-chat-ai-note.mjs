@@ -22,7 +22,7 @@ const element = () => {
   return el;
 };
 
-async function open({ config, replies = [], session = null, choices = null }) {
+async function open({ config, replies = [], session = null, choices = null, ...page }) {
   const byId = {}, calls = { config: 0 };
   const absent = ['btnOpenChat', 'btnCloseChat', 'chatGo'];
   const get = (id) => (absent.includes(id) ? null : byId[id] ||= element());
@@ -35,10 +35,11 @@ async function open({ config, replies = [], session = null, choices = null }) {
   };
   const sandbox = { document, window: { matchMedia: () => ({ matches: false }) }, location: { origin: 'https://web.bytesfx.com', pathname: '/' }, URL, Date, Math, console: { error() {} }, sessionStorage: { getItem: () => session, setItem() {} }, fetch, setTimeout };
   vm.runInNewContext(source, sandbox);
-  sandbox.initChatbot({ sessionKey: 'test', choices });
+  sandbox.initChatbot({ sessionKey: 'test', choices, ...page });
   const settle = () => new Promise(r => setTimeout(r, 10));
   await settle();
-  return { calls, shown: () => !get('chatAiNote').hidden, described: () => get('chatInput').attrs['aria-describedby'],
+  const last = () => get('chat-messages').children.filter((m) => /bot-message/.test(m.className) && m.children.length).at(-1).children[0].children;
+  return { calls, last: () => last().map((x) => x.textContent).join(''), links: () => last().filter((x) => x.href).map((x) => x.href), shown: () => !get('chatAiNote').hidden, described: () => get('chatInput').attrs['aria-describedby'],
     async say(text) { get('chatInput').value = text; get('chatForm').listeners.submit({ preventDefault() {} }); await settle(); } };
 }
 
@@ -81,6 +82,31 @@ test('a screen reader hears the note with the text box until the first message, 
   assert.equal(w.described(), undefined, 'the page says it; the script leaves it alone');
   await w.say('Hello');
   assert.equal(w.described(), 'chatCount');
+});
+
+test('the chat can\'t be reached or fails: the visitor is told so and sent to the contact form, not asked for anything', async () => {
+  for (const failure of [null, { error: 'The chatbot is temporarily unavailable.' }, { response: '' }]) {
+    for (const text of ['I want a quote for a website', 'How much does an app cost?', 'yes', 'Ana, ana@shop.co', 'hmm']) {
+      const w = await open({ config: null, replies: [failure] });
+      await w.say(text);
+      assert.match(w.last(), /^The chat isn't available right now\./, text);
+      assert.deepEqual(w.links(), ['https://web.bytesfx.com/#contact'], text);
+      assert.doesNotMatch(w.last(), /\?|24 hours|your (name|email)/i, text);
+    }
+  }
+});
+
+test('after a failure the next message is sent as usual', async () => {
+  const w = await open({ config: null, replies: [null, { response: 'Hi there' }] });
+  await w.say('Hello');
+  await w.say('Hello again');
+  assert.equal(w.last(), 'Hi there');
+});
+
+test('a page with its own message for a failure shows that one', async () => {
+  const w = await open({ config: null, replies: [null], unavailableMessage: 'The demo is resting.' });
+  await w.say('Hello');
+  assert.equal(w.last(), 'The demo is resting.');
 });
 
 test('no style hides the note', () => {
