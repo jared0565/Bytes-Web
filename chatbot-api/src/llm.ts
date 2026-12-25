@@ -419,7 +419,7 @@ const PLATFORM_KEY = 'platform:models';
 const PLATFORM_FIELDS = ['chatDefault', 'chatFallback', 'emailDefault', 'emailFallback'] as const;
 const PLATFORM_TTL_MS = 60 * 1000;
 const NO_CHOICES: PlatformModels = { chatDefault: '', chatFallback: '', emailDefault: '', emailFallback: '' };
-// The built-in backups in use: Claude only with its key. The last of them is always the final backup, whatever is chosen
+// The built-in backups in use: Claude only with its key. The last of them stays behind any other fallback that is chosen
 const builtInBackups = (env: LlmEnv) => FALLBACK_MODELS.filter((m) => m !== DEFAULT_DIRECT || env.ANTHROPIC_API_KEY);
 const lastResort = (env: LlmEnv) => builtInBackups(env).at(-1)!;
 const EMAIL_DEFAULT_DIRECT = 'gpt-6-luna';
@@ -792,12 +792,13 @@ export async function emailDefaultModel(env: LlmEnv): Promise<string> {
 	if (chosen) return chosen;
 	return env.OPENAI_API_KEY ? EMAIL_DEFAULT_DIRECT : env.OPENROUTER_API_KEY ? `${OPENROUTER_PREFIX}openai/${EMAIL_DEFAULT_DIRECT}` : FALLBACK_MODELS[0];
 }
-// The backups for chat or email, in order: the chosen fallback and then the last resort, or the built-in pair
+// The backups for chat or email, in order: the chosen fallback and then the last resort, or the built-in pair. With the
+// last resort itself chosen, the other built-in one stays behind it, so one supplier's account can't stop every reply
 export async function fallbackChain(env: LlmEnv, kind: 'chat' | 'email'): Promise<string[]> {
 	const p = await platformModels(env);
 	const chosen = kind === 'chat' ? p.chatFallback : p.emailFallback;
 	if (!chosen || !usableFallback(env, chosen)) return builtInBackups(env);
-	return chosen === lastResort(env) ? [chosen] : [chosen, lastResort(env)];
+	return chosen === lastResort(env) ? [chosen, ...builtInBackups(env).filter((m) => m !== chosen)] : [chosen, lastResort(env)];
 }
 // The model that reads a lead's details out of a chat: the chosen chat fallback, else the last resort
 export async function leadReaderModel(env: LlmEnv): Promise<string> {
