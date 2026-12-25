@@ -25,7 +25,7 @@ test('a Free client sees the plans above theirs, each with its price and what it
   assert.deepEqual(buttons(h), [['buy', 'starter', 'Upgrade to Starter'], ['buy', 'pro', 'Upgrade to Pro'], ['buy', 'business', 'Upgrade to Business']]);
   for (const p of DATA.plans.filter(p => p.price)) assert.match(text(h), new RegExp(`${p.name} \\$${p.price} a month`));
   assert.match(h, /https:\/\/contact\/enterprise/, 'Enterprise is asked for, not bought');
-  assert.match(text(h), /US dollars/);
+  assert.match(text(h), /Chatbot plan prices are in US dollars\. The price shown is the total you pay us\. We don't add VAT at the moment\. You pay each month\./);
   assert.match(text(h), /Cancel any time/);
   assert.match(text(h), /first payment in full if you ask within 14 days/);
 });
