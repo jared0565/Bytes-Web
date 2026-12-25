@@ -38,7 +38,7 @@
 .cb-facts svg { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--mint); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* A website in outline, with the chat docked where it sits on yours */
-.cb-stage { position: relative; min-height: 620px; }
+.cb-stage { position: relative; min-height: 640px; }
 .cb-site {
   position: absolute; left: 0; top: 0; width: 76%; height: 470px; overflow: hidden;
   border: 1px solid var(--line-strong); border-radius: 16px; background: var(--ink-1);
@@ -57,7 +57,7 @@
 /* The chat. Its pieces are restyled here, under .cb-chat, so the phone rules for the floating chat in the
    root style.css (full screen, old colours) never reach it. */
 .cb-chat {
-  position: absolute; right: 0; top: 56px; width: min(372px, 64%); height: 520px;
+  position: absolute; right: 0; top: 56px; width: min(372px, 64%); height: 540px;
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--ink-2); border: 1px solid var(--line-strong); border-radius: 18px;
   box-shadow: 0 30px 60px -28px rgba(0, 8, 10, 0.85), 0 12px 24px -16px rgba(0, 8, 10, 0.6);
@@ -69,6 +69,10 @@
 .cb-chat-name { margin: 0; font: 600 0.98rem/1.2 var(--font-display); color: var(--text); }
 .cb-chat-status { margin: 0.15rem 0 0; display: flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; color: var(--text-dim); }
 .cb-chat-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mint); }
+.cb-chat .chat-ai-note { padding: 0.55rem 1rem; border-color: var(--line); background: var(--ink-2); color: var(--text-dim); }
+.cb-chat .chat-ai-note a { color: var(--text); }
+.cb-chat .chat-ai-note a:hover { color: var(--amber); }
+.cb-chat .chat-ai-note a:focus-visible { outline-color: var(--amber); }
 .cb-chat .cb-chat-messages {
   flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 1rem;
   display: flex; flex-direction: column; gap: 0.6rem;
@@ -111,7 +115,7 @@
 .cb-chat-send:active { transform: scale(0.94); }
 .cb-chat-send:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
 .cb-chat .chat-count { padding: 0 1rem; color: var(--text-dim); }
-.cb-chat-note { position: absolute; right: 0; top: 590px; width: min(372px, 64%); margin: 0; font-size: 0.85rem; line-height: 1.5; color: var(--text-faint); }
+.cb-chat-note { position: absolute; right: 0; top: 610px; width: min(372px, 64%); margin: 0; font-size: 0.85rem; line-height: 1.5; color: var(--text-faint); }
 
 /* ── Section heads: left-aligned, no label above ────────────────────────── */
 .cb-head { max-width: 40rem; margin: 0 0 var(--s-6); }
@@ -218,7 +222,7 @@
   .cb-facts { gap: 0.4rem; font-size: 0.92rem; }
   .cb-stage { min-height: 0; }
   .cb-site { display: none; }
-  .cb-chat { position: static; width: 100%; height: 31rem; } /* the greeting and all four choices, unscrolled */
+  .cb-chat { position: static; width: 100%; height: 34rem; } /* the greeting and all four choices, unscrolled */
   .cb-chat-note { position: static; width: auto; margin-top: 0.6rem; }
   .cb-flow { grid-template-columns: 1fr; }
   .cb-flow-step::after { display: none; }

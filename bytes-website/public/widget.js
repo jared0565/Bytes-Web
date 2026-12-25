@@ -31,6 +31,8 @@
             bottom: 2rem;
             right: 2rem;
             z-index: 999999;
+            /* The closed chat is see-through but keeps its space: clicks there belong to the host page */
+            pointer-events: none;
             display: flex;
             flex-direction: column;
             align-items: flex-end;
@@ -39,6 +41,7 @@
         }
 
         .chatbot-launcher {
+            pointer-events: auto;
             width: 60px;
             height: 60px;
             border-radius: 50%;
@@ -60,6 +63,7 @@
             content: '';
             position: absolute;
             inset: 0;
+            pointer-events: none;
             border-radius: 50%;
             background: var(--widget-accent);
             opacity: 0.6;
@@ -80,9 +84,11 @@
         }
 
         .chatbot-window {
+            pointer-events: auto;
             width: 380px;
-            height: 550px;
-            max-height: 85vh;
+            height: 612px;
+            /* Never taller than the room above the launcher (60px, 20px between them, 2rem below) less 8px */
+            max-height: min(85vh, calc(100vh - 88px - 2rem));
             background: #090e17;
             background: linear-gradient(180deg, #090e17 0%, #11203b 100%);
             border: 1px solid var(--widget-glass-border);
@@ -160,6 +166,37 @@
         .chatbot-widget-container .btn-close-chat:hover { color: var(--widget-text); }
         .chatbot-widget-container .btn-close-chat:active { transform: scale(0.94); }
         .chatbot-widget-container .btn-close-chat:focus-visible { outline: 2px solid var(--widget-text); outline-offset: -4px; }
+
+        /* Tells visitors that AI writes the replies. In a strip of its own, so it stays in view while the messages
+           scroll. Its colours are fixed (about 12:1), so no accent a client picks can hide it. It has a tag of its
+           own, so a host page's styles for all its <p> or <div> tags, and scripts that remove empty ones, miss it. */
+        .chatbot-widget-container .chatbot-ai-note {
+            display: block;
+            visibility: visible;
+            opacity: 1;
+            flex: none;
+            margin: 0;
+            padding: 0.6rem 1.5rem;
+            background: #18233a;
+            border: 0;
+            border-bottom: 1px solid #2b3850;
+            color: #dfe4ec;
+            font-family: inherit;
+            font-size: 0.8rem;
+            font-weight: 400;
+            line-height: 1.45;
+            letter-spacing: normal;
+            text-align: left;
+            text-transform: none;
+            text-indent: 0;
+            white-space: normal;
+            direction: ltr;
+        }
+        .chatbot-widget-container .chatbot-ai-note[hidden] { display: none; }
+        .chatbot-widget-container .chatbot-ai-note a { color: #dfe4ec; text-decoration: underline; text-underline-offset: 2px; }
+        .chatbot-widget-container .chatbot-ai-note a:hover { color: #ffffff; }
+        .chatbot-widget-container .chatbot-ai-note a:active { opacity: 0.8; }
+        .chatbot-widget-container .chatbot-ai-note a:focus-visible { outline: 2px solid #dfe4ec; outline-offset: 2px; }
 
         .chatbot-messages {
             flex: 1;
@@ -396,6 +433,23 @@
             /* The chat fills the screen here, so the launcher would sit on the send button. The × closes the chat */
             .chatbot-window:not(.hidden) + .chatbot-launcher { display: none; }
         }
+
+        /* Too short for the launcher and a chat above it: a phone on its side, or a page zoomed in. The chat takes the
+           full height, in place of the launcher, so the text box and the × stay in view. (dvh leaves out a phone
+           browser's own bars; 18px is 8px above and below, and the border. A browser without dvh keeps the limit above.) */
+        @media (min-width: 481px) and (max-height: 480px) {
+            .chatbot-widget-container { bottom: 8px; right: 1rem; }
+            .chatbot-window {
+                max-height: calc(100dvh - 18px);
+                margin-bottom: 0;
+            }
+            /* Out of the way of the closing box, which would jump up as the launcher comes back under it */
+            .chatbot-launcher { position: absolute; bottom: 0; right: 0; }
+            .chatbot-window:not(.hidden) + .chatbot-launcher { display: none; }
+            .chatbot-header { padding: 0.5rem 1.5rem; }
+            .chatbot-widget-container .chatbot-ai-note { padding: 0.35rem 1.5rem; }
+            .chatbot-messages { padding: 0.75rem 1rem; }
+        }
     `;
 
     const escapeAttr = (str) => String(str).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -454,6 +508,9 @@
             ? `<img src="${widgetAvatar}" alt="${widgetName}" style="width:38px;height:38px;border-radius:50%;object-fit:cover;">`
             : `<svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"></path></svg>`;
 
+        // Makes the note's tag known to the browser, so a page that hides tags it doesn't know leaves it alone
+        if (window.customElements && !window.customElements.get('bfx-ai-note')) window.customElements.define('bfx-ai-note', class extends HTMLElement {});
+
         container.innerHTML = `
             <div id="chatbot-window" class="chatbot-window hidden">
                 <div class="chatbot-header">
@@ -463,12 +520,13 @@
                     </div>
                     <button class="btn-close-chat" id="btn-close-chat" aria-label="Close chat">&times;</button>
                 </div>
+                <bfx-ai-note class="chatbot-ai-note" id="chatbot-ai-note"></bfx-ai-note>
                 <div class="chatbot-messages" id="chatbot-messages">
                     <div class="chat-message bot-message">${greeting}</div>
                 </div>
                 <div class="chatbot-input-area">
                     <form class="chat-form" id="chatbot-form">
-                        <input type="text" class="chat-input" id="chatbot-input" placeholder="Type a message..." autocomplete="off" maxlength="${maxChars}" aria-describedby="chatbot-count">
+                        <input type="text" class="chat-input" id="chatbot-input" placeholder="Type a message..." autocomplete="off" maxlength="${maxChars}" aria-describedby="chatbot-ai-note chatbot-count">
                         <button type="submit" class="btn-send-chat" id="btn-send-chat">
                             <svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"></path></svg>
                         </button>
@@ -485,7 +543,39 @@
         `;
         document.body.appendChild(container);
 
+        showAiNote(config.usesAi);
         setupEventListeners(services);
+    }
+
+    // Visitors are told when AI writes the replies, before their first message. The server says so with the settings
+    // and with every reply, because a bot can change while the page is open. There is no setting to switch this off.
+    // Not known (the settings didn't load): it says that AI may write them.
+    function showAiNote(usesAi) {
+        const note = document.getElementById('chatbot-ai-note');
+        if (!note) return; // the host page took it away: the chat goes on
+        const before = note.textContent;
+        note.hidden = usesAi === false;
+        note.textContent = usesAi === false ? ''
+            : usesAi === true ? "You're chatting with an AI assistant, not a person. It can make mistakes."
+            : 'Replies here may be written by AI.';
+        // BytesFX's own chat (the page for missing addresses) links its privacy policy. A client's visitors are
+        // the client's to inform, so their chat box carries no BytesFX link here.
+        if (usesAi === true && clientId === 'default') {
+            const link = document.createElement('a');
+            link.href = 'https://web.bytesfx.com/privacy-policy.html';
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = 'How we use your information';
+            note.appendChild(document.createTextNode(' '));
+            note.appendChild(link);
+        }
+        if (note.textContent !== before) describeInput(usesAi !== false);
+    }
+
+    // What a screen reader says with the text box. It is selected again after every reply, so the note is part of it
+    // only until the next message.
+    function describeInput(withNote) {
+        document.getElementById('chatbot-input').setAttribute('aria-describedby', withNote ? 'chatbot-ai-note chatbot-count' : 'chatbot-count');
     }
 
     function setupEventListeners(services) {
@@ -588,6 +678,7 @@
         async function send(message, typed) {
             if (input.disabled) return;
             hideChoices();
+            describeInput(false);
             appendMessage(message, 'user-message');
             input.value = '';
             showCount();
@@ -622,6 +713,8 @@
                 } else {
                     appendMessage(data.error || "Connection error. Please try again later.", 'bot-message');
                 }
+                // After the reply, so nothing about the note can cost one. An error doesn't say, and changes nothing
+                if (typeof data.usesAi === 'boolean') showAiNote(data.usesAi);
             } catch (err) {
                 removeTypingIndicator(typingId);
                 appendMessage("Network error. Please try again.", 'bot-message');

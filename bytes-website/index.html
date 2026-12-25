@@ -172,6 +172,7 @@
         </div>
         <button id="btnCloseChat" class="btn-close-chat">&times;</button>
       </div>
+      <p id="chatAiNote" class="chat-ai-note">You're chatting with an AI assistant, not a person. It can make mistakes. <a href="/privacy-policy.html" target="_blank" rel="noopener">How we use your information</a></p>
       <div id="chat-messages" class="chatbot-messages">
         <!-- Messages will be injected here -->
         <div class="chat-message bot-message">
@@ -180,7 +181,7 @@
       </div>
       <div class="chatbot-input-area">
         <form id="chatForm">
-          <input type="text" id="chatInput" placeholder="Ask about our services..." autocomplete="off" aria-describedby="chatCount" required>
+          <input type="text" id="chatInput" placeholder="Ask about our services..." autocomplete="off" aria-describedby="chatAiNote chatCount" required>
           <button type="submit" id="btnSendChat" class="btn-send-chat">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="22" y1="2" x2="11" y2="13"></line>
