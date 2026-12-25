@@ -32,11 +32,13 @@ function planButton(data, p) {
   return `<a href="/?plan=${p.id}#contact" class="hx-btn ${p.featured ? 'hx-btn-primary' : 'hx-btn-ghost'} hx-btn-full">Ask about ${p.name}</a>`;
 }
 
+// The VAT sentence is also on Plan & billing (public/dashboard/billing-page.js). If BytesFX registers for VAT,
+// change both on the same day; scripts/check-wording.mjs holds them together
 export function planCards(data) {
   const cards = data.plans.filter(p => p.price !== null);
   const ent = data.plans.find(p => p.price === null);
   return `
-        <p class="hx-plan-note cb-plan-guidance">Prices in US dollars. Start the trial straight away. For a paid plan, send an enquiry and the team will reply within 24 hours to help you set it up.</p>
+        <p class="hx-plan-note cb-plan-guidance">Chatbot plan prices are in US dollars. The price shown is the total you pay us. We don't add VAT at the moment. Start the trial straight away. For a paid plan, send an enquiry and the team will reply within 24 hours to help you set it up.</p>
         <div class="hx-plans">
           ${cards.map((p, i) => `
           <article class="hx-plan reveal${p.featured ? ' is-featured' : ''}" data-plan="${p.id}" style="--d:${i}">

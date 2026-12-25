@@ -505,7 +505,7 @@ function renderHomePage() {
               <span class="btn-text">Request free consultation</span>
               <span class="btn-loading hidden">Sending…</span>
             </button>
-            <p class="hx-disclaimer">By submitting, you agree to our <a href="/privacy-policy.html">Privacy Policy</a>. We never share your information.</p>
+            <p class="hx-disclaimer">Our <a href="/privacy-policy.html">Privacy Policy</a> explains how we use your information. We don't sell it.</p>
           </form>
           <div id="formSuccess" class="hx-success hidden">
             <div class="hx-success-icon" aria-hidden="true">✓</div>

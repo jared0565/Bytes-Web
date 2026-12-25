@@ -110,5 +110,6 @@ Add the new price to the customer portal. Then change `plans.json`
 - Work that isn't a plan can be billed to the same customer in Stripe. Don't put `plan` in its price's metadata. Deleting
   the client cancels every subscription of that customer, including those.
 - Refund in Stripe. Refunding and cancelling are separate choices there.
-- Don't delete a customer in Stripe while their client exists: they could not buy again.
+- Don't delete a customer in Stripe while their client exists: their subscription ends and they move to Free. They can
+  buy again, as a new customer (checked in automated tests only).
 - Change a paying client's plan in Stripe, on their subscription. Manage Clients refuses to.

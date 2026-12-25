@@ -113,7 +113,7 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
         cards.push(`
         <div class="glass-panel acc-card">
             <h3 class="acc-title">What a larger plan adds</h3>
-            <p class="bill-note">${b.canBuy ? `${b.inTrial ? 'Your trial ends when you pay, and the plan starts at once. ' : ''}Prices are in US dollars, charged each month. Cancel any time and keep the plan until the month you've paid for ends. We refund your first payment in full if you ask within 14 days.`
+            <p class="bill-note">${b.canBuy ? `${b.inTrial ? 'Your trial ends when you pay, and the plan starts at once. ' : ''}Chatbot plan prices are in US dollars. The price shown is the total you pay us. We don't add VAT at the moment. You pay each month. Cancel any time and keep the plan until the month you've paid for ends. We refund your first payment in full if you ask within 14 days.`
         : 'The larger plan starts at once. Stripe shows you the difference to pay before you confirm.'}</p>
             <ul class="bill-rows">${above.map(row).join('')}</ul>
         </div>`);
