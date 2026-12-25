@@ -777,6 +777,8 @@ so anything that waits for the address to change will not run after a tap on one
   days. One SQL statement checks all of this and saves, so two chats sent at the same moment cannot both pass.
   - AI bots: the chat fallback (Manage Clients, "Default models"), or Claude Haiku 5.5 on Anthropic's own API when none is
     chosen, reads the chat for name, need, budget and timeline, and reads it again two messages later to update the lead.
+  - When no AI model answers, the visitor is told so and asked for a name and email. The message is still logged, and the
+    lead is saved without AI, in the visitor's own words (`noAnswer`). The next AI answer fills in its details.
   - Script bots: the script updates the lead as timeline and budget arrive.
   - An update never replaces a known value with an empty one, and never changes the email.
   - Nothing a visitor can see depends on the `leads` table. Every visitor who gives an email gets the same confirmation
