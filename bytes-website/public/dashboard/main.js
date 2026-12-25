@@ -85,6 +85,8 @@ const codesPage = { document, clipboard: navigator.clipboard, download: download
 // Account settings (account.js): your own profile, security and preferences
 // Resetting a client's 2FA: the drawer block (admins) and the page the emailed link opens (the client)
 const resetRequest = makeResetRequest({ document, apiFetch, API_BASE });
+// Manage Clients, "AI cost" (ai-costs.js)
+const aiCosts = makeAiCosts({ document, apiFetch, API_BASE, escapeHtml, nameOf: (id) => MC.list.find(c => c.clientId === id)?.companyName || '' });
 const resetDecision = makeResetDecision({ document, fetch, API_BASE, history, location: window.location });
 
 const accountPage = makeAccountPage({
@@ -3348,6 +3350,7 @@ async function loadClients(keepDrawer = false) {
     if (keepDrawer && MC.open) mcFillHeader(MC.list.find(c => c.clientId === MC.open));
     // After the client list: loading that list is what marks owners who signed up before the marks existed
     loadUsedEmails();
+    aiCosts.load(); // its rows show the names in that list
 }
 
 function mcFiltered() {

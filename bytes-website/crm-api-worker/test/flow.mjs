@@ -50,6 +50,7 @@ ok('owner alerted with reply', sent.some(e => e.to[0] === 'owner@acme.com' && /r
 const seqs = db.prepare("select * from email_sequences where lead_id=1 order by email_number").all();
 ok('complete reply → proposal draft for review (call lead too), no closing emails', seqs.length === 0 && JSON.parse(db.prepare('select proposal from leads where id=1').get().proposal).status === 'draft' && JSON.parse(db.prepare('select proposal from leads where id=1').get().proposal).body.includes('cal.com/acme'));
 ok('drafting/reading models from settings ("" = default luna)', llmCalls.every(c => c.model === ''));
+ok('every email the AI writes or reads is counted for its own client', /Rewrite this/.test(JSON.stringify(llmCalls)) && llmCalls.some(c => /extract facts/.test(c.system)) && llmCalls.every(c => c.clientId === 'acme'), llmCalls.map(c => c.clientId).join());
 // 4. drip sends email 1 in thread
 sent.length = 0; await mod.default.scheduled({ scheduledTime: Date.now() + 60000 * 3 }, env, ctx); await settle();
 const f1 = sent.find(e => e.to[0] === 'priya@clinic.com');

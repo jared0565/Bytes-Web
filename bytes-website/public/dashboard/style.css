@@ -1784,6 +1784,13 @@ body.light-mode #clients-view { --cl-1: #2a78d6; --cl-soft: rgba(15, 23, 42, 0.0
 .mc-name { font-weight: 600; color: var(--text-primary); }
 .mc-sub { font-size: 0.74rem; color: var(--text-secondary); }
 .mc-sub code { font-size: 0.72rem; }
+/* Manage Clients: AI cost */
+.ac-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 0.75rem; }
+.ac-head .ld-toolbar { margin: 0; }
+.ac-table th.num { text-align: right; }
+.ac-table td { min-width: 0; } /* the leads table's seventh column is a wide one: td:nth-child(7) above */
+.ac-models { margin-top: 0.75rem; }
+.ac-models summary:focus-visible { outline: 2px solid var(--cl-1); outline-offset: 2px; }
 /* Manage Clients: used emails */
 .ue-head { margin: 2rem 0 0.75rem; }
 .ue-head h3 { margin: 0 0 0.3rem; font-size: 1rem; color: var(--text-primary); }

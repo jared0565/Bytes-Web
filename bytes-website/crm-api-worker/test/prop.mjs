@@ -69,3 +69,4 @@ await mod.__app.fetch(new Request('http://x/api/verify-email', { method: 'POST',
 const t2 = db.prepare('select thread_token from leads where id=2').get().thread_token;
 await mod.default.email({ to: `reply+${t2}@reply.bytesfx.com`, from: 'tom@x.com', raw: new Response('From: tom@x.com\r\nSubject: Re\r\n\r\nA logo. Can we jump on a call?\r\n').body, setReject: () => {} }, env, ctx);
 ok('call-preferring lead: asked for missing details first (no closing emails)', !db.prepare('select proposal from leads where id=2').get().proposal && db.prepare('select count(*) n from email_sequences where lead_id=2').get().n === 0 && db.prepare("select count(*) n from lead_messages where lead_id=2 and kind='details'").get().n === 1);
+ok('a proposal is counted for its own client', llmCalls.some(c => /proposal/i.test(c.system)) && llmCalls.every(c => c.clientId === 'acme'), llmCalls.map(c => c.clientId).join());
