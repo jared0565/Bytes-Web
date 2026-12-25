@@ -84,14 +84,15 @@ test('a screen reader hears the note with the text box until the first message, 
 });
 
 test('no style hides the note', () => {
-  for (const f of ['../src/style.css', '../src/chatbot.css']) {
+  // The homepage loads both style.css files
+  for (const f of ['../src/style.css', '../src/chatbot.css', '../style.css']) {
     const rules = [...read(f).matchAll(/([^{}]*\.chat-ai-note)\s*\{([^}]*)\}/g)];
-    assert.ok(rules.length, `${f} has no style for the note`);
+    assert.ok(rules.length || f === '../style.css', `${f} has no style for the note`);
     for (const [, where, rule] of rules) assert.doesNotMatch(rule, /display:\s*none|visibility:\s*hidden|opacity:\s*0(?![.\d]*[1-9])|font-size:\s*0(?!\.)/, `${f}: ${where.trim()}`);
   }
 });
 
 test('a short screen (a phone on its side) has a layout of its own on the homepage', () => {
   const short = read('../src/style.css').match(/@media \(min-width: 769px\) and \(max-height: 480px\) \{([\s\S]*?)\n\}/)?.[1] || '';
-  assert.match(short, /\.chatbot-window \{[^}]*position: fixed;[^}]*max-height: none;/);
+  assert.match(short, /\.chatbot-window \{[^}]*position: fixed;[^}]*top: 8px;[^}]*bottom: 8px;[^}]*max-height: none;/);
 });

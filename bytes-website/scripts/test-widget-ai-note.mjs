@@ -83,10 +83,16 @@ test('the note can be seen and read', () => {
   for (const set of ['display: block', 'visibility: visible', 'opacity: 1', 'white-space: normal']) assert.ok(noteRule.includes(`${set};`), `the note's style does not say "${set}"`);
 });
 
-test('a client\'s page that tidies up empty paragraphs, or styles them, leaves the note alone', async () => {
+test('no rule of ours hides or squashes the note, on any screen', () => {
+  const rules = [...source.matchAll(/\.chatbot-ai-note\s*\{([^}]*)\}/g)].map(m => m[1]);
+  assert.ok(rules.length >= 2);
+  for (const rule of rules) assert.doesNotMatch(rule, /display:\s*none|visibility:\s*hidden|opacity:\s*0|font-size:\s*0(?!\.)|(?:^|[\s;-])height:\s*0/, rule);
+});
+
+test('a client\'s page that styles or tidies up its own <p> or <div> tags leaves the note alone', async () => {
   const w = await open({ config: { usesAi: false } });
-  assert.match(w.html, /<div [^>]*id="chatbot-ai-note"/, 'the note is a paragraph, so page-wide paragraph styles and tidy-ups reach it');
-  assert.match(w.html, /<div [^>]*id="chatbot-ai-note"[^>]*dir="ltr"/, 'on a right-to-left page the full stop jumps to the wrong end');
+  assert.match(w.html, /<bfx-ai-note [^>]*id="chatbot-ai-note"[^>]*><\/bfx-ai-note>/, 'the note has a tag that client pages use, so their page-wide styles and tidy-ups reach it');
+  assert.match(noteRule, /direction: ltr;/, 'on a right-to-left page the full stop jumps to the wrong end');
 });
 
 test('a note that went missing never costs a reply', async () => {
@@ -108,9 +114,16 @@ test('a screen reader hears the note with the text box once, and again only when
   assert.equal(w.described(), 'chatbot-ai-note chatbot-count', 'the note came back and nobody was told');
 });
 
+test('the box never grows past the top of the screen, where the × would be out of reach', () => {
+  assert.match(source, /max-height: min\(85vh, calc\(100vh - 88px - 2rem\)\);/);
+});
+
 test('a short screen (a phone on its side, a zoomed page) has a layout of its own', () => {
   const short = source.match(/@media \(min-width: 481px\) and \(max-height: 480px\) \{([\s\S]*?)\n        \}/)?.[1] || '';
-  assert.match(short, /\.chatbot-window \{[^}]*position: fixed;[^}]*max-height: none;/);
+  assert.match(short, /\.chatbot-widget-container \{ bottom: 8px;/);
+  assert.match(short, /\.chatbot-window \{[^}]*max-height: calc\(100dvh - 18px\);[^}]*margin-bottom: 0;/);
+  // Placed by the top and bottom of the page, it grows as tall as the page where a client's <body> has a transform
+  assert.doesNotMatch(short, /position: fixed|top:/);
   assert.match(short, /\.chatbot-window:not\(\.hidden\) \+ \.chatbot-launcher \{ display: none; \}/);
 });
 

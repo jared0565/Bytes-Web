@@ -57,9 +57,11 @@ const policy = page('privacy-policy.html');
 says('the Privacy Policy', policy, 'Our chat uses AI to write replies, and it tells you so when it opens.');
 says('the Privacy Policy', policy, 'It writes some of the emails we send you, which may go out without a person reading them first, and helps us draft proposals.');
 says('the Privacy Policy', policy, 'we send your messages, what you write in our contact form, and sometimes your name and email address, to companies that provide AI models');
-says('the Privacy Policy', policy, 'Hosting, infrastructure and AI providers');
+says('the Privacy Policy', policy, 'Hosting, infrastructure and AI providers necessary to operate our website and chat, to write emails and proposals, and to store your data');
 says('the dashboard', page('dashboard/index.html'), "When AI writes the replies, the chat tells visitors so. This can't be switched off.");
 says('the dashboard', page('dashboard/index.html'), 'Even with guided questions, AI may use those details to write emails to them and draft proposals, so say that too.');
+const notes = join(dist, 'dashboard', 'mode-notes.js');
+check(existsSync(notes) && !/no AI(?! in the chat)/.test(read(notes)), 'the note under Bot Mode says "no AI", but AI may still use the details (say "no AI in the chat")');
 
 // No page anywhere asks people to agree to the policy, or promises that nothing is shared (we use suppliers)
 const pages = files.filter(f => f.endsWith('.html')).map(f => [relative(dist, f), text(read(f))]);

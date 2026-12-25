@@ -163,8 +163,8 @@
         .chatbot-widget-container .btn-close-chat:focus-visible { outline: 2px solid var(--widget-text); outline-offset: -4px; }
 
         /* Tells visitors that AI writes the replies. In a strip of its own, so it stays in view while the messages
-           scroll. Its colours are fixed (about 12:1), so no accent a client picks can hide it. It is a <div>, not a
-           <p>, so a host page's styles for its paragraphs, and scripts that remove empty ones, don't reach it. */
+           scroll. Its colours are fixed (about 12:1), so no accent a client picks can hide it. It has a tag of its
+           own, so a host page's styles for all its <p> or <div> tags, and scripts that remove empty ones, miss it. */
         .chatbot-widget-container .chatbot-ai-note {
             display: block;
             visibility: visible;
@@ -183,7 +183,9 @@
             letter-spacing: normal;
             text-align: left;
             text-transform: none;
+            text-indent: 0;
             white-space: normal;
+            direction: ltr;
         }
         .chatbot-widget-container .chatbot-ai-note[hidden] { display: none; }
         .chatbot-widget-container .chatbot-ai-note a { color: #dfe4ec; text-decoration: underline; text-underline-offset: 2px; }
@@ -428,13 +430,13 @@
         }
 
         /* Too short for the launcher and a chat above it: a phone on its side, or a page zoomed in. The chat takes the
-           full height, over the launcher, so the text box and the × stay in view. */
+           full height, in place of the launcher, so the text box and the × stay in view. (dvh leaves out a phone
+           browser's own bars; 18px is 8px above and below, and the border.) */
         @media (min-width: 481px) and (max-height: 480px) {
+            .chatbot-widget-container { bottom: 8px; right: 1rem; }
             .chatbot-window {
-                position: fixed;
-                top: 8px; bottom: 8px; right: 1rem;
-                height: auto;
-                max-height: none;
+                max-height: calc(100vh - 18px);
+                max-height: calc(100dvh - 18px);
                 margin-bottom: 0;
             }
             .chatbot-window:not(.hidden) + .chatbot-launcher { display: none; }
@@ -509,7 +511,7 @@
                     </div>
                     <button class="btn-close-chat" id="btn-close-chat" aria-label="Close chat">&times;</button>
                 </div>
-                <div class="chatbot-ai-note" id="chatbot-ai-note" dir="ltr"></div>
+                <bfx-ai-note class="chatbot-ai-note" id="chatbot-ai-note"></bfx-ai-note>
                 <div class="chatbot-messages" id="chatbot-messages">
                     <div class="chat-message bot-message">${greeting}</div>
                 </div>

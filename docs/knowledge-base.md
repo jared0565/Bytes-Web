@@ -763,8 +763,8 @@ so anything that waits for the address to change will not run after a tap on one
     Bytes bot (`default`, on the 404 page) gets that link: a client informs their own visitors.
   - Every AI bot is also told to say that it is an AI assistant when asked (`HONEST_RULE`), whatever name its own prompt
     gives it. The leak guard leaves that rule out, and what it says in place of a leaked reply also says that it is an AI.
-  - In `widget.js` the note is a `<div>`: on a client's site, page-wide paragraph styles hid it, and scripts that remove
-    empty paragraphs removed it. The reply is shown before the note is updated, so the note can't cost a reply.
+  - In `widget.js` the note has a tag of its own (`<bfx-ai-note>`): on a client's site, page-wide styles for `<p>` or
+    `<div>` hid it or pushed the × out of view, and scripts that remove empty ones removed it. The reply is shown before the note is updated, so the note can't cost a reply.
   - Undoing it: website first, or both together. With only chatbot-api undone, scripted bots say that AI may write.
 - **Keyboard on phones.** On touch devices neither chat selects its text box when it opens, so the keyboard stays down
   and the greeting and choices have the screen. Both text boxes are 16px on touch devices, because iPhones zoom in on
