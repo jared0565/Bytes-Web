@@ -23,13 +23,13 @@ const element = () => {
 
 // Opens the chat box for a client. `config` is the settings answer (null: it can't be loaded); `replies` are the
 // answers to each message, in order. `missing` is an element that the client's own page took away.
-async function open({ clientId = 'acme', config, replies = [], session = null, missing = null }) {
+async function open({ clientId = 'acme', config, replies = [], session = null, missing = null, customElements }) {
   const byId = {}, sent = [];
   const get = (id) => (id === missing ? null : byId[id] ||= element());
   const body = element();
   const document = { currentScript: { getAttribute: () => clientId }, head: element(), body, createElement: element,
     createTextNode: (t) => ({ textContent: t }), getElementById: get };
-  const window = { matchMedia: () => ({ matches: false }), addEventListener() {} };
+  const window = { matchMedia: () => ({ matches: false }), addEventListener() {}, customElements };
   const fetch = async (url, init) => {
     if (String(url).includes('/public/config')) { if (!config) throw new Error('offline'); return { ok: true, json: async () => config }; }
     sent.push(JSON.parse(init.body));
@@ -37,7 +37,7 @@ async function open({ clientId = 'acme', config, replies = [], session = null, m
     if (!r) throw new Error('offline');
     return { ok: !r.error, status: r.error ? 502 : 200, json: async () => r };
   };
-  vm.runInNewContext(source, { document, window, URL, Date, console: { error() {} }, sessionStorage: { getItem: () => session, setItem() {} }, fetch, setTimeout, clearTimeout });
+  vm.runInNewContext(source, { document, window, HTMLElement: class {}, URL, Date, console: { error() {} }, sessionStorage: { getItem: () => session, setItem() {} }, fetch, setTimeout, clearTimeout });
   const settle = () => new Promise(r => setTimeout(r, 10));
   await settle();
   const note = get('chatbot-ai-note');
@@ -95,6 +95,15 @@ test('a client\'s page that styles or tidies up its own <p> or <div> tags leaves
   assert.match(noteRule, /direction: ltr;/, 'on a right-to-left page the full stop jumps to the wrong end');
 });
 
+test('the note\'s own tag is known to the browser, so a page that hides unknown tags doesn\'t hide it', async () => {
+  const known = {};
+  await open({ config: { usesAi: true }, customElements: { get: (n) => known[n], define: (n, c) => { known[n] = c; } } });
+  assert.deepEqual(Object.keys(known), ['bfx-ai-note']);
+  // A page that already has a tag of that name (or two of our scripts) must not stop the chat
+  const again = await open({ config: { usesAi: true }, customElements: { get: () => class {}, define() { throw new Error('already defined'); } } });
+  assert.equal(again.shown(), NOTE);
+});
+
 test('a note that went missing never costs a reply', async () => {
   const w = await open({ config: { usesAi: false }, missing: 'chatbot-ai-note', replies: [{ response: 'What is your name?', sessionId: 'b'.repeat(20), usesAi: false }, { response: 'And your email?', usesAi: false }] });
   await w.say('Hello');
@@ -120,6 +129,7 @@ test('a closed chat leaves the page under it free to click', () => {
   assert.match(rule('chatbot-widget-container'), /pointer-events: none;/);
   for (const part of ['chatbot-launcher', 'chatbot-window']) assert.match(rule(part), /pointer-events: auto;/, part);
   assert.match(rule('chatbot-window\\.hidden'), /pointer-events: none !important;/);
+  assert.match(rule('chatbot-launcher::before'), /pointer-events: none;/, 'the launcher\'s ring takes clicks around it');
 });
 
 test('the box never grows past the top of the screen, where the × would be out of reach', () => {
@@ -132,6 +142,10 @@ test('a short screen (a phone on its side, a zoomed page) has a layout of its ow
   assert.match(short, /\.chatbot-window \{[^}]*max-height: calc\(100dvh - 18px\);[^}]*margin-bottom: 0;/);
   // Placed by the top and bottom of the page, it grows as tall as the page where a client's <body> has a transform
   assert.doesNotMatch(short, /position: fixed|top:/);
+  // vh counts a phone browser's own bars, so the × would go off the top. A browser without dvh keeps the usual limit
+  assert.doesNotMatch(short.replace(/\/\*[\s\S]*?\*\//g, ''), /\dvh/);
+  // Out of the way of the closing box, which would jump up as the launcher comes back under it
+  assert.match(short, /\.chatbot-launcher \{ position: absolute; bottom: 0; right: 0; \}/);
   assert.match(short, /\.chatbot-window:not\(\.hidden\) \+ \.chatbot-launcher \{ display: none; \}/);
 });
 

@@ -63,6 +63,7 @@
             content: '';
             position: absolute;
             inset: 0;
+            pointer-events: none;
             border-radius: 50%;
             background: var(--widget-accent);
             opacity: 0.6;
@@ -435,14 +436,15 @@
 
         /* Too short for the launcher and a chat above it: a phone on its side, or a page zoomed in. The chat takes the
            full height, in place of the launcher, so the text box and the × stay in view. (dvh leaves out a phone
-           browser's own bars; 18px is 8px above and below, and the border.) */
+           browser's own bars; 18px is 8px above and below, and the border. A browser without dvh keeps the limit above.) */
         @media (min-width: 481px) and (max-height: 480px) {
             .chatbot-widget-container { bottom: 8px; right: 1rem; }
             .chatbot-window {
-                max-height: calc(100vh - 18px);
                 max-height: calc(100dvh - 18px);
                 margin-bottom: 0;
             }
+            /* Out of the way of the closing box, which would jump up as the launcher comes back under it */
+            .chatbot-launcher { position: absolute; bottom: 0; right: 0; }
             .chatbot-window:not(.hidden) + .chatbot-launcher { display: none; }
             .chatbot-header { padding: 0.5rem 1.5rem; }
             .chatbot-widget-container .chatbot-ai-note { padding: 0.35rem 1.5rem; }
@@ -505,6 +507,9 @@
         const launcherContent = widgetAvatar
             ? `<img src="${widgetAvatar}" alt="${widgetName}" style="width:38px;height:38px;border-radius:50%;object-fit:cover;">`
             : `<svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"></path></svg>`;
+
+        // Makes the note's tag known to the browser, so a page that hides tags it doesn't know leaves it alone
+        if (window.customElements && !window.customElements.get('bfx-ai-note')) window.customElements.define('bfx-ai-note', class extends HTMLElement {});
 
         container.innerHTML = `
             <div id="chatbot-window" class="chatbot-window hidden">
