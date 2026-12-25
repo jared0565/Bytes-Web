@@ -779,6 +779,8 @@ so anything that waits for the address to change will not run after a tap on one
     chosen, reads the chat for name, need, budget and timeline, and reads it again two messages later to update the lead.
   - When no AI model answers, the visitor is told so and asked for a name and email. The message is still logged, and the
     lead is saved without AI, in the visitor's own words (`noAnswer`). The next AI answer fills in its details.
+  - BytesFX is emailed when an AI company refuses for lack of credit, and when no model answers a visitor or can write an
+    email (`aiTrouble` in chatbot-api, `/api/webhooks/ai-trouble` in crm-api). At most one email a day for each problem.
   - Script bots: the script updates the lead as timeline and budget arrive.
   - An update never replaces a known value with an empty one, and never changes the email.
   - Nothing a visitor can see depends on the `leads` table. Every visitor who gives an email gets the same confirmation

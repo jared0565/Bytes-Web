@@ -178,7 +178,8 @@ async function callOpenAI(env: LlmEnv, model: string, effort: Effort | null, sys
 		}),
 	});
 	const data = (await res.json().catch(() => ({}))) as any;
-	if (!res.ok) throw new Error(`OpenAI ${res.status}: ${data?.error?.message || 'request failed'}`);
+	// OpenAI's code tells a spending limit from too many requests: both are 429
+	if (!res.ok) throw Object.assign(new Error(`OpenAI ${res.status}: ${data?.error?.message || 'request failed'}`), { code: data?.error?.code, type: data?.error?.type });
 	const text = data?.choices?.[0]?.message?.content?.trim();
 	if (!text) throw new Error('OpenAI returned no text');
 	return text;
@@ -804,6 +805,19 @@ export async function fallbackChain(env: LlmEnv, kind: 'chat' | 'email'): Promis
 export async function leadReaderModel(env: LlmEnv): Promise<string> {
 	const chosen = (await platformModels(env)).chatFallback;
 	return chosen && usableFallback(env, chosen) ? chosen : lastResort(env);
+}
+// How each company says that the account is out of credit or over a spending limit (their documentation, 25 December 2026).
+// Too many requests is not that, except at Google, which gives one answer for both. OpenRouter's "in-flight" 402 passes by itself.
+const NO_CREDIT = {
+	openrouter: /^OpenRouter 402\b(?!.*in-flight)|^OpenRouter 403: .*(budget|key) limit exceeded/i,
+	anthropic: /^402\b|credit balance is too low|reached your (specified )?(workspace )?API usage limits|enforced_spend_limit_reached/i,
+	openai: /^OpenAI 402\b|credit_balance_exhausted|insufficient_quota|spend_limit_exceeded|usage_limit_exceeded/i,
+	google: /^Gemini (402|429)\b/,
+};
+// The company that refused a call for that reason, or '' for any other failure
+export function outOfCredit(model: string, err: any): 'openrouter' | Provider | '' {
+	const company = model.startsWith(OPENROUTER_PREFIX) ? 'openrouter' : isGoogleModel(model) ? 'google' : model.startsWith('claude-') ? 'anthropic' : 'openai';
+	return NO_CREDIT[company].test([err?.message || err, err?.code, err?.type].filter(Boolean).join(' ')) ? company : '';
 }
 export const isGoogleModel = (id: string) => id.startsWith('gemini-');
 // Calls a backup: a Google model with no thinking setting, as before; another supplier's at low effort

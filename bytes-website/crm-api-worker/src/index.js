@@ -71,7 +71,7 @@ app.use('*', async (c, next) => {
 // Session cookies are SameSite=None (the API is on another site than the dashboard), so a hostile
 // page could otherwise POST to the API with the user's cookie. Browsers always send Origin on
 // cross-site POST/PUT/DELETE; refuse any that isn't ours. Public beacon/webhook routes are exempt.
-const CSRF_EXEMPT = new Set(['/api/webhooks/stripe', '/api/public/pageview', '/api/webhooks/new-lead', '/api/webhooks/domain-unlisted', '/api/public/website-lead', '/api/verify-email', '/api/unsubscribe']);
+const CSRF_EXEMPT = new Set(['/api/webhooks/stripe', '/api/public/pageview', '/api/webhooks/new-lead', '/api/webhooks/domain-unlisted', '/api/webhooks/ai-trouble', '/api/public/website-lead', '/api/verify-email', '/api/unsubscribe']);
 app.use('/api/*', async (c, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method) && !CSRF_EXEMPT.has(c.req.path)) {
         const origin = c.req.header('Origin');
@@ -4574,6 +4574,42 @@ app.post('/api/webhooks/domain-unlisted', async (c) => {
         await sendMail(mail, to, `Your chatbot was used on ${domain}`, emailShell(`<p>Your BytesFX chatbot was used on <strong>${escapeHtml(domain)}</strong>, which is not on its website list. It did not answer there, and nothing was changed.</p><p>If that is your website, add it in your dashboard under Chatbot → Install, and the chatbot will answer there. If it is not, ignore this email: nothing was saved and nothing was sent.</p><p><a href="${DASH(c.env)}" style="display:inline-block;background:#3987e5;color:#fff;padding:0.6rem 1.1rem;border-radius:8px;text-decoration:none;">Open the dashboard</a></p>`)).catch(e => console.error('[Unlisted] mail', e));
     }
     return c.json({ ok: true });
+});
+
+// The chat server says that AI failed: a company refused because the account is out of credit, or no model answered.
+// BytesFX is emailed, at most once a day for each problem. The words are all from here, so a call can't choose them.
+const AI_COMPANIES = {
+    openrouter: ['OpenRouter', 'https://openrouter.ai/settings/credits'], anthropic: ['Anthropic', 'https://platform.claude.com/settings/billing'],
+    openai: ['OpenAI', 'https://platform.openai.com/settings/organization/billing'], google: ['Google', 'https://aistudio.google.com/usage'],
+};
+const AI_DOWN = {
+    chat: ['No AI model is answering your chatbots', "A visitor wrote to one of your chatbots and no AI model answered. Visitors are told that the chat can't answer and are asked for a name and email. An enquiry with an email is saved as a lead, so check your dashboard."],
+    email: ['No AI model is working for your emails', 'No AI model could write or read a sales email. Some emails go out with ready-made text instead. Check recent leads in your dashboard.'],
+};
+const AI_ALERT_MS = 24 * 3600 * 1000, AI_ALERT_RETRY_MS = 10 * 60 * 1000;
+app.post('/api/webhooks/ai-trouble', async (c) => {
+    const raw = await c.req.text();
+    if (!(await webhookAllowed(c, raw))) return c.json({ error: 'Bad signature' }, 401);
+    let body; try { body = JSON.parse(raw); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const { problem, what } = body || {};
+    const list = problem === 'credit' ? AI_COMPANIES : problem === 'down' ? AI_DOWN : {};
+    if (typeof what !== 'string' || !Object.hasOwn(list, what)) return c.json({ ok: false }, 400);
+    const mail = await getMailSettings(c.env, HOUSE_CLIENT_ID), to = alertAddress(c.env, HOUSE_CLIENT_ID, await clientConfig(c.env, HOUSE_CLIENT_ID), mail);
+    if (!to) { console.error('[AI trouble] There is no address to tell:', problem, what); return c.json({ ok: false }, 503); }
+    // One statement decides who sends it, so many failures at once send one email
+    const key = `${problem}:${what}`, now = Date.now();
+    await c.env.DB.prepare('CREATE TABLE IF NOT EXISTS ai_alerts (key TEXT PRIMARY KEY, sent_at INTEGER NOT NULL)').run();
+    const mine = await c.env.DB.prepare('INSERT INTO ai_alerts (key, sent_at) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET sent_at = excluded.sent_at WHERE ai_alerts.sent_at <= ?').bind(key, now, now - AI_ALERT_MS).run();
+    if (!mine.meta?.changes) return c.json({ ok: true, duplicate: true });
+    const links = Object.values(problem === 'credit' ? { [what]: list[what] } : AI_COMPANIES).map(([name, url]) => `<a href="${url}">${name}</a>`).join(', ');
+    const [subject, text] = problem === 'down' ? list[what] : [`${list[what][0]} refused your AI: out of credit or over its limit`,
+        `${list[what][0]} refused a request from your chatbots or AI emails because the account is out of credit or over its limit. A backup model answers where it can.`];
+    const sent = await sendMail(mail, to, subject, emailShell(`<p>${text}</p><p>Check credit and limits: ${links}</p><p>You get this at most once a day while it goes on.</p>`)).catch(err => ({ ok: false, error: err?.message }));
+    if (!sent.ok) {
+        console.error('[AI trouble] The email was not sent:', key, sent.error);
+        await c.env.DB.prepare('UPDATE ai_alerts SET sent_at = ? WHERE key = ? AND sent_at = ?').bind(now - AI_ALERT_MS + AI_ALERT_RETRY_MS, key, now).run();
+    }
+    return c.json({ ok: sent.ok });
 });
 
 function requireAdmin(c) {
