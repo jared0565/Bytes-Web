@@ -9,7 +9,8 @@ const chatHistory = [];
 //   sessionKey  its own conversation, so a chat begun on the homepage doesn't carry on in it (and the reverse)
 //   choices     its own quick questions, shown when a chat opens in place of the bot's services:
 //               { label } sends the label as the visitor's message; { label, href } is a link
-export function initChatbot({ sessionKey = 'bytesfx_chat_default', choices: pageChoices = null, unavailableMessage = null } = {}) {
+//   unavailableMessage  what to say when the chat can't be reached
+export function initChatbot({ sessionKey = 'bytesfx_chat_default', choices: pageChoices = null, unavailableMessage = CHAT_DOWN } = {}) {
   const btnOpen = document.getElementById('btnOpenChat');
   const btnClose = document.getElementById('btnCloseChat');
   const chatWindow = document.getElementById('chatbot-window');
@@ -263,7 +264,10 @@ const LINKEDIN_URL = 'https://www.linkedin.com/in/fbmacagba/';
 let storageKey = 'bytesfx_chat_default';
 let chatSessionId = null;
 
-// A product demo can give an explicit recovery message instead of the homepage's canned replies.
+// Shown when the chat server can't be reached or returns an error. Nothing the visitor types is saved then, so it asks
+// for nothing and sends them to the contact form. The demo on the AI chatbot page gives its own message.
+const CHAT_DOWN = "The chat isn't available right now. Please use the contact form and the team will reply by email: https://web.bytesfx.com/#contact";
+
 async function generateChatResponse(userMessage, unavailableMessage) {
   try {
     const res = await fetch(CHAT_API_URL, {
@@ -284,66 +288,5 @@ async function generateChatResponse(userMessage, unavailableMessage) {
     console.error('Chat API error:', err);
   }
 
-  return unavailableMessage || getFallbackResponse(userMessage);
-}
-
-// Sales-optimized chatbot responses
-function getFallbackResponse(userMessage) {
-  const message = userMessage.toLowerCase();
-
-  // Check for lead capture keywords
-  if (message.includes('contact') || message.includes('get started') || message.includes('hire') || message.includes('quote') || message.includes('price') || message.includes('cost')) {
-    return "I'd love to help you get started! Could you share your name and email so one of our specialists can reach out with a personalized quote?";
-  }
-
-  // Website upgrading (before the website branch, so "upgrade my website" lands here)
-  if (message.includes('upgrade') || message.includes('upgrading') || message.includes('redesign') || message.includes('refresh')) {
-    return "We upgrade the site you already have: a redesign that fixes what is slow, what is unclear and what is not converting, without losing what you have already earned. Want us to take a look at it?";
-  }
-
-  // Website development
-  if (message.includes('website') || message.includes('web design') || message.includes('web development')) {
-    return "We specialize in high-performance websites designed for maximum ROI. Our sites are optimized for conversions, fast-loading, and built to scale your business. Would you like to schedule a free consultation?";
-  }
-
-  // Application development
-  if (message.includes('app') || message.includes('application') || message.includes('software')) {
-    return "Our custom application development service delivers tailored solutions to streamline your business operations. From internal tools to customer-facing apps, we've got you covered. What's your specific use case?";
-  }
-
-  // Chatbot / AI
-  if (message.includes('chatbot') || message.includes('ai') || message.includes('automation')) {
-    return "We design and implement intelligent consultant chatbots that qualify leads, answer questions, and drive sales 24/7. Our AI solutions are built to maximize your conversion rates. Interested in seeing a demo?";
-  }
-
-  // Pricing
-  if (message.includes('price') || message.includes('pricing') || message.includes('cost') || message.includes('expensive')) {
-    return `Websites and apps are quoted once the team understands the project. Chatbot plans start free, and paid plans start at ${PLAN_DATA.currency}${Math.min(...PLAN_DATA.plans.filter(p => p.price > 0).map(p => p.price))} a month. Shall I pass your details to the team for a quote?`;
-  }
-
-  // Process / timeline
-  if (message.includes('time') || message.includes('how long') || message.includes('process') || message.includes('timeline')) {
-    return "Every project starts with a short conversation about what you need. The team then sends a written quote with the timeline, so you know both before anything starts. Would you like them to get in touch?";
-  }
-
-  // Portfolio / work
-  if (message.includes('portfolio') || message.includes('work') || message.includes('projects') || message.includes('example')) {
-    return "Tell me a little about what you have in mind, and the team will reply by email within 24 hours with how they would approach it. What's the best email for you?";
-  }
-
-  // Contact request
-  if (message.includes('yes') || message.includes('sure') || message.includes('okay') || message.includes('definitely')) {
-    return "Great! Please share your name and email, and our team will be in touch within 24 hours with a personalized proposal for your project.";
-  }
-
-  // Default responses - keep the conversation going
-  const defaultResponses = [
-    "That's a great question! To help you better, could you tell me more about your project or business goals?",
-    "I'd love to learn more about your specific needs. What problem are you trying to solve?",
-    "Absolutely! Let's find the perfect solution for you. What's your timeline and budget range?",
-    "Sounds interesting! Could you share a bit more about what you're looking to achieve?",
-    "We're here to help! What specific service interests you the most - website development, applications, or chatbots?"
-  ];
-
-  return defaultResponses[Math.floor(Math.random() * defaultResponses.length)];
+  return unavailableMessage;
 }
