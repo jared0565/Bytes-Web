@@ -41,6 +41,22 @@ says('the pricing section', page('ai-chatbot/index.html'), PRICES);
 const billing = join(dist, 'dashboard', 'billing-page.js');
 says('Plan & billing', existsSync(billing) ? read(billing) : '', PRICES);
 
+// AI writes the replies in the chat: visitors read it before the first message, in the same words on our own two
+// chats (which carry the policy link) and in clients' chat box, and the policy says what it means for them
+const AI_NOTE = "You're chatting with an AI assistant, not a person. It can make mistakes.";
+for (const p of ['index.html', 'ai-chatbot/index.html']) {
+    const f = join(dist, p), html = existsSync(f) ? read(f) : '';
+    const note = html.match(/<p id="chatAiNote"[^>]*>([\s\S]*?)<\/p>/);
+    check(note && text(note[1]) === `${AI_NOTE} How we use your information` && note[1].includes('href="/privacy-policy.html"'), `the chat on ${p} does not say "${AI_NOTE}" with a link to the policy`);
+    check(note && html.indexOf(note[0]) < html.indexOf('id="chat-messages"'), `the note on ${p} is not above the messages`);
+}
+const widget = join(dist, 'widget.js');
+check(existsSync(widget) && read(widget).includes(AI_NOTE), "clients' chat box (widget.js) does not carry the same note");
+const policy = page('privacy-policy.html');
+says('the Privacy Policy', policy, 'Our chat uses AI to write replies, and it tells you so when it opens.');
+says('the Privacy Policy', policy, 'Hosting, infrastructure and AI providers');
+says('the dashboard', page('dashboard/index.html'), "When AI writes the replies, the chat tells visitors so. This can't be switched off.");
+
 // No page anywhere asks people to agree to the policy, or promises that nothing is shared (we use suppliers)
 const pages = files.filter(f => f.endsWith('.html')).map(f => [relative(dist, f), text(read(f))]);
 for (const [where, copy] of [...pages, ['the contact form', form]]) {
@@ -53,4 +69,4 @@ if (fails.length) {
     fails.forEach(f => console.error(`[wording] ${f}`));
     process.exit(1);
 }
-console.log(`[wording] ${pages.length} pages: the Privacy Policy, Data Deletion and price wording is in place`);
+console.log(`[wording] ${pages.length} pages: the Privacy Policy, Data Deletion, price and AI wording is in place`);

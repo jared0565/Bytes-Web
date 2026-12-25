@@ -94,6 +94,7 @@ export function initChatbot({ sessionKey = 'bytesfx_chat_default', choices: page
   else if (!chatSessionId) {
     fetch(`${CHAT_API_URL}/public/config?clientId=default`)
       .then((res) => (res.ok ? res.json() : null))
+      .then((cfg) => { showAiNote(cfg?.usesAi); return cfg; })
       .then((cfg) => showChoices((Array.isArray(cfg?.services) ? cfg.services : []).filter((s) => typeof s === 'string' && s.trim()).slice(0, 8)))
       .catch(() => { /* no buttons */ });
   }
@@ -183,6 +184,13 @@ function initFloating({ btnOpen, btnClose, chatWindow, chatInput }) {
   });
 }
 
+// The pages say from the start that AI writes the replies (#chatAiNote). The note goes only when the server says that
+// this bot is not using AI, and comes back if that changes. An answer that doesn't say leaves it as it was.
+function showAiNote(usesAi) {
+  const note = document.getElementById('chatAiNote');
+  if (note && typeof usesAi === 'boolean') note.hidden = !usesAi;
+}
+
 function addChatMessage(text, sender) {
   const chatMessages = document.getElementById('chat-messages');
   if (!chatMessages) return;
@@ -255,6 +263,7 @@ async function generateChatResponse(userMessage, unavailableMessage) {
       body: JSON.stringify({ message: userMessage, clientId: 'default', sessionId: chatSessionId })
     });
     const data = await res.json();
+    showAiNote(data.usesAi);
     if (data.sessionId && data.sessionId !== chatSessionId) {
       chatSessionId = data.sessionId;
       try { sessionStorage.setItem(storageKey, chatSessionId); } catch (_) { /* storage blocked */ }

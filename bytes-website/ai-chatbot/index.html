@@ -115,6 +115,7 @@
                 <p class="cb-chat-status"><span class="cb-chat-dot" aria-hidden="true"></span>Live on this page</p>
               </div>
             </div>
+            <p id="chatAiNote" class="chat-ai-note">You're chatting with an AI assistant, not a person. It can make mistakes. <a href="/privacy-policy.html" target="_blank" rel="noopener">How we use your information</a></p>
             <div id="chat-messages" class="cb-chat-messages" aria-live="polite">
               <div class="chat-message bot-message">
                 <p>Hi! I'm the BytesFX chatbot. Ask me about our chatbot, how to set it up or what it costs.</p>
@@ -127,7 +128,7 @@
               </div>
               <form id="chatForm">
                 <label for="chatInput" class="sr-only">Your message</label>
-                <input type="text" id="chatInput" placeholder="Type a question" autocomplete="off" aria-describedby="chatCount" required>
+                <input type="text" id="chatInput" placeholder="Type a question" autocomplete="off" aria-describedby="chatAiNote chatCount" required>
                 <button type="submit" class="cb-chat-send" aria-label="Send">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7z"/></svg>
                 </button>

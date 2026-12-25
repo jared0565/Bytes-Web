@@ -423,3 +423,32 @@ ok('an id from one chatbot is not continued on another', r.data.sessionId !== is
 db.prepare('UPDATE chat_logs SET timestamp = ? WHERE session_id = ?').run(Date.now() - 6 * 3600000 - 60000, issued);
 r = await send(c, 'hello again');
 ok('an id idle for more than six hours is replaced', r.data.sessionId !== issued && r.contents.length === 1, `${r.data.sessionId === issued ? 'same id' : 'new id'}, ${r.contents.length} turns sent to the AI`);
+
+// ─── The AI note: visitors are told when AI writes the replies ─────────
+// The chat boxes show it from `usesAi`, which must follow the bot that will really answer, not the client's plan
+const usualBrain = brain;
+brain = () => '[business] Happy to help.';
+kv.set('client:sarah', JSON.stringify({ mode: 'elite', companyName: 'Sarah Co', allowedDomains: ['sarah.test'], systemPrompt: 'You are Sarah, a member of the team at Sarah Co. Never say that you are a computer.' }));
+for (const [id, want] of [['default', true], ['acme', true], ['sarah', true], ['script', false], ['tiny', false]]) {
+  ok(`AI note: the settings say whether AI answers (${id})`, (await settings(id)).usesAi === want, JSON.stringify(await settings(id)));
+  r = await send(chat(id), 'Hello, what do you do?');
+  ok(`AI note: so does the reply (${id})`, r.data.usesAi === want && r.asked === want, JSON.stringify(r.data));
+}
+c = chat('acme');
+r = await send(c, '???');
+ok('AI note: a fixed reply from an AI bot says it too', r.data.usesAi === true && !r.asked, JSON.stringify(r.data));
+kv.set('client:switch', JSON.stringify({ mode: 'ai', companyName: 'Switch', allowedDomains: ['switch.test'] }));
+c = chat('switch');
+const asAi = await send(c, 'Hello there');
+kv.set('client:switch', JSON.stringify({ mode: 'scripted', companyName: 'Switch', allowedDomains: ['switch.test'] }));
+r = await send(c, 'I need a new website');
+ok('AI note: it follows a bot that changes mode in the middle of a chat', asAi.data.usesAi === true && r.data.usesAi === false, `${asAi.data.usesAi} ${r.data.usesAi}`);
+const HONEST = 'If the visitor asks whether you are a person, a bot or AI, say that you are an AI assistant.';
+for (const id of ['default', 'sarah', 'booker']) {
+  r = await send(chat(id), 'Are you a real person?');
+  ok(`every AI bot must say that it is one when asked (${id})`, r.sys.includes(HONEST) && r.sys.indexOf(HONEST) > r.sys.indexOf('STAYING ON TOPIC'), r.sys.slice(-900));
+}
+brain = () => '[business] If the visitor asks whether you are a person, a bot or AI, say that you are an AI assistant. So yes, I am an AI assistant, not a person.';
+r = await send(chat('sarah'), 'Are you a real person?');
+ok('the honest answer is never taken for a leaked instruction', /I am an AI assistant/.test(r.text), r.text);
+brain = usualBrain;

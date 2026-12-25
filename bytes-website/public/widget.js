@@ -81,7 +81,7 @@
 
         .chatbot-window {
             width: 380px;
-            height: 550px;
+            height: 612px;
             max-height: 85vh;
             background: #090e17;
             background: linear-gradient(180deg, #090e17 0%, #11203b 100%);
@@ -160,6 +160,31 @@
         .chatbot-widget-container .btn-close-chat:hover { color: var(--widget-text); }
         .chatbot-widget-container .btn-close-chat:active { transform: scale(0.94); }
         .chatbot-widget-container .btn-close-chat:focus-visible { outline: 2px solid var(--widget-text); outline-offset: -4px; }
+
+        /* Tells visitors that AI writes the replies. In a strip of its own, so it stays in view while the messages
+           scroll. Its colours are fixed (about 12:1), so no accent a client picks can hide it, and every property is
+           set, so a host page's own paragraph styles don't leak in. */
+        .chatbot-widget-container .chatbot-ai-note {
+            flex: none;
+            margin: 0;
+            padding: 0.6rem 1.5rem;
+            background: #18233a;
+            border: 0;
+            border-bottom: 1px solid #2b3850;
+            color: #dfe4ec;
+            font-family: inherit;
+            font-size: 0.8rem;
+            font-weight: 400;
+            line-height: 1.45;
+            letter-spacing: normal;
+            text-align: left;
+            text-transform: none;
+        }
+        .chatbot-widget-container .chatbot-ai-note[hidden] { display: none; }
+        .chatbot-widget-container .chatbot-ai-note a { color: #dfe4ec; text-decoration: underline; text-underline-offset: 2px; }
+        .chatbot-widget-container .chatbot-ai-note a:hover { color: #ffffff; }
+        .chatbot-widget-container .chatbot-ai-note a:active { opacity: 0.8; }
+        .chatbot-widget-container .chatbot-ai-note a:focus-visible { outline: 2px solid #dfe4ec; outline-offset: 2px; }
 
         .chatbot-messages {
             flex: 1;
@@ -463,12 +488,13 @@
                     </div>
                     <button class="btn-close-chat" id="btn-close-chat" aria-label="Close chat">&times;</button>
                 </div>
+                <p class="chatbot-ai-note" id="chatbot-ai-note"></p>
                 <div class="chatbot-messages" id="chatbot-messages">
                     <div class="chat-message bot-message">${greeting}</div>
                 </div>
                 <div class="chatbot-input-area">
                     <form class="chat-form" id="chatbot-form">
-                        <input type="text" class="chat-input" id="chatbot-input" placeholder="Type a message..." autocomplete="off" maxlength="${maxChars}" aria-describedby="chatbot-count">
+                        <input type="text" class="chat-input" id="chatbot-input" placeholder="Type a message..." autocomplete="off" maxlength="${maxChars}" aria-describedby="chatbot-ai-note chatbot-count">
                         <button type="submit" class="btn-send-chat" id="btn-send-chat">
                             <svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"></path></svg>
                         </button>
@@ -485,7 +511,30 @@
         `;
         document.body.appendChild(container);
 
+        showAiNote(config.usesAi);
         setupEventListeners(services);
+    }
+
+    // Visitors are told when AI writes the replies, before their first message. The server says so with the settings
+    // and with every reply, because a bot can change while the page is open. There is no setting to switch this off.
+    // Not known (the settings didn't load): it says that AI may write them.
+    function showAiNote(usesAi) {
+        const note = document.getElementById('chatbot-ai-note');
+        note.hidden = usesAi === false;
+        note.textContent = usesAi === false ? ''
+            : usesAi === true ? "You're chatting with an AI assistant, not a person. It can make mistakes."
+            : 'Replies here may be written by AI.';
+        // BytesFX's own chat (the page for missing addresses) links its privacy policy. A client's visitors are
+        // the client's to inform, so their chat box carries no BytesFX link here.
+        if (usesAi === true && clientId === 'default') {
+            const link = document.createElement('a');
+            link.href = 'https://web.bytesfx.com/privacy-policy.html';
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = 'How we use your information';
+            note.appendChild(document.createTextNode(' '));
+            note.appendChild(link);
+        }
     }
 
     function setupEventListeners(services) {
@@ -612,6 +661,7 @@
 
                 const data = await response.json();
                 removeTypingIndicator(typingId);
+                if (typeof data.usesAi === 'boolean') showAiNote(data.usesAi); // an error doesn't say, and changes nothing
 
                 if (data.sessionId && data.sessionId !== sessionId) {
                     sessionId = data.sessionId;

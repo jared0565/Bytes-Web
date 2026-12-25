@@ -1004,9 +1004,10 @@ section {
   right: 0;
   width: 380px;
   max-width: calc(100vw - 32px);
-  /* Tall enough for the greeting and all five choices without scrolling. On a screen under about 770px tall the
-     open chat covers the right end of the site header; it sits above the header, so its × stays in view. */
-  height: 560px;
+  /* Tall enough for the AI note, the greeting and all five choices without scrolling. On a screen under about
+     815px tall the open chat covers the right end of the site header; it sits above the header, so its × stays
+     in view. */
+  height: 605px;
   max-height: calc(100vh - 150px);
   background: var(--bg-secondary);
   border: 1px solid var(--glass-border);
@@ -1069,6 +1070,22 @@ section {
 .btn-close-chat:hover {
   color: var(--text-primary);
 }
+
+/* Says that AI writes the replies. A strip of its own, so it stays in view while the messages scroll */
+.chat-ai-note {
+  flex: none;
+  margin: 0;
+  padding: var(--spacing-xs) var(--spacing-md);
+  border-bottom: 1px solid var(--glass-border);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.chat-ai-note[hidden] { display: none; }
+.chat-ai-note a { color: var(--text-primary); text-decoration: underline; text-underline-offset: 2px; }
+.chat-ai-note a:hover { color: var(--color-primary); }
+.chat-ai-note a:active { opacity: 0.8; }
+.chat-ai-note a:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 
 .chatbot-messages {
   flex: 1;
