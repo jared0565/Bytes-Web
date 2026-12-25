@@ -10,8 +10,10 @@ import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const build = join(here, '.build');
-rmSync(build, { recursive: true, force: true });
-mkdirSync(join(build, 'src'), { recursive: true });
+// Emptied, not removed: Windows refuses to remove a folder that another program (an open terminal) stands in
+mkdirSync(build, { recursive: true });
+for (const old of readdirSync(build)) rmSync(join(build, old), { recursive: true, force: true });
+mkdirSync(join(build, 'src'));
 cpSync(join(here, '..', 'src'), join(build, 'src'), { recursive: true });
 const plans = pathToFileURL(join(here, '..', '..', 'public', 'plans.json')).href;
 const idx = join(build, 'src', 'index.js');
@@ -19,7 +21,7 @@ writeFileSync(idx, readFileSync(idx, 'utf8').replace("from '../../public/plans.j
     + '\nexport { signJWT, app as __app, generateOAuthState };\n'
     // `typeof` on a name the build does not have is safe, so a suite can ask for a helper
     // that only exists in a later commit and report a FAIL rather than crash the module
-    + `\nexport const __internals = { ${['enforcePlanLimits', 'reconcileBilling', 'sendBillingNotices', 'settingsDiff', 'handleVerificationCron', 'handleDripCron', 'claimKeys', 'claimSignup', 'finishSignup', 'dropPendingClaims', 'userForEmail', 'ensureAccountSchema', 'newRecoveryCodes', 'recoveryHash', 'normaliseRecovery', 'acceptCode'].map(n => `${n}: typeof ${n} !== "undefined" ? ${n} : null`).join(', ')} };\n`);
+    + `\nexport const __internals = { ${['enforcePlanLimits', 'reconcileBilling', 'sendBillingNotices', 'settingsDiff', 'handleVerificationCron', 'handleDripCron', 'startCloseFlow', 'claimKeys', 'claimSignup', 'finishSignup', 'dropPendingClaims', 'userForEmail', 'ensureAccountSchema', 'newRecoveryCodes', 'recoveryHash', 'normaliseRecovery', 'acceptCode'].map(n => `${n}: typeof ${n} !== "undefined" ? ${n} : null`).join(', ')} };\n`);
 writeFileSync(join(build, 'package.json'), '{"type":"module"}');
 // No suite reaches the real network. A suite that needs an outside service plays it by setting
 // its own globalThis.fetch; one that does not gets this, which fails every request the way an
@@ -30,6 +32,13 @@ writeFileSync(noNetwork, "globalThis.fetch = async (u) => { throw new Error('no 
 
 const all = readdirSync(here).filter(f => f.endsWith('.mjs') && f !== 'run.mjs').map(f => f.slice(0, -4));
 const want = process.argv.slice(2).length ? process.argv.slice(2) : all;
+// leaddel runs the chat worker too, bundled the way its own tests do it (chatbot-api needs its packages installed)
+if (want.includes('leaddel')) {
+    const chat = join(here, '..', '..', '..', 'chatbot-api'), out = join(build, 'chat-bundle.mjs');
+    execFileSync('npx', ['esbuild', 'src/index.ts', '--bundle', '--format=esm', '--platform=node', '--external:cloudflare:workers', '--outfile=../bytes-website/crm-api-worker/test/.build/chat-bundle.mjs', '--log-level=error'], { cwd: chat, stdio: 'inherit', shell: process.platform === 'win32' });
+    writeFileSync(out, readFileSync(out, 'utf8').replace(/from "cloudflare:workers"/g, 'from "./cfw.mjs"'));
+    writeFileSync(join(build, 'cfw.mjs'), 'export class WorkerEntrypoint {}\n');
+}
 let failed = 0;
 for (const name of want) {
     cpSync(join(here, `${name}.mjs`), join(build, `${name}.mjs`));

@@ -1,6 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { testModel, MAX_MODEL_TESTS, proveNewModels, movedModel, callChosenModel, geminiSpent, publicCatalog, modelIsPremium, chatDefaultModel, emailDefaultModel, fallbackChain, leadReaderModel, callFallback, isGoogleModel, outOfCredit, checkPlatformModels } from './llm';
 import { counted } from './costs';
+import { MARKS_TABLE, emailMark, chatMark, EMAIL_RE, placeholderEmail } from '../../bytes-website/crm-api-worker/src/deletion-mark.js';
 // Message limits per bot mode come from the shared plan list (same file the website and dashboard show)
 import PLAN_DATA from '../../bytes-website/public/plans.json';
 
@@ -228,33 +229,57 @@ const safeHttpsUrl = (u: string) => { try { const x = new URL(u); return x.proto
 let schemaReady = false;
 async function ensureSchema(env: Env) {
 	if (schemaReady) return;
-	for (const sql of ['ALTER TABLE chat_logs ADD COLUMN session_id TEXT', 'ALTER TABLE leads ADD COLUMN session_id TEXT',
-		'ALTER TABLE chat_logs ADD COLUMN flag TEXT', 'ALTER TABLE chat_logs ADD COLUMN visitor TEXT']) {
-		try { await env.DB.prepare(sql).run(); } catch { /* column already exists */ }
+	// received_at: when the message arrived. `timestamp` is when its reply was saved, some seconds later.
+	for (const [table, column, type] of [['chat_logs', 'session_id', 'TEXT'], ['leads', 'session_id', 'TEXT'], ['chat_logs', 'flag', 'TEXT'],
+		['chat_logs', 'visitor', 'TEXT'], ['chat_logs', 'received_at', 'INTEGER']]) {
+		const there = () => env.DB.prepare(`SELECT ${column} FROM ${table} LIMIT 1`).first().then(() => true, () => false);
+		if (await there()) continue;
+		// An error counts as "already there" only when the column can be read. If not, the next request tries again
+		try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).run(); } catch (e) { if (!(await there())) throw e; }
 	}
 	await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_chat_logs_session ON chat_logs (session_id)').run();
 	await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_chat_logs_client_ts ON chat_logs (client_id, timestamp)').run();
 	await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_chat_logs_visitor ON chat_logs (client_id, visitor, timestamp)').run();
+	// The marks of deleted leads and chats (deletion-mark.js). Without them a chat still works and its lead is still saved.
+	try { await env.DB.prepare(MARKS_TABLE).run(); } catch (e) { console.error('[Deletion] marks table:', e); }
 	schemaReady = true;
 }
 
 // What the AI said a message was. Stored with each turn (chat_logs.flag) so mistakes can be reviewed.
 type Label = 'business' | 'offtopic' | 'spam';
 type Turn = { role: 'user' | 'model', parts: { text: string }[] };
-async function loadHistory(env: Env, clientId: string, sessionId: string): Promise<{ turns: Turn[], labels: Label[], count: number }> {
+async function loadHistory(env: Env, clientId: string, sessionId: string): Promise<{ turns: Turn[], labels: Label[], times: number[], count: number }> {
 	const since = Date.now() - SESSION_TTL_MS;
 	const [rows, cnt] = await Promise.all([
-		env.DB.prepare('SELECT user_message, bot_response, flag FROM chat_logs WHERE session_id = ? AND client_id = ? AND timestamp > ? ORDER BY id DESC LIMIT ?')
+		env.DB.prepare('SELECT user_message, bot_response, flag, COALESCE(received_at, timestamp) AS at FROM chat_logs WHERE session_id = ? AND client_id = ? AND timestamp > ? ORDER BY id DESC LIMIT ?')
 			.bind(sessionId, clientId, since, HISTORY_EXCHANGES).all(),
 		env.DB.prepare('SELECT COUNT(*) AS n FROM chat_logs WHERE session_id = ? AND client_id = ? AND timestamp > ?').bind(sessionId, clientId, since).first(),
 	]);
-	const turns: Turn[] = [], labels: Label[] = [];
+	const turns: Turn[] = [], labels: Label[] = [], times: number[] = []; // times: when each of the visitor's messages arrived
 	for (const r of ((rows.results || []) as any[]).reverse()) {
 		turns.push({ role: 'user', parts: [{ text: String(r.user_message || '') }] });
 		turns.push({ role: 'model', parts: [{ text: String(r.bot_response || '') }] });
 		labels.push(r.flag === 'offtopic' || r.flag === 'spam' ? r.flag : 'business');
+		times.push(Number(r.at));
 	}
-	return { turns, labels, count: Number((cnt as any)?.n || 0) };
+	// The two reads can fall on either side of a deletion: a chat whose messages were read is there
+	return { turns, labels, times, count: Math.max(Number((cnt as any)?.n || 0), times.length) };
+}
+
+const typedEmail = (text: string) => clip(emailIn(text, EMAIL_RE), 254).toLowerCase(); // a lead keeps 254 characters of it
+// A deletion ends the chats it touched, so the next message starts a new chat, with nothing of the old one in it: whatever
+// is typed next (perhaps by somebody else) is a new enquiry like any other, and no other rule has to know of deletions.
+// It is the chat whose own lead or messages were deleted; or, when this message gives a deleted address again, a chat that
+// already held that address when it was deleted. Not one that has a lead of its own by now: that lead was left on purpose.
+// Nor one that went on after the deletion because the marks couldn't be read: what was typed since would go with it.
+async function endedByDeletion(env: Env, clientId: string, sessionId: string, message: string, history: Turn[], times: number[], arrived: number): Promise<boolean> {
+	const again = typedEmail(message), held = again ? times.filter((_, i) => typedEmail(history[i * 2].parts[0].text) === again) : [];
+	const never = Number.MAX_SAFE_INTEGER;
+	try {
+		return !!await env.DB.prepare('SELECT 1 AS ended FROM deletion_marks WHERE client_id = ? AND at < ? AND ((mark = ? AND at >= ?)'
+			+ ' OR (mark = ? AND at >= ? AND NOT EXISTS (SELECT 1 FROM leads WHERE client_id = ? AND session_id = ?))) LIMIT 1')
+			.bind(clientId, arrived, chatMark(sessionId), Math.max(...times), held.length ? await emailMark(env.WEBHOOK_SECRET, clientId, again) : '', held.length ? Math.min(...held) : never, clientId, sessionId).first();
+	} catch (e: any) { console.error('[Deletion] marks not read:', e?.message || e); return false; } // the chat goes on as it is
 }
 
 // Every per-visitor limit counts a network, not an address: an IPv4 address, or the first half (/64) of an IPv6 one,
@@ -329,8 +354,6 @@ const UNKNOWN = 'Not yet specified';
 // How every reply starts when no AI model answers, and how a lead's summary starts when no AI has read the chat
 const NO_ANSWER = "I can't answer right now";
 const OWN_WORDS = "In the visitor's words: ";
-// test@test.com, a@a.com, name@example.com: addresses nobody reads, so they are not taken as the visitor's email
-const placeholderEmail = (e: string) => { const [local, domain = ''] = e.toLowerCase().split('@'); return /^(example\.(com|org|net)|test\.com)$/.test(domain) || local === domain.split('.')[0]; };
 const emailIn = (text: string, emailRegex: RegExp) => { const m = text.match(emailRegex)?.[0] || ''; return m && !placeholderEmail(m) ? m : ''; };
 // The email a chat has given: the latest real one the visitor typed
 function chatEmail(texts: string[], emailRegex: RegExp): string {
@@ -538,6 +561,7 @@ THIS TURN
 
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+		const arrived = Date.now();
 		const origin = request.headers.get('Origin');
 		const url = new URL(request.url);
 		let cors: Record<string, string> = getPublicCorsHeaders(origin);
@@ -641,16 +665,19 @@ export default {
 		const full = await overDailyCap(env, clientId, tier, visitor);
 		if (full) return reply(`${full === 'bot' ? "Thanks for your message! I can't take more chats today." : "Thanks for chatting! That's as much as I can help with today."} To reach the team, please use ${form}`);
 
-		const { turns: history, labels, count: sessionCount } = await loadHistory(env, clientId, sessionId);
+		let { turns: history, labels, times, count: sessionCount } = await loadHistory(env, clientId, sessionId);
+		if (sessionCount && await endedByDeletion(env, clientId, sessionId, message, history, times, arrived)) {
+			history = []; labels = []; times = []; sessionCount = 0;
+		}
 		// Only a chat this server started is continued. An id with no messages saved under it for this chatbot
-		// (made up, another chatbot's, or idle too long) has nothing to continue, so the chat gets a new one.
+		// (made up, another chatbot's, idle too long, or ended by a deletion) has nothing to continue, so the chat gets a new one.
 		if (claimed && !sessionCount) sessionId = crypto.randomUUID();
 		// Where the visitor is, as a country code, and nothing else. The per-request log line is off (the request
 		// headers carry the visitor's IP address), and a console.log entry carries no request context of its own, so
 		// the country is logged here instead: one line per chat, on its first message. The chat text, the visitor's
 		// address and the request headers never go into it.
 		if (!sessionCount) console.log({ kind: 'chat', country: request.cf?.country || null, clientId });
-		const emailRegex = /[a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,190}\.[a-zA-Z]{2,24}/;
+		const emailRegex = EMAIL_RE;
 		const said = [...history.filter(h => h.role === 'user').map(h => h.parts[0].text), message];
 		const email = chatEmail(said, emailRegex);
 		// A chat ends when the AI calls a message spam, or calls a second one off-topic; and at the message limit
@@ -665,18 +692,28 @@ export default {
 		const emailAt = said.findIndex(t => !!emailIn(t, emailRegex));
 		const emailNow = !!email && emailAt === said.length - 1;
 		type SavedLead = { id: number, name: string, service: string, budget: string, summary: string };
+		// A deleted lead or chat leaves a mark (deletion-mark.js). An address last typed before the mark makes no lead, whether
+		// the mark is on the address or on this chat (which may hold another address of the same person). Typed after it, it does.
+		const typedAt = (to: string) => { const at = said.flatMap((t, i) => typedEmail(t) === clip(to, 254).toLowerCase() ? [times[i] ?? arrived] : []); return at.length ? Math.max(...at) : arrived; };
+		const MARKED = 'EXISTS (SELECT 1 FROM deletion_marks WHERE client_id = ? AND mark IN (?, ?) AND at >= ?)';
+		const markArgs = async (to: string) => [clientId, await emailMark(env.WEBHOOK_SECRET, clientId, clip(to, 254)), chatMark(sessionId), typedAt(to)];
 		// One statement checks and saves, so chats sent at the same moment can't all pass the checks first. No lead when
-		// this chat already has one, when this chatbot was given the same email in the last 30 days, or when this
-		// visitor has made too many on this chatbot in the last hour (each new lead sends a confirmation email).
+		// this chat already has one, when this chatbot was given the same email in the last 30 days, when this
+		// visitor has made too many on this chatbot in the last hour (each new lead sends a confirmation email), or when
+		// the person was deleted since they gave the address.
 		const insertLead = async (lead: Lead) => {
 			const now = Date.now(), to = clip(lead.email, 254);
-			const { meta } = await env.DB.prepare(
+			const save = (more = '', args: unknown[] = []) => env.DB.prepare(
 				'INSERT INTO leads (client_id, name, email, service, budget, summary, timestamp, session_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?'
 				+ ' WHERE NOT EXISTS (SELECT 1 FROM leads WHERE client_id = ? AND session_id = ?)'
 				+ ' AND NOT EXISTS (SELECT 1 FROM leads WHERE client_id = ? AND lower(email) = lower(?) AND timestamp > ?)'
-				+ ' AND (SELECT COUNT(*) FROM leads l WHERE l.client_id = ? AND l.timestamp > ? AND EXISTS (SELECT 1 FROM chat_logs c WHERE c.session_id = l.session_id AND c.client_id = l.client_id AND c.visitor = ?)) < ?'
+				+ ' AND (SELECT COUNT(*) FROM leads l WHERE l.client_id = ? AND l.timestamp > ? AND EXISTS (SELECT 1 FROM chat_logs c WHERE c.session_id = l.session_id AND c.client_id = l.client_id AND c.visitor = ?)) < ?' + more
 			).bind(clientId, clip(lead.name, 80), to, clip(lead.service, 120), clip(lead.budget, 80), clip(lead.summary, 600) || 'Chat enquiry', now, sessionId,
-				clientId, sessionId, clientId, to, now - 30 * 86400000, clientId, now - 3600000, visitor, VISITOR_LEADS_PER_HOUR).run();
+				clientId, sessionId, clientId, to, now - 30 * 86400000, clientId, now - 3600000, visitor, VISITOR_LEADS_PER_HOUR, ...args).run();
+			// After a fault the check is made once more. Marks that can't be read never cost a business its lead, so a second
+			// fault saves without them. Trying again can't save it twice: see above
+			const checked = () => markArgs(to).then(args => save(` AND NOT ${MARKED}`, args));
+			const { meta } = await checked().catch(checked).catch(e => { console.error('[Deletion] marks not read:', e?.message || e); return save(); });
 			// crm-api sends the visitor the confirmation email: only for a lead this statement saved
 			if (meta?.changes !== 1 || !meta.last_row_id) return;
 			await callCrmApi(env, '/api/webhooks/new-lead', { leadId: meta.last_row_id, clientId, budget: clip(lead.budget, 80) })
@@ -701,6 +738,8 @@ export default {
 				env.DB.prepare('SELECT id FROM leads WHERE client_id = ? AND lower(email) = lower(?) AND timestamp > ? LIMIT 1').bind(clientId, email, Date.now() - 30 * 86400000).first(),
 			]);
 			if (!mine && known) return; // an address this chatbot already has
+			// Deleted since: no AI reads the chat again (insertLead checks once more as it saves)
+			if (!mine && await markArgs(email).then(args => env.DB.prepare(`SELECT 1 AS gone WHERE ${MARKED}`).bind(...args).first()).catch(() => null)) return;
 			const lead = await make(mine);
 			if (lead) await (mine ? updateLead(mine, lead) : insertLead(lead));
 		})().catch(e => console.error('Lead Error:', e)));
@@ -710,9 +749,16 @@ export default {
 			summary: clip(f?.summary, 600) || (!mine || mine.summary.startsWith(OWN_WORDS) ? clip(OWN_WORDS + said.join(' / '), 600) : ''),
 		});
 		const script = () => scriptedTurn({ message, history, companyName, services, booking, house, emailRegex });
-		const saveTurn = (botText: string, label: Label | null) => env.DB.prepare(
-			'INSERT INTO chat_logs (client_id, user_message, bot_response, timestamp, session_id, flag, visitor) VALUES (?, ?, ?, ?, ?, ?, ?)'
-		).bind(clientId, message, botText.slice(0, 4000), Date.now(), sessionId, label, visitor).run();
+		// A later message is saved only while its chat is there. If the chat was deleted while the reply was being written,
+		// an empty row marked 'deleted' takes its place, so the reply still counts towards the daily limits.
+		const saveTurn = async (botText: string, label: Label | null) => {
+			const now = Date.now();
+			const { meta } = await env.DB.prepare(
+				'INSERT INTO chat_logs (client_id, user_message, bot_response, timestamp, session_id, flag, visitor, received_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?'
+				+ (sessionCount ? ' WHERE EXISTS (SELECT 1 FROM chat_logs WHERE client_id = ? AND session_id = ?)' : '')
+			).bind(clientId, message, botText.slice(0, 4000), now, sessionId, label, visitor, arrived, ...(sessionCount ? [clientId, sessionId] : [])).run();
+			if (sessionCount && meta?.changes === 0) await env.DB.prepare("INSERT INTO chat_logs (client_id, user_message, bot_response, timestamp, flag, visitor) VALUES (?, '', '', ?, 'deleted', ?)").bind(clientId, now, visitor).run();
+		};
 
 		// No AI model answered. The message is still kept, and so is the lead: at once and without AI, which has just failed.
 		const noAnswer = async () => {

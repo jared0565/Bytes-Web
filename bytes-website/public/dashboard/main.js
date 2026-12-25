@@ -87,6 +87,21 @@ const codesPage = { document, clipboard: navigator.clipboard, download: download
 const resetRequest = makeResetRequest({ document, apiFetch, API_BASE });
 // Manage Clients, "AI cost" (ai-costs.js)
 const aiCosts = makeAiCosts({ document, apiFetch, API_BASE, escapeHtml, nameOf: (id) => MC.list.find(c => c.clientId === id)?.companyName || '' });
+const findPerson = makeFindPerson({
+    document, apiFetch, API_BASE, escapeHtml, isAdmin: () => userRole === 'admin', confirm: (q) => window.confirm(q),
+    clients: () => [...(CL.data?.clients || []), ...window.allLeads.map(l => l.client_id)],
+    openLead: (id) => { window.ldOpenAfterLoad = id; switchView('leads'); },
+    onLeadGone: (id) => {
+        window.allLeads = window.allLeads.filter(x => x.id !== id);
+        proposalEdits.forget(id);
+        outcomeDrafts.delete(id);
+        closeLeadDrawer();
+        renderLeads(window.allLeads);
+    },
+    onChatGone: () => loadConversations(),
+    showLogs: () => switchView('logs'),
+});
+findPerson.wire();
 const resetDecision = makeResetDecision({ document, fetch, API_BASE, history, location: window.location });
 
 const accountPage = makeAccountPage({
@@ -1300,16 +1315,9 @@ function openLeadDrawer(id, keepFocus = false) {
     body.querySelector('[data-d-campaign]').addEventListener('click', () => { closeLeadDrawer(); openSequenceModal(String(l.id)); });
     ldWireSales(l, body);
     body.querySelector('[data-d-delete]').addEventListener('click', async (e) => {
-        if (!confirm(`Delete ${l.name || 'this lead'} and their email sequence? This can't be undone.`)) return;
         e.target.disabled = true;
         try {
-            const res = await apiFetch(`${API_BASE}/api/leads/${l.id}`, { method: 'DELETE' });
-            if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
-            window.allLeads = window.allLeads.filter(x => x.id !== l.id);
-            proposalEdits.forget(l.id);
-            outcomeDrafts.delete(l.id);
-            closeLeadDrawer();
-            renderLeads(window.allLeads);
+            if (!await findPerson.deleteLead(l)) e.target.disabled = false;
         } catch (err) { e.target.disabled = false; alert(`Could not delete: ${err.message}`); }
     });
     document.getElementById('ld-backdrop').hidden = false;

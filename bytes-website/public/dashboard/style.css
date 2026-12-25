@@ -1542,6 +1542,28 @@ body.light-mode .cl-custom input { color-scheme: light; }
   .cl-msg { max-width: 88%; }
 }
 @media (prefers-reduced-motion: reduce) { .cl-seg-btn, .cl-btn, .cl-item { transition: none; } }
+/* Find a person, and the note left after a lead is deleted (find-person.js) */
+.fp-panel { padding: 1rem 1.25rem 1.25rem; margin-bottom: 1rem; }
+.fp-panel[hidden], .fp-note[hidden], #fp-client[hidden] { display: none; }
+.fp-panel h3 { margin: 0; font-size: 1rem; }
+.fp-panel h4 { margin: 1rem 0 0.5rem; font-size: 0.85rem; }
+.fp-panel .cl-toolbar { margin: 0.8rem 0 0.6rem; }
+.fp-line { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem; }
+.fp-line > :first-child { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.fp-meta { margin: 0.2rem 0 0; font-size: 0.78rem; line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
+.fp-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.fp-item { padding: 0.75rem 0.9rem; border: 1px solid var(--cl-line); border-radius: 12px; font-size: 0.84rem; }
+.fp-item .ld-danger { margin-left: 0; color: var(--ld-bad, #ef7a7a); }
+body.light-mode .fp-item .ld-danger { color: var(--ld-bad, #b91c1c); }
+.fp-line > #fp-title { flex-basis: 120px; }
+.fp-item summary { cursor: pointer; padding: 0.35rem 0; }
+.fp-item summary:focus-visible { outline: 2px solid var(--cl-1); outline-offset: 2px; }
+.fp-item .cl-msgs { margin-top: 0.6rem; }
+#fp-client { font: inherit; font-size: 0.8rem; padding: 0.42rem 0.6rem; border-radius: 10px; border: 1px solid var(--cl-line); background: var(--cl-soft); color: var(--text-primary); color-scheme: dark; }
+body.light-mode #fp-client { color-scheme: light; }
+#fp-client:focus-visible { outline: 2px solid var(--cl-1); outline-offset: 2px; }
+.fp-note { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-bottom: 1rem; padding: 0.75rem 1rem; border-radius: 12px; border: 1px solid var(--cl-line); background: var(--cl-soft); font-size: 0.82rem; }
+.fp-note > :first-child { flex: 1 1 260px; overflow-wrap: anywhere; }
 
 /* ─── Leads board ─── (shares tokens with Chat Logs; stage dots are labelled by the column title) */
 #leads-view { --cl-1: #3987e5; --cl-line: var(--glass-border); --cl-soft: rgba(255, 255, 255, 0.04); --ld-ok: #4cc44c; --ld-warn: #f0a33a; --ld-bad: #ef7a7a; }

@@ -260,6 +260,7 @@ never committed. Neither worker has one today.
 - `website_trials`: which client has had which website (see "Sign-up claims" below)
 - `billing`: who a client is to Stripe, and what their subscription gives (see "Payments" in section 6)
 - `billing_notices`: emails to BytesFX about payments, waiting to be sent, and the keys of those sent (same section)
+- `deletion_marks`: for 7 hours, that a lead or a chat was deleted (see "Deleting a lead, and finding a person" in section 7)
 - `ai_usage`: what AI cost, one row a day per client, purpose and model (see "AI cost" in section 7)
 
 **Schema made by migrations.** `bytes-website/crm-api-worker/migrations/` holds three files:
@@ -281,8 +282,10 @@ never committed. Neither worker has one today.
   sign-up or the first load of Analytics → Visitors. There is no migration for them: SQLite has no
   `ADD COLUMN IF NOT EXISTS`, so one would fail on a database the worker has already changed.
 - chatbot-api `ensureSchema()`: the `leads.session_id` column, and the `chat_logs` columns `session_id`, `flag` (the AI's
-  label for the message) and `visitor` (the scrambled visitor ID), plus indexes. It creates no tables. crm-api's
+  label for the message) and `visitor` (the scrambled visitor ID), plus indexes. crm-api's
   `/api/logs` leaves `visitor` out of what it returns.
+- chatbot-api `ensureSchema()` and crm-api `ensureChats()`: the `deletion_marks` table. `ensureChats()` also makes sure of
+  the columns above, except `chat_logs.received_at` (when a message arrived), which only chatbot-api uses.
 - chatbot-api `costs.ts`: the `ai_usage` table, on the first paid AI call.
 - crm-api `ensureHistory()`: the `settings_history` table and its indexes, on the first settings change or history read.
 - crm-api `ensureBilling()`: the `billing` table and its index, on the first billing request, plan change or client
@@ -993,6 +996,34 @@ the login setup page and authenticator apps. The old name was replaced on 11 Oct
   offers), the website email sender, and the status bar (reply tracking and file storage, with a warning at 8 GB).
 - **Manage Clients** (admin): plan and trial, bot mode, model and effort, services and chatbot settings, a test lead,
   and **Delete client**, which needs a typed confirmation and removes the D1 rows, R2 files and KV keys.
+- **Deleting a lead, and finding a person** (`find-person.js`; `DELETE /api/leads/:id`, `POST /api/people/find`,
+  `DELETE /api/chats/:id` in crm-api).
+  - "Delete lead" deletes the lead's files, then in one database batch the lead, its emails and tasks, and the chat that
+    made it (`?chat=1`). A chat where the visitor typed anything like another address is kept (`holdsOther`), because two
+    people may have used one screen: the note says so. A lead from the contact form has no chat.
+  - The note afterwards counts what still holds the address and leads to **Chat Logs → Find a person**: every lead and
+    chat of one client that holds exactly that address, from any date, to read and to delete one by one. A lead also shows
+    when only its details, emails, campaign or file names mention the address (`own: false`), or when a chat on the list made it under another
+    address (`byChat`). Close matches (`near`: joann@ for ann@, or a missing space after the address) come last, marked,
+    and are not counted as holding it. It can't find a chat that holds a name or phone number only.
+  - Chat rows from today (UTC) are emptied and flagged `deleted`, not removed, because the daily limits count rows. They
+    hold only the time and the visitor code. **Every query that shows or counts chats for people needs `NOT_DELETED`**;
+    the two limit counts in chatbot-api must not have it.
+  - A deletion leaves marks (`deletion_marks`, `src/deletion-mark.js`, one file used by both workers): a keyed hash of the
+    client and address, and the chat's id. chatbot-api saves no lead from an address typed before the mark, so an open
+    chat or a message on its way brings nobody back. Typed again after it, it is a new enquiry. When the marks
+    can't be read, a lead is saved as if there were none.
+  - **A deletion ends the chats it touched** (`endedByDeletion` in chatbot-api): the next message starts a new chat with
+    nothing of the old one in it, so what comes next is an enquiry like any other and holds nothing typed before. That is
+    the deleted lead's own chat if it was kept, and a chat that held the address when it was deleted, once the address is
+    typed in it again (unless it has a lead of its own by then). Apart from this and the check above, no rule about leads
+    knows of deletions: keep it so.
+  - Accepted: a message still being answered when its chat is deleted is not kept, whoever wrote it, and one in another
+    chat may be saved just after the count.
+  - "Delete chat" sends how many messages the page showed. If the chat has grown since, it is shown again first (409).
+  - Whatever saves or sends for a lead looks it up again first (`leadGone`, `LEAD_THERE`). **New code that emails a lead or
+    stores something for one must do the same.**
+  - Copies outside the database are not touched: enquiry and reply alerts in mailboxes, and backups (up to 30 days).
 - **AI cost** (Manage Clients, admins only): what AI cost in a month, by client and by model, as an estimate in US dollars.
   - chatbot-api makes every paid AI call and counts it (`counted` in `chatbot-api/src/costs.ts`): chat replies (`chat`),
     reading a chat for the lead (`lead`), emails and proposals for crm-api (`email`), and tests of a model (`test`, always
@@ -1025,7 +1056,8 @@ crm-api's only cron trigger runs every minute (`wrangler.toml`). The hourly jobs
 - **Every minute:** verification emails, drip sequences, sales tasks (reminders, checkpoints, detail timeouts, the
   three follow-ups after a proposal), trial expiry (Free → scripted), and the emails to BytesFX about payments (section 6;
   nothing without a Stripe key).
-- **Hourly, at :07 UTC:** page-view retention, lead-file cleanup (90 days after Lost, or after 90 quiet days; Won keeps
+- **Hourly, at :07 UTC:** what deletions leave behind (`cleanupDeleted`: chat rows emptied before today, marks over 7 hours
+  old, emails and tasks whose lead is gone), page-view retention, lead-file cleanup (90 days after Lost, or after 90 quiet days; Won keeps
   its files), and the one-time mode migration.
 - **Daily, at 03:07 UTC:** the billing check (section 6, "Payments"). It does nothing without a Stripe key.
 
@@ -1088,6 +1120,7 @@ The crm-api suites, with what they cover:
 | `prop` | Proposals |
 | `files` | Attachments and completeness |
 | `delc` | Delete client |
+| `leaddel` | Deleting a lead or a chat, with the chat worker running too: what goes, what may not come back, Find a person |
 | `aicost` | What AI costs: who may read it, by month, whose cost an email is, and a deleted client's |
 | `sec` | Security |
 | `t` | Auth and onboarding |

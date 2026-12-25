@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>BytesFX Agency Dashboard</title>
     <link rel="icon" type="image/png" href="/favicon.png">
-    <link rel="stylesheet" href="style.css?v=12">
+    <link rel="stylesheet" href="style.css?v=13">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 
@@ -307,6 +307,9 @@
                     </div>
                 </div>
 
+                <!-- After a lead is deleted: what went, and what still holds the address (find-person.js) -->
+                <div id="ld-deleted" class="fp-note" role="status" hidden></div>
+
                 <div class="ld-stats" id="ld-stats" aria-live="polite"></div>
 
                 <div class="kanban-board" id="leads-kanban">
@@ -388,10 +391,27 @@
                     <select id="cl-client" aria-label="Client" hidden><option value="">All clients</option></select>
                     <label class="cl-check"><input type="checkbox" id="cl-leads-only"> Became a lead</label>
                     <div class="cl-toolbar-end">
+                        <button type="button" class="cl-btn" id="fp-open" aria-controls="fp-panel">Find a person</button>
                         <button type="button" class="cl-btn" id="cl-mark-read">Mark all read</button>
                         <button type="button" class="cl-btn" id="cl-export">Export CSV</button>
                     </div>
                 </div>
+
+                <!-- Every lead and chat that holds an email address, for example when somebody asks to be deleted (find-person.js) -->
+                <section id="fp-panel" class="fp-panel glass-panel" aria-labelledby="fp-title" hidden>
+                    <div class="fp-line">
+                        <h3 id="fp-title">Find a person</h3>
+                        <button type="button" class="cl-btn" id="fp-close">Close</button>
+                    </div>
+                    <p class="cb-hint">Every lead and chat that holds an email address, from any date. Use it when somebody asks you to delete their information. Emails you already received about them stay in your mailbox.</p>
+                    <form id="fp-form" class="cl-toolbar">
+                        <label class="cl-search"><input type="email" id="fp-email" placeholder="name@example.com" aria-label="Email address" autocomplete="off" maxlength="254"></label>
+                        <select id="fp-client" aria-label="Client" hidden></select>
+                        <button type="submit" class="cl-btn">Find</button>
+                    </form>
+                    <p id="fp-status" class="fp-meta" role="status"></p>
+                    <div id="fp-results"></div>
+                </section>
 
                 <div class="cl-summary">
                     <div class="cl-stats" id="cl-stats" aria-live="polite"></div>
@@ -1591,8 +1611,8 @@
         <p class="sg-note">You can open this again any time from Setup guide in the menu.</p>
     </dialog>
 
-    <script type="module" src="modules.js?v=12"></script>
-    <script defer src="main.js?v=18"></script>
+    <script type="module" src="modules.js?v=13"></script>
+    <script defer src="main.js?v=19"></script>
 
     <!-- Starfield background — mirrors home page for brand consistency -->
     <script src="stars.js"></script>
