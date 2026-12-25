@@ -54,6 +54,7 @@ const widget = join(dist, 'widget.js');
 check(existsSync(widget) && read(widget).includes(AI_NOTE), "clients' chat box (widget.js) does not carry the same note");
 const policy = page('privacy-policy.html');
 says('the Privacy Policy', policy, 'Our chat uses AI to write replies, and it tells you so when it opens.');
+says('the Privacy Policy', policy, 'helps us draft emails and proposals, also from what you write in our contact form');
 says('the Privacy Policy', policy, 'Hosting, infrastructure and AI providers');
 says('the dashboard', page('dashboard/index.html'), "When AI writes the replies, the chat tells visitors so. This can't be switched off.");
 
