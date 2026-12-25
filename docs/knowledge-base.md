@@ -702,9 +702,10 @@ Each entry says where the code is. Start there before changing anything.
 
 **Site chat on phones.** Both chat boxes fill the screen: the widget at 480px wide and under, the site chat at 768px
 and under. Neither shows its launcher while open. The × closes the chat.
-On wider screens the site chat is 560px tall (at most the screen height less 150px, `src/style.css`), so the greeting and
-all five choices show without scrolling. On screens under about 770px tall it covers the right end of the site header
-while open.
+On wider screens the site chat is 605px tall (at most the screen height less 150px, `src/style.css`), so the greeting and
+the AI note and all five choices show without scrolling. On screens under about 815px tall it covers the right end of
+the site header while open. On screens 480px tall and under (a phone on its side, a zoomed page) both chats take the full
+height at the right, over their launcher, so the text box stays in view.
 
 - The site chat is styled by two stylesheets, both loaded: `bytes-website/style.css` (linked from `index.html`, holds the
   phone rules) and `bytes-website/src/style.css` (imported by `main.js`). A limit in one can undo a rule in the other,
@@ -761,7 +762,10 @@ so anything that waits for the address to change will not run after a tap on one
   - On the Bytes site the note is part of the page (`#chatAiNote`) and links the privacy policy. In `widget.js` only the
     Bytes bot (`default`, on the 404 page) gets that link: a client informs their own visitors.
   - Every AI bot is also told to say that it is an AI assistant when asked (`HONEST_RULE`), whatever name its own prompt
-    gives it. The leak guard leaves that rule out.
+    gives it. The leak guard leaves that rule out, and what it says in place of a leaked reply also says that it is an AI.
+  - In `widget.js` the note is a `<div>`: on a client's site, page-wide paragraph styles hid it, and scripts that remove
+    empty paragraphs removed it. The reply is shown before the note is updated, so the note can't cost a reply.
+  - Undoing it: website first, or both together. With only chatbot-api undone, scripted bots say that AI may write.
 - **Keyboard on phones.** On touch devices neither chat selects its text box when it opens, so the keyboard stays down
   and the greeting and choices have the screen. Both text boxes are 16px on touch devices, because iPhones zoom in on
   smaller ones.

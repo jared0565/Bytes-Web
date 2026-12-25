@@ -787,7 +787,7 @@ export default {
 			// The label comes off before anything else looks at the reply. No label counts as [business].
 			const got = splitLabel(text);
 			let visible = got.text || "Sorry, I didn't catch that. What can I help you with?";
-			if (leaksPrompt(visible, guard)) visible = "Sorry, I can't share that. Is there anything about our services I can help you with?";
+			if (leaksPrompt(visible, guard)) visible = "I'm an AI assistant, and I can't share that. Is there anything about our services I can help you with?";
 			visible = visible.slice(0, 4000);
 			// Spam ends the chat at once. Off-topic gets one redirect from the AI, and ends the chat the second time.
 			if (got.label === 'spam' || (got.label === 'offtopic' && labels.includes('offtopic'))) visible = CLOSED;

@@ -104,6 +104,7 @@ export function initChatbot({ sessionKey = 'bytesfx_chat_default', choices: page
     if (!chatInput || chatInput.disabled) return;
     started = true;
     hideChoices();
+    describeInput(false);
 
     // Add user message
     addChatMessage(message, 'user');
@@ -188,7 +189,15 @@ function initFloating({ btnOpen, btnClose, chatWindow, chatInput }) {
 // this bot is not using AI, and comes back if that changes. An answer that doesn't say leaves it as it was.
 function showAiNote(usesAi) {
   const note = document.getElementById('chatAiNote');
-  if (note && typeof usesAi === 'boolean') note.hidden = !usesAi;
+  if (!note || typeof usesAi !== 'boolean' || note.hidden === !usesAi) return;
+  note.hidden = !usesAi;
+  describeInput(usesAi);
+}
+
+// What a screen reader says with the text box. It is selected again after every reply, so the note is part of it only
+// until the next message.
+function describeInput(withNote) {
+  document.getElementById('chatInput')?.setAttribute('aria-describedby', withNote ? 'chatAiNote chatCount' : 'chatCount');
 }
 
 function addChatMessage(text, sender) {

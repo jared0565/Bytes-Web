@@ -1087,6 +1087,20 @@ section {
 .chat-ai-note a:active { opacity: 0.8; }
 .chat-ai-note a:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 
+/* Too short for the button and a chat above it: a phone on its side, or a page zoomed in. The chat takes the full
+   height, so the text box and the × stay in view. (768px and under: the phone rules in the other style.css) */
+@media (min-width: 769px) and (max-height: 480px) {
+  .chatbot-window {
+    position: fixed;
+    top: 8px;
+    bottom: 8px;
+    right: 16px;
+    height: auto;
+    max-height: none;
+  }
+  .chatbot-header { padding-block: 8px; }
+}
+
 .chatbot-messages {
   flex: 1;
   overflow-y: auto;
