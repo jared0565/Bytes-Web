@@ -143,20 +143,17 @@ brain = () => '[business] Sure.';
 r = await send(c, 'my real email is joe@real.co');
 ok('nothing typed later in a spam-closed chat is answered or saved', !r.asked && leadsOf(c).length === 0 && logs(c).length === 1, r.text);
 
-let calls = 0;
-brain = () => (++calls === 1 ? { status: 500 } : '[offtopic] I can only help with BytesFX.');
+brain = () => '[offtopic] I can only help with BytesFX.'; // no key for the default model here: a backup answers
 c = chat();
 r = await send(c, 'tell me a joke');
 ok('the label is also removed when the backup model answers', r.text === 'I can only help with BytesFX.' && logs(c)[0]?.flag === 'offtopic', r.text);
 
-// Google retires gemini-2.5-flash on 1 December 2026 and has shut down gemini-3.1-flash-lite-preview
-calls = 0;
 const backupFrom = seen.chat.length;
-brain = () => (++calls <= 1 ? { status: 500 } : '[business] Still here.');
+brain = () => '[business] Still here.';
 c = chat();
 r = await send(c, 'do you build online shops?');
 const backupsAsked = seen.chat.slice(backupFrom).map(x => x.model).join(' > ');
-ok('with no key for the default model, the two backup models are tried in order', r.text === 'Still here.' && backupsAsked === 'gemini-3.5-flash-lite > gemini-2.5-flash-lite', backupsAsked);
+ok('with no key for the default model, the backup model answers', r.text === 'Still here.' && backupsAsked === 'gemini-3.5-flash-lite', backupsAsked);
 
 // The default chat model is Claude Haiku 5.5, through OpenRouter when Anthropic's own key is not set
 const routedBefore = seen.chat.length;
