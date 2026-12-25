@@ -31,6 +31,8 @@
             bottom: 2rem;
             right: 2rem;
             z-index: 999999;
+            /* The closed chat is see-through but keeps its space: clicks there belong to the host page */
+            pointer-events: none;
             display: flex;
             flex-direction: column;
             align-items: flex-end;
@@ -39,6 +41,7 @@
         }
 
         .chatbot-launcher {
+            pointer-events: auto;
             width: 60px;
             height: 60px;
             border-radius: 50%;
@@ -80,6 +83,7 @@
         }
 
         .chatbot-window {
+            pointer-events: auto;
             width: 380px;
             height: 612px;
             /* Never taller than the room above the launcher (60px, 20px between them, 2rem below) less 8px */

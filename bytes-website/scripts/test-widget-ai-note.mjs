@@ -114,6 +114,14 @@ test('a screen reader hears the note with the text box once, and again only when
   assert.equal(w.described(), 'chatbot-ai-note chatbot-count', 'the note came back and nobody was told');
 });
 
+test('a closed chat leaves the page under it free to click', () => {
+  const rule = (name) => source.match(new RegExp(`\\n        \\.${name} \\{([^}]*)\\}`))?.[1] || '';
+  // The closed box is see-through but still takes up its space
+  assert.match(rule('chatbot-widget-container'), /pointer-events: none;/);
+  for (const part of ['chatbot-launcher', 'chatbot-window']) assert.match(rule(part), /pointer-events: auto;/, part);
+  assert.match(rule('chatbot-window\\.hidden'), /pointer-events: none !important;/);
+});
+
 test('the box never grows past the top of the screen, where the × would be out of reach', () => {
   assert.match(source, /max-height: min\(85vh, calc\(100vh - 88px - 2rem\)\);/);
 });
