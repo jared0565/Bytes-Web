@@ -71,7 +71,7 @@ const direct = () => cat.models.filter(x => x.provider !== 'openrouter');
 const testedIds = () => asked.map(x => x.model).sort().join();
 
 // ─── Before the hourly job has run ───────────────────────────────────────────
-ok('nothing is offered before it is proven: the picker holds the 16 table models', direct().length === 16 && !model('gpt-7-nova'), direct().map(x => x.id).join());
+ok('nothing is offered before it is proven: the picker holds the 15 table models', direct().length === 15 && !model('gpt-7-nova'), direct().map(x => x.id).join());
 ok('reading the model list makes no test call', asked.length === 0, testedIds());
 
 // ─── The hourly job proves the new models ────────────────────────────────────

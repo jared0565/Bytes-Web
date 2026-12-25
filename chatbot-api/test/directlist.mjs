@@ -60,7 +60,7 @@ const first = await load('first');
 let cat = await catalogOf(first);
 let ids = directIds(cat);
 const model = (id, c = cat) => c.models.find(x => x.id === id);
-ok('each supplier\'s current chat models are offered', ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview', 'gemini-2.5-flash-lite'].every(id => ids.includes(id)) && ids.length === 16, ids.join());
+ok('each supplier\'s current chat models are offered', ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview'].every(id => ids.includes(id)) && ids.length === 15 && !ids.includes('gemini-2.5-flash-lite'), ids.join());
 ok('a model the supplier retires within 30 days is not offered', !ids.includes('gemini-2.5-flash') && !ids.includes('gemini-2.5-pro'), ids.join());
 ok('a model replaced by a newer one of its line is not offered', !ids.includes('gpt-6-astra') && !ids.includes('gpt-6.1-sol'), ids.join());
 ok('a model carries the supplier\'s price and the day it was read', model('claude-fable-5-2')?.inputPrice === 8 && model('claude-fable-5-2').outputPrice === 40 && model('claude-fable-5-2').premium === true && model('gpt-6.1-terra')?.inputPrice === 1 && model('gpt-6.1-terra').outputPrice === 5 && /^2026-11-\d\d$/.test(model('gpt-6.1-terra').priceRead || ''), JSON.stringify(model('gpt-6.1-terra')));
@@ -89,11 +89,11 @@ ok('each supplier list is read once and reused within the hour', before === 3 &&
 
 skew += HOUR + 1000; lists = { ...lists, google: lists.google.filter(id => id !== 'gemini-3.1-pro-preview') };
 ids = directIds(await catalogOf(first));
-ok('a model the supplier no longer lists is taken out of the picker', !ids.includes('gemini-3.1-pro-preview') && ids.includes('gemini-3.8-flash') && ids.length === 15, ids.join());
+ok('a model the supplier no longer lists is taken out of the picker', !ids.includes('gemini-3.1-pro-preview') && ids.includes('gemini-3.8-flash') && ids.length === 14, ids.join());
 
 skew += HOUR + 1000; lists = { ...lists, google: null, openai: [] };
 ids = directIds(await catalogOf(first));
-ok('a failed or empty supplier list changes nothing', !ids.includes('gemini-3.1-pro-preview') && ids.includes('gemini-3.8-flash') && ids.includes('gpt-6-luna') && ids.length === 15, ids.join());
+ok('a failed or empty supplier list changes nothing', !ids.includes('gemini-3.1-pro-preview') && ids.includes('gemini-3.8-flash') && ids.includes('gpt-6-luna') && ids.length === 14, ids.join());
 
 skew += HOUR + 1000; lists = { ...lists, anthropic: ['claude-3-haiku', 'claude-instant'] };
 ids = directIds(await catalogOf(first));

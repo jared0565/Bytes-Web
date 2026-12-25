@@ -61,7 +61,8 @@ export const MODEL_CATALOG: DirectModel[] = [
 	row('google', 'gemini-3.8-flash', 'Gemini 3.8 Flash', 0.75, 3.75, { priceChange: { from: '2027-01-01', inputPrice: 1.5, outputPrice: 7.5 } }),
 	row('google', 'gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite', 0.3, 2.5),
 	row('google', 'gemini-3.1-pro-preview', 'Gemini 3.1 Pro (preview)', 2.0, 12.0, long(200000, 4.0, 18.0)),
-	row('google', 'gemini-2.5-flash-lite', 'Gemini 2.5 Flash-Lite', 0.1, 0.4),
+	// Google refuses this one for accounts that hadn't used it before (404 on 25 December 2026, for our key)
+	row('google', 'gemini-2.5-flash-lite', 'Gemini 2.5 Flash-Lite', 0.1, 0.4, { superseded: true }),
 	// Google routes calls for these two to newer models from 1 December 2026
 	row('google', 'gemini-2.5-pro', 'Gemini 2.5 Pro', 1.25, 10.0, { retires: '2026-12-01', ...long(200000, 2.5, 15.0) }),
 	row('google', 'gemini-2.5-flash', 'Gemini 2.5 Flash', 0.3, 2.5, { retires: '2026-12-01' }),
@@ -83,11 +84,10 @@ export function defaultModel(env: LlmEnv): string {
 	if (env.OPENROUTER_API_KEY) return OPENROUTER_PREFIX + DEFAULT_ROUTED_SLUG;
 	return '';
 }
-// Backup models, tried in this order when the chosen model fails. Both are called on Google's own API
-// with no thinking setting. Google retires gemini-2.5-flash on 1 December 2026 and has shut down
-// gemini-3.1-flash-lite-preview, the two that were here before. The last one has no shutdown date
-// and is the model the lead reader already calls.
-export const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
+// Backup models, tried in this order when the chosen model fails, each on its supplier's own API: one
+// from Google (no thinking setting), then Claude Haiku 5.5 (low effort). A supplier with no key is
+// skipped. The last one also reads the leads, unless a chat fallback is chosen.
+export const FALLBACK_MODELS = ['gemini-3.5-flash-lite', DEFAULT_DIRECT];
 // Premium models (output above $15 per 1M tokens) are reserved for the AI Plus bot mode
 export const PREMIUM_OUTPUT_PRICE = 15;
 export const isPremium = (m: { outputPrice: number } | undefined) => !!m && m.outputPrice > PREMIUM_OUTPUT_PRICE;
@@ -419,7 +419,9 @@ const PLATFORM_KEY = 'platform:models';
 const PLATFORM_FIELDS = ['chatDefault', 'chatFallback', 'emailDefault', 'emailFallback'] as const;
 const PLATFORM_TTL_MS = 60 * 1000;
 const NO_CHOICES: PlatformModels = { chatDefault: '', chatFallback: '', emailDefault: '', emailFallback: '' };
-const LAST_RESORT = FALLBACK_MODELS[FALLBACK_MODELS.length - 1]; // always the final backup, whatever is chosen
+// The built-in backups in use: Claude only with its key. The last of them stays behind any other fallback that is chosen
+const builtInBackups = (env: LlmEnv) => FALLBACK_MODELS.filter((m) => m !== DEFAULT_DIRECT || env.ANTHROPIC_API_KEY);
+const lastResort = (env: LlmEnv) => builtInBackups(env).at(-1)!;
 const EMAIL_DEFAULT_DIRECT = 'gpt-6-luna';
 
 let platformCache: { until: number; value: PlatformModels } | null = null;
@@ -790,17 +792,18 @@ export async function emailDefaultModel(env: LlmEnv): Promise<string> {
 	if (chosen) return chosen;
 	return env.OPENAI_API_KEY ? EMAIL_DEFAULT_DIRECT : env.OPENROUTER_API_KEY ? `${OPENROUTER_PREFIX}openai/${EMAIL_DEFAULT_DIRECT}` : FALLBACK_MODELS[0];
 }
-// The backups for chat or email, in order: the chosen fallback and then the last resort, or the built-in pair
+// The backups for chat or email, in order: the chosen fallback and then the last resort, or the built-in pair. With the
+// last resort itself chosen, the other built-in one stays behind it, so one supplier's account can't stop every reply
 export async function fallbackChain(env: LlmEnv, kind: 'chat' | 'email'): Promise<string[]> {
 	const p = await platformModels(env);
 	const chosen = kind === 'chat' ? p.chatFallback : p.emailFallback;
-	if (!chosen || !usableFallback(env, chosen)) return FALLBACK_MODELS;
-	return chosen === LAST_RESORT ? [LAST_RESORT] : [chosen, LAST_RESORT];
+	if (!chosen || !usableFallback(env, chosen)) return builtInBackups(env);
+	return chosen === lastResort(env) ? [chosen, ...builtInBackups(env).filter((m) => m !== chosen)] : [chosen, lastResort(env)];
 }
 // The model that reads a lead's details out of a chat: the chosen chat fallback, else the last resort
 export async function leadReaderModel(env: LlmEnv): Promise<string> {
 	const chosen = (await platformModels(env)).chatFallback;
-	return chosen && usableFallback(env, chosen) ? chosen : LAST_RESORT;
+	return chosen && usableFallback(env, chosen) ? chosen : lastResort(env);
 }
 export const isGoogleModel = (id: string) => id.startsWith('gemini-');
 // Calls a backup: a Google model with no thinking setting, as before; another supplier's at low effort

@@ -16,9 +16,11 @@ let asked = [];
 globalThis.fetch = async (u, o) => {
   const url = String(u), body = o?.body ? JSON.parse(o.body) : {};
   if (url.includes('openrouter.ai/api/v1/models')) return new Response(JSON.stringify({ data: ROUTER_LIST }));
-  const model = url.includes('openrouter.ai') ? `openrouter:${body.model}` : (url.match(/models\/([^:]+):/) || [])[1];
+  const claude = url.includes('api.anthropic.com');
+  const model = url.includes('openrouter.ai') ? `openrouter:${body.model}` : claude ? body.model : (url.match(/models\/([^:]+):/) || [])[1];
   asked.push({ model, body });
   const out = answers[model];
+  if (claude) return typeof out === 'string' ? new Response(JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', model, content: [{ type: 'text', text: out }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }), { headers: { 'content-type': 'application/json' } }) : new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low' } }), { status: 400, headers: { 'content-type': 'application/json' } });
   if (typeof out !== 'string') return new Response(JSON.stringify({ error: { message: 'down' } }), { status: 500 });
   return new Response(JSON.stringify(url.includes('openrouter.ai')
     ? { choices: [{ message: { content: out } }] }
@@ -31,26 +33,28 @@ const run = async (env, args, a) => {
   catch (e) { return { error: e.message, order: asked.map(x => x.model).join(' > ') }; }
 };
 const BOTH = { GEMINI_API_KEY: 'test', OPENROUTER_API_KEY: 'test' };
-const FIRST = 'gemini-3.5-flash-lite', LAST = 'gemini-2.5-flash-lite';
+const ALL = { ...BOTH, ANTHROPIC_API_KEY: 'test' };
+const FIRST = 'gemini-3.5-flash-lite', LAST = 'claude-haiku-5-5';
 
 let r = await run(BOTH, {}, { [FIRST]: 'From the first backup.' });
 ok('the email model fails: the first backup answers', r.text === 'From the first backup.' && r.model === FIRST && r.order === `openrouter:openai/gpt-6-luna > ${FIRST}`, JSON.stringify(r));
 
-r = await run(BOTH, {}, { [LAST]: 'From the last backup.' });
+r = await run(ALL, {}, { [LAST]: 'From the last backup.' });
 ok('the first backup fails too: the last backup answers', r.text === 'From the last backup.' && r.model === LAST && r.order === `openrouter:openai/gpt-6-luna > ${FIRST} > ${LAST}`, JSON.stringify(r));
 
-ok('a backup call carries no thinking setting, the form already used in production', asked.slice(1).every(x => !('thinkingConfig' in (x.body.generationConfig || {}))), JSON.stringify(asked.slice(1).map(x => x.body.generationConfig)));
+ok('a Google backup is called with no thinking setting, and Claude at low effort', !('thinkingConfig' in (asked[1].body.generationConfig || {})) && asked[2].body.output_config?.effort === 'low', JSON.stringify(asked.slice(1).map(x => x.body)));
 
 r = await run(BOTH, { model: 'openrouter:anthropic/claude-haiku-5.5' }, { 'openrouter:anthropic/claude-haiku-5.5': 'From the chosen model.' });
 ok('a chosen model that works is used and no backup is called', r.text === 'From the chosen model.' && r.order === 'openrouter:anthropic/claude-haiku-5.5', JSON.stringify(r));
 
-r = await run(BOTH, {}, {});
+r = await run(ALL, {}, {});
 ok('every model fails: the service throws after trying each once', /No model could answer/.test(r.error || '') && r.order === `openrouter:openai/gpt-6-luna > ${FIRST} > ${LAST}`, JSON.stringify(r));
 
-r = await run({ GEMINI_API_KEY: 'test' }, {}, { [LAST]: 'Only Google is set up.' });
-ok('with only a Google key the backups are the whole chain, each tried once', r.text === 'Only Google is set up.' && r.order === `${FIRST} > ${LAST}`, JSON.stringify(r));
+r = await run({ GEMINI_API_KEY: 'test' }, {}, { [FIRST]: 'Only Google is set up.' });
+ok('with only a Google key its backup is the whole chain: Claude is not asked without a key', r.text === 'Only Google is set up.' && r.order === FIRST, JSON.stringify(r));
 
-ok('no retired model is ever asked', !/gemini-2\.5-flash(?!-lite)|gemini-3\.1-flash-lite-preview/.test(r.order));
+r = await run(ALL, {}, {});
+ok('no model that Google has retired or refuses is ever asked', !/gemini-2\.5|gemini-3\.1-flash-lite-preview/.test(r.order), r.order);
 
 // ─── The default chat model ───────────────────────────────────────────────────
 // Claude Haiku 5.5: on Anthropic's own API when that key is set, otherwise through OpenRouter.

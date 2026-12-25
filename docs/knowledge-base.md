@@ -775,8 +775,8 @@ so anything that waits for the address to change will not run after a tap on one
 - **Lead capture.** A lead is saved on the message that carries the email. Never from spam, and never for a placeholder
   address such as `test@test.com`. One lead per chat, and the same email on the same bot is not saved twice within 30
   days. One SQL statement checks all of this and saves, so two chats sent at the same moment cannot both pass.
-  - AI bots: `gemini-2.5-flash-lite` reads the chat for name, need, budget and timeline, and reads it again two messages
-    later to update the lead.
+  - AI bots: the chat fallback (Manage Clients, "Default models"), or Claude Haiku 5.5 on Anthropic's own API when none is
+    chosen, reads the chat for name, need, budget and timeline, and reads it again two messages later to update the lead.
   - Script bots: the script updates the lead as timeline and budget arrive.
   - An update never replaces a known value with an empty one, and never changes the email.
   - Nothing a visitor can see depends on the `leads` table. Every visitor who gives an email gets the same confirmation

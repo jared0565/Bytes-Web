@@ -28,7 +28,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // ─── The day a price was read ────────────────────────────────────────────────
 const direct = () => cat.models.filter(x => x.provider !== 'openrouter');
-ok('every direct model says when its price was read, and it is not old', direct().length === 16 && direct().every(x => x.priceRead === '2026-11-28' && x.priceStale === false), direct().filter(x => x.priceStale !== false).map(x => x.id).join());
+ok('every direct model says when its price was read, and it is not old', direct().length === 15 && direct().every(x => x.priceRead === '2026-11-28' && x.priceStale === false), direct().filter(x => x.priceStale !== false).map(x => x.id).join());
 ok('an OpenRouter model carries none of the price notes', ['priceRead', 'priceStale', 'priceChange', 'longPrompt', 'routedPrice'].every(k => !(k in model('openrouter:x-ai/grok-4.7'))), JSON.stringify(model('openrouter:x-ai/grok-4.7')));
 
 // ─── An announced change ─────────────────────────────────────────────────────
