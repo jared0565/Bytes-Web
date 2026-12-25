@@ -393,7 +393,7 @@ ok('it is told again if that is still so ten minutes later', seen.trouble.join()
 later(); brain = () => '[business] Hi.'; await send(chat(), 'hello there'); await settled();
 ok('nothing is said when a model answers', seen.trouble.length === 0, seen.trouble.join());
 const usual = globalThis.fetch;
-const refuse = (host, status, message) => { globalThis.fetch = async (u, o) => (String(u).includes(host) && !String(u).includes('/models?') && !String(u).endsWith('/models') ? new Response(JSON.stringify({ error: { message } }), { status, headers: { 'content-type': 'application/json' } }) : usual(u, o)); };
+const refuse = (host, status, message) => { globalThis.fetch = async (u, o) => (String(u).includes(host) && !String(u).includes('/models?') && !String(u).endsWith('/models') ? new Response(JSON.stringify(typeof message === 'string' ? { error: { message } } : message), { status, headers: { 'content-type': 'application/json' } }) : usual(u, o)); };
 later(); refuse('openrouter.ai', 402, 'This request requires more credits, or fewer max_tokens.');
 r = await send(chat(), 'hello there', { ...env, OPENROUTER_API_KEY: 'test' }); await settled();
 ok('out of credit at OpenRouter: that is said, though a backup answered', r.text === 'Hi.' && seen.trouble.join() === 'credit:openrouter', `${r.text} | ${seen.trouble.join()}`);
@@ -410,6 +410,32 @@ kv.set('client:routed', JSON.stringify({ mode: 'ai_plus', companyName: 'Routed',
 later(); c = chat('routed');
 r = await send(c, 'I am Flo, flo@credit2.co, and I need a site', { ...env, OPENROUTER_API_KEY: 'test', ANTHROPIC_API_KEY: 'test' }); await settled();
 ok('the chat works through OpenRouter, but Anthropic refuses to read the lead: that is said too', r.text === 'From the default model.' && seen.trouble.join() === 'credit:anthropic' && leadsOf(c).length === 1, `${r.text} | ${seen.trouble.join()}`);
+// The codes and words each company documents for an empty account and for a spending limit, and the ones for too many requests
+const claudeSays = (type, message, details) => ({ type: 'error', error: { type, message, ...(details ? { details } : {}) } });
+for (const [company, model, host, status, body, told] of [
+  ['openrouter', 'openrouter:anthropic/claude-haiku-5.5', 'openrouter.ai', 402, 'Insufficient credits', true],
+  ['openrouter', 'openrouter:anthropic/claude-haiku-5.5', 'openrouter.ai', 403, 'Budget limit exceeded (weekly limit). Contact your org admin.', true],
+  ['openrouter', 'openrouter:anthropic/claude-haiku-5.5', 'openrouter.ai', 402, 'This request would exceed your available credits given your current in-flight requests', false],
+  ['openrouter', 'openrouter:anthropic/claude-haiku-5.5', 'openrouter.ai', 429, 'Rate limit exceeded', false],
+  ['anthropic', 'claude-haiku-5-5', 'api.anthropic.com', 402, claudeSays('billing_error', "There's an issue with your billing or payment information."), true],
+  ['anthropic', 'claude-haiku-5-5', 'api.anthropic.com', 400, claudeSays('invalid_request_error', 'You have reached your specified API usage limits. You will regain access on 2027-01-01.'), true],
+  ['anthropic', 'claude-haiku-5-5', 'api.anthropic.com', 400, claudeSays('invalid_request_error', 'You have reached your specified workspace API usage limits.'), true],
+  ['anthropic', 'claude-haiku-5-5', 'api.anthropic.com', 429, claudeSays('rate_limit_error', 'Limit reached.', { error_code: 'enforced_spend_limit_reached' }), true],
+  ['anthropic', 'claude-haiku-5-5', 'api.anthropic.com', 429, claudeSays('rate_limit_error', 'This request would exceed your rate limit of 50 requests per minute.'), false],
+  ['openai', 'gpt-6-luna', 'api.openai.com', 429, { error: { type: 'insufficient_quota', code: 'credit_balance_exhausted', message: 'No.' } }, true],
+  ['openai', 'gpt-6-luna', 'api.openai.com', 429, { error: { type: 'insufficient_quota', code: null, message: 'No.' } }, true],
+  ...['organization_spend_limit_exceeded', 'project_spend_limit_exceeded', 'api_key_spend_limit_exceeded', 'organization_usage_limit_exceeded'].map(code => ['openai', 'gpt-6-luna', 'api.openai.com', 429, { error: { code, message: 'No.' } }, true]),
+  ['openai', 'gpt-6-luna', 'api.openai.com', 429, { error: { code: 'rate_limit_exceeded', message: 'Rate limit reached for requests' } }, false],
+  ['google', 'gemini-3.5-flash-lite', 'generativelanguage', 402, { error: { code: 402, message: 'Payment Required' } }, true],
+  ['google', 'gemini-3.5-flash-lite', 'generativelanguage', 429, { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Resource has been exhausted.' } }, true],
+  ['google', 'gemini-3.5-flash-lite', 'generativelanguage', 503, { error: { code: 503, message: 'The model is overloaded.' } }, false],
+]) {
+  later(); refuse(host, status, body);
+  const id = `co-${company}`; kv.set(`client:${id}`, JSON.stringify({ mode: 'ai_plus', companyName: 'Co', allowedDomains: ['web.bytesfx.com'], llmModel: model }));
+  await send(chat(id), 'hello there', { ...env, OPENROUTER_API_KEY: 'test', ...(company === 'anthropic' ? { ANTHROPIC_API_KEY: 'test' } : {}), ...(company === 'openai' ? { OPENAI_API_KEY: 'test' } : {}) }); await settled();
+  const credit = seen.trouble.filter(x => x.startsWith('credit:')).join();
+  ok(`${company} ${status}: ${told ? 'an account out of credit or over its limit is reported' : 'not a credit problem'} (${(JSON.stringify(body).match(/"(?:error_)?code":"([a-z_]+)"/) || [])[1] || body?.error?.message || body})`, credit === (told ? `credit:${company}` : ''), credit);
+}
 globalThis.fetch = usual; Date.now = clock;
 
 const fill = db.prepare('INSERT INTO chat_logs (client_id, user_message, bot_response, timestamp, session_id) VALUES (?, ?, ?, ?, ?)');

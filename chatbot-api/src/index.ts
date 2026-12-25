@@ -812,7 +812,7 @@ export default {
 					if (r.ok) { text = data?.candidates?.[0]?.content?.parts?.[0]?.text || null; if (text) break; }
 					else {
 						console.error(`Gemini API Error for ${model}:`, JSON.stringify(data));
-						creditCheck(env, ctx, model, JSON.stringify(data));
+						creditCheck(env, ctx, model, `Gemini ${r.status}`);
 					}
 				} catch (err: any) { console.error(`Fetch Error for ${model}:`, err?.message); }
 			}
