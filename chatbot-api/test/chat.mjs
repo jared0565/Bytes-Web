@@ -353,6 +353,7 @@ ok('what they add while no model answers joins the lead', leadsOf(c).length === 
 await send(c, 'We open in the spring'); await settled(); // so the next one isn't the message that always updates a lead
 brain = () => '[business] Got it, thanks.'; facts = () => ({ name: 'Ana', need: 'Salon website', budget: '2000 pounds', timeline: '', summary: 'Ana needs a salon booking website.' });
 r = await send(c, 'It should also take payments'); await settled(); kept = leadsOf(c)[0];
+ok('the replies given while no model answered go back to it with a normal label', r.asked && !JSON.stringify(seen.chat.at(-1).contents).includes('[null]') && seen.chat.at(-1).contents.filter(x => x.role === 'model').every(x => x.parts[0].text.startsWith('[business]\n' + DOWN)));
 ok('when a model answers again, it fills in that lead', r.text === 'Got it, thanks.' && kept?.name === 'Ana' && kept?.service === 'Salon website' && kept?.summary === 'Ana needs a salon booking website.', JSON.stringify(kept));
 brain = down;
 await send(c, 'Are you still there, I have one more question'); await settled();
