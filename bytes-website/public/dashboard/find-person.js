@@ -5,7 +5,8 @@ const count = (n, word) => `${n.toLocaleString('en-GB')} ${word}${n === 1 ? '' :
 // "Visitor" is what a lead with no name is called on the page, not a name
 const named = (l) => (l.name && !/^visitor$/i.test(l.name.trim()) ? l.name.trim() : l.email || 'this lead');
 
-export const deleteQuestion = (l) => `Delete ${named(l)}, their emails${l.session_id || l.hasChat ? ', files and chat' : ' and files'}? This can't be undone.`;
+// Two people can have the same name, so the question gives the address too
+export const deleteQuestion = (l) => `Delete ${named(l)}${l.email && named(l) !== l.email ? ` (${l.email})` : ''}, their emails${l.session_id || l.hasChat ? ', files and chat' : ' and files'}? This can't be undone.`;
 
 // What went, in the server's own terms, and what still holds the address. It never says that everything is gone:
 // a chat can hold somebody's name or phone number without their address.
