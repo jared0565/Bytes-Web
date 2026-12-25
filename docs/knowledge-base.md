@@ -260,6 +260,7 @@ never committed. Neither worker has one today.
 - `website_trials`: which client has had which website (see "Sign-up claims" below)
 - `billing`: who a client is to Stripe, and what their subscription gives (see "Payments" in section 6)
 - `billing_notices`: emails to BytesFX about payments, waiting to be sent, and the keys of those sent (same section)
+- `ai_usage`: what AI cost, one row a day per client, purpose and model (see "AI cost" in section 7)
 
 **Schema made by migrations.** `bytes-website/crm-api-worker/migrations/` holds three files:
 
@@ -282,6 +283,7 @@ never committed. Neither worker has one today.
 - chatbot-api `ensureSchema()`: the `leads.session_id` column, and the `chat_logs` columns `session_id`, `flag` (the AI's
   label for the message) and `visitor` (the scrambled visitor ID), plus indexes. It creates no tables. crm-api's
   `/api/logs` leaves `visitor` out of what it returns.
+- chatbot-api `costs.ts`: the `ai_usage` table, on the first paid AI call.
 - crm-api `ensureHistory()`: the `settings_history` table and its indexes, on the first settings change or history read.
 - crm-api `ensureBilling()`: the `billing` table and its index, on the first billing request, plan change or client
   deletion. `ensureNotices()`: the `billing_notices` table, on the first notice or the first run of the job that sends them
@@ -991,6 +993,20 @@ the login setup page and authenticator apps. The old name was replaced on 11 Oct
   offers), the website email sender, and the status bar (reply tracking and file storage, with a warning at 8 GB).
 - **Manage Clients** (admin): plan and trial, bot mode, model and effort, services and chatbot settings, a test lead,
   and **Delete client**, which needs a typed confirmation and removes the D1 rows, R2 files and KV keys.
+- **AI cost** (Manage Clients, admins only): what AI cost in a month, by client and by model, as an estimate in US dollars.
+  - chatbot-api makes every paid AI call and counts it (`counted` in `chatbot-api/src/costs.ts`): chat replies (`chat`),
+    reading a chat for the lead (`lead`), emails and proposals for crm-api (`email`), and tests of a model (`test`, always
+    under `default`). Each call adds to a row of `ai_usage` in `waitUntil`, so a failure is logged and the reply still goes.
+  - The counter travels on the `env` handed to the call (`onSpend`), never in a shared variable: chats of many clients run
+    at once in one worker. A new kind of AI call must be handed `counted(...)`, or it is not counted.
+  - OpenRouter says what it charged and that figure is used. For the others it is tokens times the price that day
+    (`MODEL_CATALOG`, long prompts and announced price changes included). Input that a company read from its own cache is
+    counted at the full price. An answer with no text is paid for too, so it is counted. A call with no usage or no known
+    price is counted in `unpriced` and shown as such, never as free.
+  - `client_id` is `default` for BytesFX, `''` when the caller named no client, and `(deleted)` for deleted clients: deleting
+    a client moves its rows there (`unnameAiCosts` in crm-api), so a month's total stays right with no client's name on it.
+  - The table holds numbers only: no words from a chat or an email, and nothing about a visitor. Days are UTC.
+  - This only reports costs: it changes no limit. The AI companies' own bills are the exact figure.
 - **Client Chatbot page:** install code and websites, behaviour (read-only), services, campaigns and sales follow-up
   (with Proof and offers), and the email sender.
 - **No email sender yet** (since 2 Nov 2026). There is no shared agency sender, so a client without their own sends
@@ -1072,6 +1088,7 @@ The crm-api suites, with what they cover:
 | `prop` | Proposals |
 | `files` | Attachments and completeness |
 | `delc` | Delete client |
+| `aicost` | What AI costs: who may read it, by month, whose cost an email is, and a deleted client's |
 | `sec` | Security |
 | `t` | Auth and onboarding |
 | `modes` | Plan-based modes |

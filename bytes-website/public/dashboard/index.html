@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>BytesFX Agency Dashboard</title>
     <link rel="icon" type="image/png" href="/favicon.png">
-    <link rel="stylesheet" href="style.css?v=11">
+    <link rel="stylesheet" href="style.css?v=12">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 
@@ -454,6 +454,34 @@
                         <tbody id="mc-body"><tr><td colspan="7" class="mc-empty">Loading clients…</td></tr></tbody>
                     </table>
                 </div>
+
+                <!-- What AI cost in a month (ai-costs.js) -->
+                <div class="ue-head ac-head">
+                    <div>
+                        <h3 id="ac-title">AI cost</h3>
+                        <p>An estimate in US dollars, from what each AI company reports for every call. Their own bills are the exact figure. Months run on UTC time.</p>
+                    </div>
+                    <div class="ld-toolbar"><select id="ac-month" aria-label="Month"></select></div>
+                </div>
+                <div class="ld-stats" id="ac-stats" aria-live="polite"></div>
+                <div class="glass-panel mc-table-wrap">
+                    <table class="mc-table ue-table ac-table" aria-labelledby="ac-title">
+                        <thead><tr>
+                            <th scope="col">Client</th><th scope="col" class="num">AI calls</th><th scope="col" class="num">Chat replies</th>
+                            <th scope="col" class="num">Chat details</th><th scope="col" class="num">Emails and proposals</th>
+                            <th scope="col" class="num">Model tests</th><th scope="col" class="num">Total</th>
+                        </tr></thead>
+                        <tbody id="ac-body"><tr><td colspan="7" class="mc-empty">Loading AI costs…</td></tr></tbody>
+                    </table>
+                </div>
+                <details class="mc-dev ac-models">
+                    <summary>By model</summary>
+                    <table class="mc-table ue-table ac-table">
+                        <thead><tr><th scope="col">Model</th><th scope="col" class="num">AI calls</th><th scope="col" class="num">Cost</th></tr></thead>
+                        <tbody id="ac-models"></tbody>
+                    </table>
+                </details>
+                <p class="ue-msg" id="ac-msg" role="status" aria-live="polite"></p>
 
                 <!-- Emails that have signed up before: each can register once, until released here -->
                 <div class="ue-head">
@@ -1563,8 +1591,8 @@
         <p class="sg-note">You can open this again any time from Setup guide in the menu.</p>
     </dialog>
 
-    <script type="module" src="modules.js?v=11"></script>
-    <script defer src="main.js?v=17"></script>
+    <script type="module" src="modules.js?v=12"></script>
+    <script defer src="main.js?v=18"></script>
 
     <!-- Starfield background — mirrors home page for brand consistency -->
     <script src="stars.js"></script>

@@ -110,6 +110,25 @@ export interface LlmEnv {
 	OPENROUTER_API_KEY?: string;
 	// Holds the last good copy of OpenRouter's model list (key "cache:openrouter-models")
 	CLIENT_SETTINGS?: { get(key: string): Promise<string | null>; put(key: string, value: string): Promise<unknown> };
+	onSpend?: (s: Spend) => void; // told of every paid call (see costs.ts)
+}
+
+// What one paid call used. `cost` is in US dollars, or null when it can't be known: no usage in the answer, or no price for the model
+export interface Spend { model: string; tokensIn: number; tokensOut: number; cost: number | null }
+type Priced = { inputPrice: number; outputPrice: number; longPrompt?: DirectModel['longPrompt'] };
+const count = (...v: unknown[]) => v.reduce((sum: number, x) => sum + (typeof x === 'number' && x > 0 ? x : 0), 0);
+// Called as soon as a company has answered, before the answer is looked at: one with no text is paid for too. An estimate:
+// input a company read from its own cache is counted at the full price, though it costs less.
+function spent(env: LlmEnv, model: string, tokensIn: number, tokensOut: number, price: Priced | undefined, charged?: number) {
+	if (!env.onSpend) return;
+	const p = price?.longPrompt && tokensIn > price.longPrompt.over ? price.longPrompt : price;
+	const cost = charged ?? (p && tokensIn + tokensOut > 0 ? (tokensIn * p.inputPrice + tokensOut * p.outputPrice) / 1e6 : null);
+	env.onSpend({ model, tokensIn, tokensOut, cost });
+}
+// Google's output is everything after the prompt: the answer and the thinking are both billed as output
+export function geminiSpent(env: LlmEnv, model: string, data: any, price: Priced | undefined = findModel(model)) {
+	const u = data?.usageMetadata, input = count(u?.promptTokenCount, u?.toolUsePromptTokenCount);
+	spent(env, model, input, Math.max(count(u?.totalTokenCount) - input, count(u?.candidatesTokenCount, u?.thoughtsTokenCount)), price);
 }
 
 export function providerAvailable(env: LlmEnv, provider: Provider): boolean {
@@ -147,7 +166,7 @@ function toChatTurns(contents: Turn[]): { role: 'user' | 'assistant'; content: s
 
 const MAX_OUTPUT_TOKENS = 4096;
 
-async function callAnthropic(env: LlmEnv, model: string, effort: Effort | null, system: string, contents: Turn[]): Promise<string> {
+async function callAnthropic(env: LlmEnv, model: string, effort: Effort | null, system: string, contents: Turn[], price?: Priced): Promise<string> {
 	const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
 	// Opus/Sonnet 5.5 can decline on safety grounds; the server-side default fallback re-runs the turn
 	// on another model instead of returning an empty refusal (not offered for Haiku 5.5).
@@ -160,13 +179,20 @@ async function callAnthropic(env: LlmEnv, model: string, effort: Effort | null, 
 		...(effort ? { output_config: { effort } } : {}),
 		...(withFallback ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
 	});
+	// Each attempt is billed at the price of the model that ran it. One declined before it wrote anything is not billed (but
+	// for a few categories), and the top-level numbers are only those of the attempt that answered.
+	const hops = (response.usage?.iterations || []).flatMap((h) => (h.type === 'message' || h.type === 'fallback_message' ? [h] : []));
+	for (const h of hops.length ? hops : [{ ...response.usage, model: response.model }]) {
+		const ran = String(h.model || model).replace(/-\d{8}$/, ''); // some answers name the model with its date
+		if (h.output_tokens !== 0) spent(env, ran, count(h.input_tokens, h.cache_read_input_tokens, h.cache_creation_input_tokens), count(h.output_tokens), ran === model ? price : findModel(ran));
+	}
 	if (response.stop_reason === 'refusal') throw new Error(`Anthropic refusal (${response.stop_details?.category ?? 'unknown'})`);
 	const text = response.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('').trim();
 	if (!text) throw new Error(`Anthropic returned no text (stop_reason: ${response.stop_reason})`);
 	return text;
 }
 
-async function callOpenAI(env: LlmEnv, model: string, effort: Effort | null, system: string, contents: Turn[]): Promise<string> {
+async function callOpenAI(env: LlmEnv, model: string, effort: Effort | null, system: string, contents: Turn[], price?: Priced): Promise<string> {
 	const res = await fetch('https://api.openai.com/v1/chat/completions', {
 		method: 'POST',
 		headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
@@ -180,6 +206,7 @@ async function callOpenAI(env: LlmEnv, model: string, effort: Effort | null, sys
 	const data = (await res.json().catch(() => ({}))) as any;
 	// OpenAI's code tells a spending limit from too many requests: both are 429
 	if (!res.ok) throw Object.assign(new Error(`OpenAI ${res.status}: ${data?.error?.message || 'request failed'}`), { code: data?.error?.code, type: data?.error?.type });
+	spent(env, model, count(data?.usage?.prompt_tokens), count(data?.usage?.completion_tokens), price); // reasoning is part of the completion tokens
 	const text = data?.choices?.[0]?.message?.content?.trim();
 	if (!text) throw new Error('OpenAI returned no text');
 	return text;
@@ -193,7 +220,7 @@ function geminiThinking(model: string, effort: Effort) {
 	return { thinkingBudget: budget };
 }
 
-export async function callGemini(env: LlmEnv, model: string, effort: Effort | null, system: string, contents: Turn[]): Promise<string> {
+export async function callGemini(env: LlmEnv, model: string, effort: Effort | null, system: string, contents: Turn[], price?: Priced): Promise<string> {
 	const generationConfig: Record<string, unknown> = { temperature: 0.7, maxOutputTokens: effort ? MAX_OUTPUT_TOKENS + 8192 : 2048 };
 	if (effort) generationConfig.thinkingConfig = geminiThinking(model, effort);
 	const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`, {
@@ -203,6 +230,7 @@ export async function callGemini(env: LlmEnv, model: string, effort: Effort | nu
 	});
 	const data = (await res.json().catch(() => ({}))) as any;
 	if (!res.ok) throw new Error(`Gemini ${res.status}: ${data?.error?.message || JSON.stringify(data)}`);
+	geminiSpent(env, model, data, price);
 	const text = data?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('').trim();
 	if (!text) throw new Error('Gemini returned no text');
 	return text;
@@ -384,6 +412,9 @@ async function callOpenRouter(env: LlmEnv, slug: string, effort: Effort, system:
 	});
 	const data = (await res.json().catch(() => ({}))) as any;
 	if (!res.ok) throw new Error(`OpenRouter ${res.status}: ${data?.error?.message || 'request failed'}`);
+	// OpenRouter says what it charged. With a company's own key added there, that company's charge comes on top.
+	const u = data?.usage, charged = typeof u?.cost === 'number' ? u.cost + (u.is_byok ? count(u.cost_details?.upstream_inference_cost) : 0) : undefined;
+	spent(env, OPENROUTER_PREFIX + slug, count(u?.prompt_tokens), count(u?.completion_tokens), info, charged);
 	const text = data?.choices?.[0]?.message?.content?.trim();
 	if (!text) throw new Error('OpenRouter returned no text');
 	return text;
@@ -405,10 +436,11 @@ export async function callChosenModel(env: LlmEnv, modelId: unknown, effortIn: u
 }
 
 // One call to a direct model on its supplier's own API
-function callDirect(env: LlmEnv, info: { provider: Provider; id: string }, sendEffort: Effort | null, system: string, contents: Turn[]): Promise<string> {
-	if (info.provider === 'anthropic') return callAnthropic(env, info.id, sendEffort, system, contents);
-	if (info.provider === 'openai') return callOpenAI(env, info.id, sendEffort, system, contents);
-	return callGemini(env, info.id, sendEffort, system, contents);
+function callDirect(env: LlmEnv, info: { provider: Provider; id: string } & Partial<Priced>, sendEffort: Effort | null, system: string, contents: Turn[]): Promise<string> {
+	const price = info.inputPrice === undefined || info.outputPrice === undefined ? undefined : (info as Priced);
+	if (info.provider === 'anthropic') return callAnthropic(env, info.id, sendEffort, system, contents, price);
+	if (info.provider === 'openai') return callOpenAI(env, info.id, sendEffort, system, contents, price);
+	return callGemini(env, info.id, sendEffort, system, contents, price);
 }
 
 // ─── Platform choices ────────────────────────────────────────────────────────
@@ -616,7 +648,7 @@ export async function proveNewModels(env: LlmEnv, now = Date.now()): Promise<voi
 		let error = '';
 		try {
 			// An OpenRouter model is sent medium effort only if it accepts it (callOpenRouter)
-			const call = routed ? callOpenRouter(env, id.slice(OPENROUTER_PREFIX.length), 'medium', TEST_SYSTEM, TEST_TURNS) : callDirect(env, { provider, id }, effort, TEST_SYSTEM, TEST_TURNS);
+			const call = routed ? callOpenRouter(env, id.slice(OPENROUTER_PREFIX.length), 'medium', TEST_SYSTEM, TEST_TURNS) : callDirect(env, { ...(c ? asDirect(id, c) : findModel(id, now)), provider, id }, effort, TEST_SYSTEM, TEST_TURNS);
 			call.catch(() => {}); // a failure after the limit has already been reported as a timeout
 			await Promise.race([call, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('It did not answer within 20 seconds.')), TEST_LIMIT_MS); })]);
 		} catch (err: any) {
