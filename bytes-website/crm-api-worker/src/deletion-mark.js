@@ -28,6 +28,9 @@ export const EMAIL_RE = /[a-zA-Z0-9._%+\-](?:(?:(?<=[a-zA-Z0-9])'(?=[a-zA-Z0-9])
 // Phones type a curly apostrophe. In an address it is the straight one; the rest of the text stays as it was typed
 /** @param {unknown} text */
 export const plainAddresses = (text) => String(text ?? '').replace(/(?<=[a-zA-Z0-9])’(?=[a-zA-Z0-9][a-zA-Z0-9._%+\-’']{0,63}@)/g, "'");
+// A budget that puts a new lead in Priority: the CRM asks when the lead is made, the chat when a budget comes later
+/** @param {unknown} budget */
+export const highBudget = (budget) => /10|15|20|50/.test(String(budget ?? ''));
 // test@test.com, a@a.com, name@example.com: addresses nobody reads, so they are not taken as the visitor's email
 /** @param {string} e */
 export const placeholderEmail = (e) => { const [local, domain = ''] = e.toLowerCase().split('@'); return /^(example\.(com|org|net)|test\.com)$/.test(domain) || local === domain.split('.')[0]; };

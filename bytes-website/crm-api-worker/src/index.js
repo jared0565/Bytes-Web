@@ -3,7 +3,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { routePath } from 'hono/route';
 import { AuthProvider } from './auth.js';
-import { MARKS_TABLE, MARK_LIFE_MS, emailMark, chatMark, holdsOther, hasAddress, plainAddresses } from './deletion-mark.js';
+import { MARKS_TABLE, MARK_LIFE_MS, emailMark, chatMark, holdsOther, hasAddress, plainAddresses, highBudget } from './deletion-mark.js';
 import PostalMime from 'postal-mime';
 // The public list of shared endings ("co.uk", "github.io"), for the website-rule check
 import { getPublicSuffix, getDomain } from 'tldts';
@@ -3540,7 +3540,7 @@ app.post('/api/webhooks/new-lead', async (c) => {
     }
 
     try {
-        const pipelineStage = (budget && /10|15|20|50/.test(budget)) ? 'priority' : 'lead';
+        const pipelineStage = highBudget(budget) ? 'priority' : 'lead';
         const verificationToken = crypto.randomUUID();
 
         const upd = await c.env.DB.prepare('UPDATE leads SET pipeline_stage = ?, updated_at = ?, is_verified = 0, verification_token = ? WHERE id = ? AND verification_token IS NULL')

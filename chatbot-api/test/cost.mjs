@@ -6,7 +6,7 @@ const errors = []; console.error = (...a) => errors.push(a.join(' ')); console.w
 const realNow = Date.now; let today = Date.parse('2026-12-25T10:00:00Z'); Date.now = () => today;
 
 const db = new DatabaseSync(':memory:');
-db.exec(`CREATE TABLE leads (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, status TEXT DEFAULT 'new', timestamp INTEGER, has_lightning_badge INTEGER, session_id TEXT);
+db.exec(`CREATE TABLE leads (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, status TEXT DEFAULT 'new', timestamp INTEGER, pipeline_stage TEXT DEFAULT 'lead', has_lightning_badge INTEGER, session_id TEXT);
 CREATE TABLE chat_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, user_message TEXT, bot_response TEXT, timestamp INTEGER);`);
 let costDown = false; // the cost table can't be written
 const prep = (sql) => {
