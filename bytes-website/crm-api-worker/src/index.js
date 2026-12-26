@@ -5062,13 +5062,13 @@ async function generateAiSequence(env, leadId, shouldApprove = false, opts = {})
 ${opts.afterReply ? 'Email 1 is our direct reply to the answers they just sent: thank them, recap what they need in their own terms, explain briefly how we would help, and propose the next step. Email 2 (3 days later) is a friendly nudge. Email 3 (7 days later) is a final, polite close.' : 'They have not answered our questions yet. Email 1 (the problem): name the problem or need they described, in their own words, and what it costs them to leave it; say we can help. Email 2 (before and after): contrast where they are now with what it looks like once it\'s done, using their goals if known. Email 3 (how we\'d do it): explain how we would do it and what each part means for them, then end with one clear next step.'}
 Each email: 60–140 words, plain text, first name greeting, sign off as "The ${escapeForPrompt(company)} team". ${booking}
 
+<<<DATA
 Lead: ${promptName(lead.name)} (${escapeForPrompt(lead.email)})
 Service of interest: ${escapeForPrompt(lead.service)}
 Budget stated: ${escapeForPrompt(lead.budget)}
 Summary: ${escapeForPrompt(lead.summary)}
 ${brief ? `Their answers: need: ${escapeForPrompt(brief.need)}; goals: ${escapeForPrompt(brief.goals)}; budget: ${escapeForPrompt(brief.budget)}; timeline: ${escapeForPrompt(brief.timeline)}` : ''}
 
-<<<DATA
 Chat:
 ${chatContext || '(none)'}
 

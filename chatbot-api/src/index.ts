@@ -230,7 +230,7 @@ let schemaReady = false;
 async function ensureSchema(env: Env) {
 	if (schemaReady) return;
 	// received_at: when the message arrived. `timestamp` is when its reply was saved, some seconds later.
-	// details_at: when the last message arrived that a lead's details were read from. last_reply_at: crm-api's, an emailed reply.
+	// details_at: when the chat was loaded that a lead's details were last read from. last_reply_at: crm-api's, an emailed reply.
 	for (const [table, column, type] of [['chat_logs', 'session_id', 'TEXT'], ['leads', 'session_id', 'TEXT'], ['chat_logs', 'flag', 'TEXT'],
 		['chat_logs', 'visitor', 'TEXT'], ['chat_logs', 'received_at', 'INTEGER'], ['leads', 'details_at', 'INTEGER'], ['leads', 'last_reply_at', 'INTEGER']]) {
 		const there = () => env.DB.prepare(`SELECT ${column} FROM ${table} LIMIT 1`).first().then(() => true, () => false);
@@ -733,50 +733,53 @@ export default {
 				.catch(err => console.error('Webhook Dispatch Error:', err));
 			return true;
 		};
+		const twice = <T>(step: () => Promise<T>) => step().catch(step); // one fault of the database must not cost a detail
 		// Nothing goes into a lead from a chat that was deleted meanwhile
 		const changeLead = (id: number, sets: string, args: unknown[]) => env.DB.prepare(`UPDATE leads SET ${sets} WHERE id = ? AND client_id = ? AND session_id = ? AND EXISTS (SELECT 1 FROM chat_logs WHERE client_id = ? AND session_id = ?)`)
 			.bind(...args, id, clientId, sessionId, clientId, sessionId).run();
 		// What the visitor just said is on the lead before any model reads it
 		const addWords = async (id: number) => {
 			const words = ` They then wrote: "${clean(message)}"`;
-			await changeLead(id, `summary = CASE WHEN substr(COALESCE(summary, ''), -length(?)) = ? THEN summary ELSE substr(COALESCE(summary, '') || ?, -${SUMMARY_MAX}) END`, [words, words, words]);
-			return words;
+			const { meta } = await changeLead(id, `summary = CASE WHEN substr(COALESCE(summary, ''), -length(?)) = ? THEN summary ELSE substr(COALESCE(summary, '') || ?, -${SUMMARY_MAX}) END`, [words, words, words]);
+			return meta?.changes === 0 ? null : words; // null: the lead or the chat was deleted
 		};
 		// What was learned goes into the saved lead, in one statement: another message, or an emailed reply, may change it
-		// meanwhile. A value already known is never replaced by an empty one, and the email never changes. When the lead holds
-		// what was read from a newer message, this only fills in what is still empty. `words` are the visitor's own words that
-		// the summary takes the place of; what was added after them stays.
-		const updateLead = async (id: number, lead: Lead, words = '') => {
+		// meanwhile. A value already known is never replaced by an empty one, and the email never changes. When a later
+		// look at the chat (`seen`) has been saved, this only fills in what is still empty. `words` are the visitor's own words
+		// that the summary takes the place of; what was added after them stays.
+		const updateLead = async (id: number, lead: Lead, words = '', seen = arrived) => {
 			const sets: string[] = [], args: unknown[] = [], set = (sql: string, ...a: unknown[]) => { sets.push(sql); args.push(...a); };
 			const empty = (column: string) => `COALESCE(${column}, '') IN ('', '${UNKNOWN}')`, latest = 'COALESCE(details_at, 0) <= ?';
 			if (!blank(lead.name)) set("name = CASE WHEN COALESCE(name, 'Visitor') = 'Visitor' THEN ? ELSE name END", clip(lead.name, 80));
-			if (!blank(lead.service)) set(`service = CASE WHEN ${empty('service')} OR ${latest} THEN ? ELSE service END`, arrived, clip(lead.service, 120));
+			if (!blank(lead.service)) set(`service = CASE WHEN ${empty('service')} OR ${latest} THEN ? ELSE service END`, seen, clip(lead.service, 120));
 			if (!blank(lead.budget)) {
-				// Once they have replied by email, a budget from there is the newer one
+				// Once they have replied by email, a budget from there is the newer one, and this one goes into the summary
 				const write = `(${empty('budget')} OR (${latest} AND last_reply_at IS NULL))`, budget = clip(lead.budget, 80);
-				set(`budget = CASE WHEN ${write} THEN ? ELSE budget END`, arrived, budget);
-				if (highBudget(budget)) set(`pipeline_stage = CASE WHEN ${write} AND NOT ${HIGH_BUDGET_SQL} AND COALESCE(pipeline_stage, 'lead') = 'lead' THEN 'priority' ELSE pipeline_stage END`, arrived);
+				set(`budget = CASE WHEN ${write} THEN ? ELSE budget END`, seen, budget);
+				if (highBudget(budget)) set(`pipeline_stage = CASE WHEN ${write} AND NOT ${HIGH_BUDGET_SQL} AND COALESCE(pipeline_stage, 'lead') = 'lead' THEN 'priority' ELSE pipeline_stage END`, seen);
 			}
-			const summary = clip(lead.summary, 700), chat = [clientId, sessionId, arrived - SESSION_TTL_MS];
+			const summary = clip(lead.summary, 700), chat = [clientId, sessionId, seen - SESSION_TTL_MS];
+			const extra = blank(lead.budget) || summary.toLowerCase().includes(clip(lead.budget, 80).toLowerCase()) ? '' : ` Budget given in the chat: ${clip(lead.budget, 80)}`;
+			const read = "? || CASE WHEN last_reply_at IS NULL THEN '' ELSE ? END";
 			if (blank(summary)) { /* the words stay */ }
-			else if (!words) set(`summary = CASE WHEN COALESCE(summary, '') = '' OR ${latest} THEN ? ELSE summary END`, arrived, summary);
+			else if (!words) set(`summary = CASE WHEN COALESCE(summary, '') = '' OR ${latest} THEN ? ELSE summary END`, seen, summary);
 			// A chat that began before what a model is shown (SESSION_TTL_MS): what the lead says of that part stays
 			else set(`summary = CASE WHEN NOT ${latest} OR (instr(COALESCE(summary, ''), ?) <> 1 AND EXISTS (SELECT 1 FROM chat_logs WHERE client_id = ? AND session_id = ? AND timestamp <= ?)) THEN summary`
-				+ ' WHEN substr(summary, -length(?)) <> ? AND instr(summary, ?) > 0 THEN ? || substr(summary, instr(summary, ?) + length(?)) ELSE ? END',
-				arrived, words, ...chat, words, words, words, summary, words, words, summary);
-			if (sets.length) { set('details_at = MAX(COALESCE(details_at, 0), ?)', arrived); await changeLead(id, sets.join(', '), args); }
+				+ ` WHEN substr(summary, -length(?)) <> ? AND instr(summary, ?) > 0 THEN ${read} || substr(summary, instr(summary, ?) + length(?)) ELSE ${read} END`,
+				seen, words, ...chat, words, words, words, summary, extra, words, words, summary, extra);
+			if (sets.length) { set('details_at = MAX(COALESCE(details_at, 0), ?)', seen); await changeLead(id, sets.join(', '), args); }
 		};
 		const ownDomains = (clientId === HOUSE_CLIENT ? ['bytesfx.com'] : Array.isArray(clientConfig?.allowedDomains) ? clientConfig.allowedDomains : []).map(d => String(d).toLowerCase().replace(/^(\*|www)\./, ''));
 		const ownAddress = (e: string) => { const to = e.toLowerCase(), at = to.split('@')[1]; return to === String(clientConfig?.alertEmail || '').toLowerCase() || ownDomains.some(d => d && (at === d || at.endsWith(`.${d}`))); };
 		// Saves or updates this chat's lead once the reply is on its way. For AI bots a small model then reads the chat (`read`)
 		// and fills the lead in: a read that is slow or fails can't cost the lead. A chat with no lead gets one only when `may`.
 		// Without a `lead` it only looks whether the business is still to be told of a returning customer.
-		const keepLead = (lead: Lead | null, read?: () => ReturnType<typeof extractLeadFacts>, may = true) => ctx.waitUntil((async () => {
+		const keepLead = (lead: Lead | null, read = false, may = true) => ctx.waitUntil((async () => {
 			const given = [email, ...said.slice(0, -1).map(t => emailIn(t, emailRegex)).filter(e => e && !ownAddress(e))].map(e => clip(e, 254).toLowerCase());
-			let [mine, { results: known }] = await Promise.all([
+			let [mine, { results: known }] = await twice(() => Promise.all([
 				ownLead(),
 				env.DB.prepare(`SELECT id, email FROM leads WHERE client_id = ? AND lower(email) IN (${given.map(() => '?').join(', ')}) AND timestamp > ? ORDER BY timestamp DESC LIMIT 10`).bind(clientId, ...given, Date.now() - 30 * 86400000).all() as Promise<{ results: { id: number, email: string }[] }>,
-			]);
+			]));
 			// An address given earlier in this chat is a lead already: a returning customer. Another address is then most
 			// likely somebody they name, who asked for nothing, so it makes no lead. The chat itself is kept in Chat Logs.
 			// Addresses that are only next to this one don't count: whether the visitor gets a confirmation email must not
@@ -792,11 +795,17 @@ export default {
 			}
 			if (!lead || (!mine && !may)) return;
 			const own = lead.summary.startsWith(OWN_WORDS), saved = !mine && await insertLead(lead);
-			mine ||= await ownLead(); // none: a limit, or deleted. Then no AI reads the chat either
+			mine ||= await twice(ownLead); // none: a limit, or deleted. Then no AI reads the chat either
 			if (!mine) return;
-			if (!own) { if (!saved) await updateLead(mine.id, lead); return; }
-			const words = saved ? clip(lead.summary, SUMMARY_MAX) : await addWords(mine.id), facts = read && await read();
-			if (facts) await updateLead(mine.id, aiLead(facts), words);
+			const { id } = mine;
+			if (!own) { if (!saved) await twice(() => updateLead(id, lead)); return; }
+			const words = saved ? clip(lead.summary, SUMMARY_MAX) : await twice(() => addWords(id));
+			if (!read || !words) return;
+			// The chat as it is now: with a message that was still being answered when this one arrived, and not when it was deleted
+			const seen = Date.now(), { turns } = await twice(() => loadHistory(env, clientId, sessionId));
+			if (!turns.some(t => t.role === 'user' && t.parts[0].text === message)) return;
+			const facts = await extractLeadFacts(env, ctx, clientId, turns);
+			if (facts) await twice(() => updateLead(id, aiLead(facts), words, seen));
 		})().catch(e => console.error('Lead Error:', e)));
 		// An AI bot's lead: in the visitor's own words, and as a model read the chat
 		const ownWords = (): Lead => ({ name: 'Visitor', email, service: UNKNOWN, budget: UNKNOWN, summary: clip(OWN_WORDS + said.join(' / '), SUMMARY_MAX) });
@@ -822,10 +831,14 @@ export default {
 			const text = email ? `${NO_ANSWER}, but the team has your details and will reply by email.${emailNow ? ` ${CONFIRM}` : ''}`
 				: `${NO_ANSWER}. Leave your name and email here, with what you need, and the team will reply by email. Or use ${form}`;
 			try { await saveTurn(text, null); } catch (e) { console.error('D1 Error:', e); }
-			if (email) keepLead(ownWords());
+			if (email) keepLead(ownWords(), false, may);
 			return reply(text);
 		};
 		const lastReply = history.length ? history[history.length - 1].parts[0].text : '';
+		// When an AI bot's chat may get a lead: on the message that first gives an email and, if the lead was not saved then (a
+		// limit, a fault), two messages later and on the first answer after one that no model could give. Not with every
+		// message: it may name somebody else by then.
+		const may = emailNow || said.length - 1 - emailAt === 2 || lastReply.startsWith(NO_ANSWER);
 
 		// 4. A chat that is over gets a fixed reply: no AI reply, and nothing logged or counted
 		if (over) {
@@ -835,7 +848,7 @@ export default {
 				const text = `Thanks! The team has your details and will reply by email. ${CONFIRM}`;
 				try { await saveTurn(text, null); } catch (e) { console.error('D1 Error:', e); }
 				if (tier === 'scripted') keepLead(script().lead);
-				else keepLead(ownWords(), () => extractLeadFacts(env, ctx, clientId, [...history, { role: 'user', parts: [{ text: message }] }]));
+				else keepLead(ownWords(), true);
 				return reply(text);
 			}
 			if (email && !spam) return reply('Thanks for chatting! The team has your details and will reply by email.');
@@ -934,12 +947,7 @@ export default {
 			try { await saveTurn(visible, got.label); } catch (e) { console.error('D1 Persistence Error:', e); }
 			// --- Lead: saved on the message that first carries an email, then filled in by a small model, which reads the whole
 			// chat again after every later message. Never from spam. ---
-			// A chat whose lead was not saved then (a limit, a deletion) gets two more chances: two messages later, and on the
-			// first answer after one that no model could give. Not with every message: it may name somebody else by then.
-			if (email && got.label !== 'spam') {
-				const may = emailNow || said.length - 1 - emailAt === 2 || lastReply.startsWith(NO_ANSWER);
-				keepLead(ownWords(), () => extractLeadFacts(env, ctx, clientId, [...history, userTurn, { role: 'model', parts: [{ text: visible }] }]), may);
-			}
+			if (email && got.label !== 'spam') keepLead(ownWords(), true, may);
 			return reply(visible);
 		} catch (error: any) {
 			console.error('Worker Error:', error);

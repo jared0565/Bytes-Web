@@ -800,10 +800,12 @@ so anything that waits for the address to change will not run after a tap on one
     one that fails, or a message no model answers, leaves them there. Because the lead is saved before its name is read, the confirmation email opens "Hi there".
   - A chat with no lead of its own (a limit, a deletion) gets one only on the message that first gave the email, two
     messages later, or on the first answer after one that no model could give. Later messages may name somebody else.
-  - `leads.details_at` is when the last message arrived that the details were read from: a slower, older read only fills in
-    what is still empty. Once a lead has replied by email (`last_reply_at`), its budget no longer changes from the chat.
-  - The bot and the reader see the last 6 hours of a chat. When a chat began before that, a read adds to the summary
-    instead of replacing it.
+  - `leads.details_at` is when the chat was loaded for the read that filled in the details: a read of an older state only
+    fills in what is still empty. Once a lead has replied by email (`last_reply_at`), its budget no longer changes from the
+    chat; a new one is written in the summary.
+  - The bot and the reader see the last 6 hours of a chat. When a chat began before that, a read does not replace the
+    summary: the visitor's words are added to it. An email given before that is not seen either: until it is typed again,
+    what is said does not reach the lead.
   - A budget that comes later puts a lead that is still in the Inbox in Priority, by the rule for new leads (`highBudget`),
     unless the budget before it did already.
   - When no AI model answers, the visitor is told so and asked for a name and email. The message is still logged, and the

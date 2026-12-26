@@ -8,10 +8,11 @@ console.error = () => {}; console.warn = () => {};
 const db = new DatabaseSync(':memory:');
 db.exec(`CREATE TABLE leads (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, status TEXT DEFAULT 'new', timestamp INTEGER, pipeline_stage TEXT DEFAULT 'lead');
 CREATE TABLE chat_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, user_message TEXT, bot_response TEXT, timestamp INTEGER);`);
-const prep = (sql) => { let a = []; const o = { bind: (...x) => { a = x; return o; }, all: async () => ({ results: db.prepare(sql).all(...a) }), first: async () => db.prepare(sql).get(...a) ?? null, run: async () => { const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } }; return o; };
+let fault = null; // a statement that fails once
+const prep = (sql) => { let a = []; const up = () => { if (fault?.test(sql)) { fault = null; throw new Error('D1_ERROR: Network connection lost.'); } }; const o = { bind: (...x) => { a = x; return o; }, all: async () => { up(); return { results: db.prepare(sql).all(...a) }; }, first: async () => { up(); return db.prepare(sql).get(...a) ?? null; }, run: async () => { up(); const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } }; return o; };
 const env = { GEMINI_API_KEY: 't', ADMIN_API_KEY: 'k', WEBHOOK_SECRET: 's', DB: { prepare: prep }, CLIENT_SETTINGS: { get: async (k) => (k === 'client:default' ? '{"mode":"ai"}' : null), put: async () => {} } };
 
-let reads, told, gates, reader, brain;
+let reads, told, gates, reader, brain, hold;
 const perfect = (t) => {
   const v = t.split('\n').filter((l) => l.startsWith('VISITOR: ')).map((l) => l.slice(9)), last = (re) => [...v].reverse().find((l) => re.test(l)) || '';
   const f = { name: (v.join(' ').match(/I am (\w+)/) || [])[1] || '', need: last(/website/), budget: last(/^[£$]?\d+\s*(k|pounds)?(-\d+k?)?$|\d+ pounds/i), timeline: last(/month|March/) };
@@ -26,12 +27,12 @@ globalThis.fetch = async (u, o) => {
     const n = ++reads; if (gates[n]) await gates[n].p;
     const f = reader(n, b.contents[0].parts[0].text); return f ? gem(JSON.stringify(f)) : new Response('{}', { status: 500 });
   }
-  if (url.includes('generativelanguage')) { const out = brain(b.contents.at(-1).parts[0].text); return out ? gem(/^\[/.test(out) ? out : '[business]\n' + out) : new Response('{}', { status: 500 }); }
+  if (url.includes('generativelanguage')) { await hold(b.contents.at(-1).parts[0].text); const out = brain(b.contents.at(-1).parts[0].text); return out ? gem(/^\[/.test(out) ? out : '[business]\n' + out) : new Response('{}', { status: 500 }); }
   return new Response('{}', { status: 404 });
 };
 let seq = 0, waits = [];
 const gate = () => { let open; return { p: new Promise((r) => { open = r; }), open: () => open() }; };
-const start = (o = {}) => { reads = 0; told = []; gates = o.gates || {}; reader = o.reader || ((n, t) => perfect(t)); brain = o.brain || (() => 'Noted.'); return { ip: o.ip || '198.51.100.' + ++seq, me: `I am Kim, kim${seq}@shop.co` }; };
+const start = (o = {}) => { reads = 0; told = []; gates = o.gates || {}; reader = o.reader || ((n, t) => perfect(t)); brain = o.brain || (() => 'Noted.'); hold = o.hold || (() => {}); fault = null; return { ip: o.ip || '198.51.100.' + ++seq, me: `I am Kim, kim${seq}@shop.co` }; };
 const post = async (c, message) => { const r = await (await worker.fetch(new Request('https://x/', { method: 'POST', headers: { Origin: 'https://web.bytesfx.com', 'CF-Connecting-IP': c.ip }, body: JSON.stringify({ message, clientId: 'default', sessionId: c.id }) }), env, { waitUntil: (p) => waits.push(p) })).json(); c.id = r.sessionId; await new Promise((r2) => setTimeout(r2, 3)); return r; };
 const settle = async () => { while (waits.length) await Promise.all(waits.splice(0)); };
 const tick = async () => { for (let i = 0; i < 80; i++) await new Promise((r) => setImmediate(r)); };
@@ -73,6 +74,11 @@ for (const n of [0, 1]) { const g = gate(); c = start({ gates: { 1: g } }); awai
 { const g = gate(); c = start({ gates: { 2: g }, ...SAYS({ 1: { budget: '900' }, 2: { budget: '500' } }) }); await say(c, c.me); await post(c, 'or 500'); await tick(); db.prepare("UPDATE leads SET budget = '3000', last_reply_at = ? WHERE session_id = ?").run(Date.now(), c.id); g.open(); await settle(); await say(c, 'thanks'); ok('a budget from an emailed reply is not replaced by one from the chat', lead(c).budget === '3000' && lead(c).summary === 'Read 3.', lead(c)); }
 { const g = gate(); c = start({ gates: { 2: g } }); await say(c, c.me); await post(c, 'about 1500 pounds'); await tick(); waits = []; ok('a later read that is cut off does not lose the words', /They then wrote: "about 1500 pounds"$/.test(lead(c).summary), lead(c)); }
 
+for (const first of ['A', 'B']) { // the next message is sent before the reply to the last one
+  const g = { A: gate(), B: gate() }; c = start({ hold: (m) => (/2000/.test(m) ? g.A.p : /thanks/.test(m) ? g.B.p : null) }); await say(c, c.me, SITE, '900'); const a = post(c, 'make it 2000 pounds'); await tick(); const b = post(c, 'and thanks'); await tick();
+  g[first].open(); await (first === 'A' ? a : b); await settle(); g[first === 'A' ? 'B' : 'A'].open(); await Promise.all([a, b]); await settle(); ok(`two messages at once, ${first === 'A' ? 'first' : 'second'} one answered first: nothing is lost`, /2000/.test(lead(c).budget) && /2000/.test(lead(c).summary) && lead(c).pipeline_stage === 'priority', lead(c)); }
+c = start(SAYS({ 1: { budget: '900' }, 2: { budget: '2000' } })); await say(c, c.me); db.prepare('UPDATE leads SET last_reply_at = ? WHERE session_id = ?').run(Date.now(), c.id); await say(c, 'make it 2000'); ok('a budget from the chat that is not saved as the budget, as they replied by email, is in the summary', lead(c).budget === '900' && lead(c).summary === 'Read 2. Budget given in the chat: 2000', lead(c));
+
 // ─── Reads that fail ──────────────────────────────────────────────────────────
 c = start({ gates: { 1: gate() } }); await post(c, `${c.me} ${SITE}`); await tick(); waits = []; ok('a first read that is cut off costs no lead', /website/.test(lead(c).summary), lead(c));
 { const real = globalThis.setTimeout; c = start({ gates: { 1: gate() } }); globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 15000 ? 1 : ms, ...a); await post(c, `${c.me} ${SITE}`); const done = await Promise.race([settle().then(() => true), new Promise((r) => real(() => r(false), 500))]); globalThis.setTimeout = real; waits = []; ok('a read that never answers is given up after 15 seconds', done && /website/.test(lead(c).summary), [done, lead(c)]); }
@@ -89,8 +95,14 @@ c = start({ reader: (n, t) => (n === 2 ? null : perfect(t)), brain: (m) => (/sti
 c = start(SAYS({ 1: { need: 'A site', budget: '900' }, 2: {} })); await say(c, `${c.me} a site, 900`); db.prepare('UPDATE chat_logs SET timestamp = timestamp - 25200000, received_at = received_at - 25200000 WHERE session_id = ?').run(c.id); db.prepare("INSERT INTO chat_logs (client_id, user_message, bot_response, timestamp, session_id, received_at) VALUES ('default', ?, 'Noted.', ?, ?, ?)").run(c.me, Date.now() - 3600000, c.id, Date.now() - 3600000);
 await say(c, 'thanks'); ok('a summary of the whole chat is not replaced by one of its end', lead(c).summary === 'Read 1. They then wrote: "thanks"' && lead(c).budget === '900', lead(c));
 
+// The database fails once
+for (const [what, re] of [['looking for the lead', /SELECT id, email FROM leads/], ['adding the words', /-length\(\?\)\) = \? THEN summary ELSE/], ['reading the chat', /ORDER BY id DESC LIMIT/], ['saving the details', /details_at = MAX/]]) { c = start(); await say(c, c.me, SITE); if (what === 'reading the chat') hold = () => { fault = re; }; else fault = re; await say(c, '£500'); ok(`the database fails once while ${what}: the budget is saved`, fault === null && lead(c).budget === '£500', [String(fault), lead(c)]); }
+c = start(); fault = /SELECT id, email FROM leads/; await say(c, c.me); ok('and once on the message with the email: the lead is saved, and announced once', lead(c).email === c.me.split(', ')[1] && told.length === 1, lead(c));
+
 // ─── When nothing is read or saved ────────────────────────────────────────────
 { const ip = '203.0.113.7'; for (let i = 0; i < 3; i++) { seq++; c = start({ ip }); await say(c, c.me); } seq++; c = start({ ip }); await say(c, c.me, SITE, 'next month', 'about 500 pounds', 'and a blog'); ok('no AI reads a chat whose lead was not saved', lead(c).none === 0 && reads === 0, [lead(c), reads]); }
+{ const ip = '203.0.113.8'; for (let i = 0; i < 3; i++) { seq++; c = start({ ip }); await say(c, c.me); } seq++; c = start({ ip, brain: (m) => (/brother/.test(m) ? '' : 'Noted.') }); await say(c, c.me); db.exec('UPDATE leads SET timestamp = timestamp - 7200000'); await say(c, 'my brother rob@hill.org pays for it'); ok('somebody named while no model answers is not the lead of a chat whose own was not saved', lead(c).none === 0 && !told.length, lead(c)); }
+{ const g = gate(); c = start({ hold: (m) => (/500/.test(m) ? g.p : null) }); await say(c, c.me, SITE); reads = 0; const a = post(c, 'about 500 pounds'); await tick(); db.prepare('DELETE FROM chat_logs WHERE session_id = ?').run(c.id); g.open(); await a; await settle(); ok('no AI reads a chat that was deleted', reads === 0, reads); }
 c = start(); await say(c, 'hello', SITE, 'next month'); ok('nor one with no email in it', reads === 0, reads);
 { const g = gate(); c = start({ gates: { 3: g } }); await say(c, c.me, SITE); await post(c, 'about 500 pounds'); await tick(); db.prepare('DELETE FROM leads WHERE session_id = ?').run(c.id); g.open(); await settle(); ok('a lead deleted during a read stays deleted', lead(c).none === 0, lead(c)); }
 { const g = gate(); c = start({ gates: { 3: g } }); await say(c, c.me, SITE); await post(c, 'about 500 pounds'); await tick(); db.prepare('DELETE FROM chat_logs WHERE session_id = ?').run(c.id); g.open(); await settle(); ok('nothing from a chat deleted during a read is added to its lead', lead(c).budget === 'Not yet specified', lead(c)); }
