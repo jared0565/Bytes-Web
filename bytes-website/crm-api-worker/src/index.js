@@ -3,7 +3,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { routePath } from 'hono/route';
 import { AuthProvider } from './auth.js';
-import { MARKS_TABLE, MARK_LIFE_MS, emailMark, chatMark, holdsOther, hasAddress, plainAddresses } from './deletion-mark.js';
+import { MARKS_TABLE, MARK_LIFE_MS, emailMark, chatMark, holdsOther, hasAddress, plainAddresses, highBudget } from './deletion-mark.js';
 import PostalMime from 'postal-mime';
 // The public list of shared endings ("co.uk", "github.io"), for the website-rule check
 import { getPublicSuffix, getDomain } from 'tldts';
@@ -3524,7 +3524,7 @@ app.post('/api/webhooks/new-lead', async (c) => {
 
     if (!leadId || typeof leadId !== 'number') return c.json({ error: 'leadId is required and must be a number' }, 400);
     const fresh = await c.env.DB.prepare(
-        'SELECT client_id, budget FROM leads WHERE id = ? AND timestamp > ? AND verification_token IS NULL AND COALESCE(is_verified, 0) = 0 AND COALESCE(pipeline_stage, \'lead\') = \'lead\''
+        'SELECT client_id, budget FROM leads WHERE id = ? AND timestamp > ? AND verification_token IS NULL AND COALESCE(is_verified, 0) = 0 AND COALESCE(pipeline_stage, \'lead\') IN (\'lead\', \'priority\')' // the chat may have added a budget already
     ).bind(leadId, Date.now() - 10 * 60000).first();
     if (!fresh) return c.json({ error: 'Lead not found or already processed' }, 404);
     const clientId = fresh.client_id, budget = fresh.budget || '';
@@ -3540,10 +3540,10 @@ app.post('/api/webhooks/new-lead', async (c) => {
     }
 
     try {
-        const pipelineStage = (budget && /10|15|20|50/.test(budget)) ? 'priority' : 'lead';
+        const pipelineStage = highBudget(budget) ? 'priority' : 'lead';
         const verificationToken = crypto.randomUUID();
 
-        const upd = await c.env.DB.prepare('UPDATE leads SET pipeline_stage = ?, updated_at = ?, is_verified = 0, verification_token = ? WHERE id = ? AND verification_token IS NULL')
+        const upd = await c.env.DB.prepare("UPDATE leads SET pipeline_stage = CASE WHEN pipeline_stage = 'priority' THEN pipeline_stage ELSE ? END, updated_at = ?, is_verified = 0, verification_token = ? WHERE id = ? AND verification_token IS NULL")
             .bind(pipelineStage, Date.now(), verificationToken, leadId).run();
         if (!upd.meta?.changes) return c.json({ error: 'Lead already processed' }, 409);
 
@@ -5062,13 +5062,13 @@ async function generateAiSequence(env, leadId, shouldApprove = false, opts = {})
 ${opts.afterReply ? 'Email 1 is our direct reply to the answers they just sent: thank them, recap what they need in their own terms, explain briefly how we would help, and propose the next step. Email 2 (3 days later) is a friendly nudge. Email 3 (7 days later) is a final, polite close.' : 'They have not answered our questions yet. Email 1 (the problem): name the problem or need they described, in their own words, and what it costs them to leave it; say we can help. Email 2 (before and after): contrast where they are now with what it looks like once it\'s done, using their goals if known. Email 3 (how we\'d do it): explain how we would do it and what each part means for them, then end with one clear next step.'}
 Each email: 60–140 words, plain text, first name greeting, sign off as "The ${escapeForPrompt(company)} team". ${booking}
 
+<<<DATA
 Lead: ${promptName(lead.name)} (${escapeForPrompt(lead.email)})
 Service of interest: ${escapeForPrompt(lead.service)}
 Budget stated: ${escapeForPrompt(lead.budget)}
 Summary: ${escapeForPrompt(lead.summary)}
 ${brief ? `Their answers: need: ${escapeForPrompt(brief.need)}; goals: ${escapeForPrompt(brief.goals)}; budget: ${escapeForPrompt(brief.budget)}; timeline: ${escapeForPrompt(brief.timeline)}` : ''}
 
-<<<DATA
 Chat:
 ${chatContext || '(none)'}
 

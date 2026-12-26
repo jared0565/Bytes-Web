@@ -86,7 +86,7 @@ await service(first).complete({ system: 'One line.', prompt: 'Hello', model: 'op
 ok('a superseded model still gets its effort setting', asked[0]?.model === 'anthropic/claude-haiku-4.5' && asked[0].reasoning?.effort === 'low', JSON.stringify(asked[0]?.reasoning));
 
 const db = new DatabaseSync(':memory:');
-db.exec(`CREATE TABLE leads (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, status TEXT DEFAULT 'new', timestamp INTEGER, has_lightning_badge BOOLEAN DEFAULT FALSE);
+db.exec(`CREATE TABLE leads (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, status TEXT DEFAULT 'new', timestamp INTEGER, pipeline_stage TEXT DEFAULT 'lead', has_lightning_badge BOOLEAN DEFAULT FALSE);
 CREATE TABLE chat_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, user_message TEXT, bot_response TEXT, timestamp INTEGER);`);
 const prep = (sql) => { let a = []; const o = { bind: (...x) => { a = x; return o; }, all: async () => ({ results: db.prepare(sql).all(...a) }), first: async () => db.prepare(sql).get(...a) ?? null, run: async () => { const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } }; return o; };
 const chatEnv = { ...ENV, ADMIN_API_KEY: 'test-key', DB: { prepare: prep } };

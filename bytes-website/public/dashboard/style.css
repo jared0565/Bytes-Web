@@ -1627,7 +1627,7 @@ body.light-mode #leads-view { --cl-1: #2a78d6; --cl-soft: rgba(15, 23, 42, 0.05)
 .ld-row a { color: var(--cl-1); }
 .ld-copy { margin-left: 0.4rem; font: inherit; font-size: 0.7rem; padding: 0.1rem 0.45rem; border-radius: 999px; border: 1px solid var(--cl-line); background: transparent; color: var(--text-secondary); cursor: pointer; }
 .ld-copy:hover { color: var(--text-primary); }
-.ld-d-summary { margin: 0; font-size: 0.85rem; line-height: 1.55; white-space: pre-wrap; color: var(--text-primary); }
+.ld-d-summary { margin: 0; font-size: 0.85rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-primary); }
 .ld-stage-pick { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 999px; background: var(--cl-soft); border: 1px solid var(--cl-line); }
 #leads-view .cl-seg-btn.active, .ld-drawer .cl-seg-btn.active { background: var(--cl-1, #3987e5); color: #fff; }
 .ld-drawer { --cl-1: #3987e5; --cl-line: var(--glass-border); --cl-soft: rgba(255, 255, 255, 0.04); --ld-warn: #f0a33a; --ld-bad: #ef7a7a; }

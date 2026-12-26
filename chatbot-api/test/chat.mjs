@@ -8,7 +8,7 @@ const ok = (l, c, x = '') => console.log(c ? 'PASS' : 'FAIL', l, x);
 console.error = () => {}; // the worker logs the model failures some checks cause on purpose
 
 const db = new DatabaseSync(':memory:');
-db.exec(`CREATE TABLE leads (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, status TEXT DEFAULT 'new', timestamp INTEGER, has_lightning_badge BOOLEAN DEFAULT FALSE);
+db.exec(`CREATE TABLE leads (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, status TEXT DEFAULT 'new', timestamp INTEGER, pipeline_stage TEXT DEFAULT 'lead', has_lightning_badge BOOLEAN DEFAULT FALSE);
 CREATE TABLE chat_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, user_message TEXT, bot_response TEXT, timestamp INTEGER);`);
 const prep = (sql) => { let a = []; const o = { bind: (...x) => { a = x; return o; }, all: async () => ({ results: db.prepare(sql).all(...a) }), first: async () => db.prepare(sql).get(...a) ?? null, run: async () => { const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } }; return o; };
 const kv = new Map();
@@ -188,16 +188,16 @@ ok('THIS TURN gives the bot the confirmation sentences to say, with where to loo
 ok('the reply never carries the lead back to the browser', !('leadData' in r.data), Object.keys(r.data).join());
 facts = () => ({ name: 'Kim', need: 'A new website', budget: '', timeline: 'March', summary: 'Kim wants a new website by March.' });
 r = await send(c, 'by March');
-ok('next message: same lead, not updated yet, and the bot is told not to repeat or take back the confirmation', leadsOf(c).length === 1 && leadsOf(c)[0].name === 'Visitor' && /Confirmation email: already covered earlier in this chat\. Do not mention it again, and do not correct or take back what was said about it\./.test(turn(r.sys)) && !turn(r.sys).includes(CONFIRM), turn(r.sys));
+ok('next message: the same lead with what was learned, and the bot is told not to repeat or take back the confirmation', leadsOf(c).length === 1 && leadsOf(c)[0].name === 'Kim' && /March/.test(leadsOf(c)[0].summary) && /Confirmation email: already covered earlier in this chat\. Do not mention it again, and do not correct or take back what was said about it\./.test(turn(r.sys)) && !turn(r.sys).includes(CONFIRM), turn(r.sys));
 facts = () => ({ name: 'Kim', need: '', budget: 'around 5k', timeline: 'March', summary: 'Kim wants a new website by March, budget around 5k.' });
 await send(c, 'around 5k');
 L = leadsOf(c)[0];
-ok('two messages after the email the lead is updated with what was learned', leadsOf(c).length === 1 && L.name === 'Kim' && L.budget === 'around 5k' && /March/.test(L.summary), JSON.stringify(L));
+ok('and so with every message after it', leadsOf(c).length === 1 && L.name === 'Kim' && L.budget === 'around 5k' && /March/.test(L.summary), JSON.stringify(L));
 ok('a known value is never replaced by an empty one', L.service === 'A new website' && L.email === 'kim@shop.co', JSON.stringify(L));
-facts = () => ({ name: 'Wrong', need: 'Wrong', budget: 'Wrong', timeline: '', summary: 'Wrong.' });
+facts = () => ({ name: 'Wrong', need: '', budget: 'unknown', timeline: '', summary: 'Kim wants a new website by March, budget around 5k. Kim said thanks.' });
 await send(c, 'thanks a lot');
 L = leadsOf(c)[0];
-ok('later messages leave the lead alone, and the CRM is not told again', L.name === 'Kim' && L.budget === 'around 5k' && told(L.id) === 1, JSON.stringify(L));
+ok('a name already known stays, and the CRM is not told again', L.name === 'Kim' && L.budget === 'around 5k' && told(L.id) === 1, JSON.stringify(L));
 
 c = chat();
 brain = () => '[business] Could you share the address you actually check?';
@@ -363,14 +363,14 @@ ok('that visitor is told the team will reply, and about the confirmation email',
 ok('that lead is announced once, and no AI is asked to read it', seen.hooks.length === hooksBefore + 1 && seen.facts.length === factsBefore);
 r = await send(c, 'My budget is about 2000 pounds'); await settled();
 ok('what they add while no model answers joins the lead', leadsOf(c).length === 1 && leadsOf(c)[0]?.summary.includes('2000 pounds') && !/confirm your address/.test(r.text), JSON.stringify(leadsOf(c)[0]));
-await send(c, 'We open in the spring'); await settled(); // so the next one isn't the message that always updates a lead
+await send(c, 'We open in the spring'); await settled();
 brain = () => '[business] Got it, thanks.'; facts = () => ({ name: 'Ana', need: 'Salon website', budget: '2000 pounds', timeline: '', summary: 'Ana needs a salon booking website.' });
 r = await send(c, 'It should also take payments'); await settled(); kept = leadsOf(c)[0];
 ok('the replies given while no model answered go back to it with a normal label', r.asked && !JSON.stringify(seen.chat.at(-1).contents).includes('[null]') && seen.chat.at(-1).contents.filter(x => x.role === 'model').every(x => x.parts[0].text.startsWith('[business]\n' + DOWN)));
 ok('when a model answers again, it fills in that lead', r.text === 'Got it, thanks.' && kept?.name === 'Ana' && kept?.service === 'Salon website' && kept?.summary === 'Ana needs a salon booking website.', JSON.stringify(kept));
 brain = down;
 await send(c, 'Are you still there, I have one more question'); await settled();
-ok('a summary written by AI is not replaced by the visitor\'s words', leadsOf(c)[0]?.summary === 'Ana needs a salon booking website.', leadsOf(c)[0]?.summary);
+ok('a summary written by AI is not replaced by the visitor\'s words: they are added', leadsOf(c)[0]?.summary === 'Ana needs a salon booking website. They then wrote: "Are you still there, I have one more question"', leadsOf(c)[0]?.summary);
 
 c = chat();
 await send(c, 'Can you build an online shop for me?');
