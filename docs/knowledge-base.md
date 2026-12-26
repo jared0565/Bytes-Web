@@ -787,7 +787,7 @@ so anything that waits for the address to change will not run after a tap on one
   likely somebody they name, and the chat makes no new lead. Two addresses in one message don't count as that.
   The visitor is told that the team will reply, so the business is then emailed a link to the chat
   (`/api/webhooks/returning`), at the alert address: once for each chat, at most 3 a day for one lead and 20 a day for one
-  business (10 of them for leads who never confirmed their address). The email has the lead's address, and their name once they have confirmed that address (until then a name is
+  business (at most 10 of them for leads who never confirmed their address). The email has the lead's address, and their name once they have confirmed that address (until then a name is
   whatever a visitor typed). It has no words from the chat and nobody else's address. The link is
   `/dashboard/?view=chat-<message id>`: it lasts through signing in (15 minutes, same browser) and opens that chat, however
   old (`chat-link.js`). `chat_alerts` remembers which chats were told of, for 3 days.

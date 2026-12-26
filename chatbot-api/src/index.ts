@@ -734,7 +734,8 @@ export default {
 		const ownDomains = (clientId === HOUSE_CLIENT ? ['bytesfx.com'] : Array.isArray(clientConfig?.allowedDomains) ? clientConfig.allowedDomains : []).map(d => String(d).toLowerCase().replace(/^(\*|www)\./, ''));
 		const ownAddress = (e: string) => { const to = e.toLowerCase(), at = to.split('@')[1]; return to === String(clientConfig?.alertEmail || '').toLowerCase() || ownDomains.some(d => d && (at === d || at.endsWith(`.${d}`))); };
 		// Saves or updates this chat's lead once the reply is on its way. `make` builds it: for AI bots a small model reads the chat.
-		const keepLead = (make: (mine: SavedLead | null) => Lead | null | Promise<Lead | null>) => ctx.waitUntil((async () => {
+		// Without `make` no lead is saved or updated: it only looks whether the business is still to be told of a returning customer.
+		const keepLead = (make: ((mine: SavedLead | null) => Lead | null | Promise<Lead | null>) | null) => ctx.waitUntil((async () => {
 			const given = [email, ...said.slice(0, -1).map(t => emailIn(t, emailRegex)).filter(e => e && !ownAddress(e))].map(e => clip(e, 254).toLowerCase());
 			const [mine, { results: known }] = await Promise.all([
 				env.DB.prepare('SELECT id, name, service, budget, summary FROM leads WHERE client_id = ? AND session_id = ? LIMIT 1').bind(clientId, sessionId).first() as Promise<SavedLead | null>,
@@ -753,6 +754,7 @@ export default {
 				if (!r.ok) console.error('[Returning] not passed on:', r.status);
 				return;
 			}
+			if (!make) return;
 			const lead = await make(mine);
 			if (lead) await (mine ? updateLead(mine, lead) : insertLead(lead));
 		})().catch(e => console.error('Lead Error:', e)));
@@ -811,7 +813,7 @@ export default {
 		if (tier === 'scripted') {
 			const out = script();
 			try { await saveTurn(out.text, null); } catch (e) { console.error('D1 Error:', e); }
-			if (out.lead) keepLead(() => out.lead);
+			if (email || out.lead) keepLead(out.lead ? () => out.lead : null);
 			return reply(out.text, { _mode: 'scripted' });
 		}
 
@@ -891,8 +893,10 @@ export default {
 			// --- Lead: saved on the message that first carries an email, then updated once, two messages later,
 			// with what the visitor has said since (a small model reads the whole chat), and on the first answer after
 			// one that no model could give. Never from spam. ---
-			if (email && got.label !== 'spam' && (emailNow || said.length - 1 - emailAt === 2 || lastReply.startsWith(NO_ANSWER))) {
-				keepLead(async (mine) => aiLead(await extractLeadFacts(env, ctx, clientId, [...history, userTurn, { role: 'model', parts: [{ text: visible }] }]), mine));
+			// On the other messages only a returning customer is looked for, so an email to the business that did not go is sent later.
+			if (email && got.label !== 'spam') {
+				const read = emailNow || said.length - 1 - emailAt === 2 || lastReply.startsWith(NO_ANSWER);
+				keepLead(!read ? null : async (mine) => aiLead(await extractLeadFacts(env, ctx, clientId, [...history, userTurn, { role: 'model', parts: [{ text: visible }] }]), mine));
 			}
 			return reply(visible);
 		} catch (error: any) {

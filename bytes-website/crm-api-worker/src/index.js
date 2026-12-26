@@ -382,7 +382,7 @@ async function ensureChats(env) {
     await addColumn(env, 'leads', 'session_id', 'TEXT');
     await env.DB.prepare(MARKS_TABLE).run();
     // The chats of returning customers that the business was emailed about (/api/webhooks/returning)
-    await env.DB.prepare('CREATE TABLE IF NOT EXISTS chat_alerts (client_id TEXT NOT NULL, session_id TEXT NOT NULL, lead_id INTEGER NOT NULL, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (client_id, session_id))').run();
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS chat_alerts (client_id TEXT NOT NULL, session_id TEXT NOT NULL, lead_id INTEGER NOT NULL, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0, confirmed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (client_id, session_id))').run();
     chatsReady = true;
 }
 let planMarkReady = false;
@@ -3567,7 +3567,7 @@ app.post('/api/webhooks/new-lead', async (c) => {
 
 // Webhook: a visitor gave chatbot-api the address of a lead from the last 30 days, in a chat of its own. That makes no new
 // lead, so the business gets an email with a link to the chat: once for each chat (in 3 days, should it go on that long), and
-// at most 3 a day for one lead and 20 for one business, 10 of them for leads who never confirmed their address. The address proves nothing about who is writing, and the email says
+// at most 3 a day for one lead and 20 for one business, at most 10 of them for leads who never confirmed their address. The address proves nothing about who is writing, and the email says
 // no more than that. It holds no words from the chat and no other address from it, because a deletion can't reach the
 // owner's mailbox. A lead's name is a visitor's own words until they have confirmed their address, so it is left out till then.
 const RETURNING_A_DAY = 3, RETURNING_A_DAY_ALL = 20, RETURNING_A_DAY_UNCONFIRMED = 10, CHAT_ALERT_KEPT_MS = 3 * 86400000, SENDING_MS = 2 * 60000;
@@ -3585,13 +3585,15 @@ app.post('/api/webhooks/returning', async (c) => {
         if (!chat?.id) return c.json({ error: 'Lead or chat not found' }, 404);
         // One statement decides who sends it, so messages at the same moment send one email. A send that never came to an end
         // (the worker was stopped) is taken over after 2 minutes, and no longer counts towards the limits
-        const COUNTED = 'at > ? AND (sent = 1 OR at > ?)', day = now - 86400000, over = now - SENDING_MS;
-        const mine = await c.env.DB.prepare(`INSERT INTO chat_alerts (client_id, session_id, lead_id, at) SELECT ?, ?, ?, ?
+        const COUNTED = 'at > ? AND (sent = 1 OR at > ?)', day = now - 86400000, over = now - SENDING_MS, confirmed = lead.is_verified ? 1 : 0;
+        const mine = await c.env.DB.prepare(`INSERT INTO chat_alerts (client_id, session_id, lead_id, at, confirmed) SELECT ?, ?, ?, ?, ?
             WHERE (SELECT COUNT(*) FROM chat_alerts WHERE client_id = ? AND lead_id = ? AND ${COUNTED}) < ? AND (SELECT COUNT(*) FROM chat_alerts WHERE client_id = ? AND ${COUNTED}) < ?
-            ON CONFLICT (client_id, session_id) DO UPDATE SET lead_id = excluded.lead_id, at = excluded.at WHERE chat_alerts.sent = 0 AND chat_alerts.at <= ?`)
-            .bind(lead.client_id, sessionId, leadId, now, lead.client_id, leadId, day, over, RETURNING_A_DAY, lead.client_id, day, over, lead.is_verified ? RETURNING_A_DAY_ALL : RETURNING_A_DAY_UNCONFIRMED, over).run();
+            AND (? = 1 OR (SELECT COUNT(*) FROM chat_alerts WHERE client_id = ? AND confirmed = 0 AND ${COUNTED}) < ?)
+            ON CONFLICT (client_id, session_id) DO UPDATE SET lead_id = excluded.lead_id, at = excluded.at, confirmed = excluded.confirmed WHERE chat_alerts.sent = 0 AND chat_alerts.at <= ?`)
+            .bind(lead.client_id, sessionId, leadId, now, confirmed, lead.client_id, leadId, day, over, RETURNING_A_DAY, lead.client_id, day, over, RETURNING_A_DAY_ALL,
+                confirmed, lead.client_id, day, over, RETURNING_A_DAY_UNCONFIRMED, over).run();
         if (!mine.meta?.changes) return c.json({ ok: true, duplicate: true });
-        const name = lead.is_verified ? knownName(lead.name) : '';
+        const name = confirmed ? knownName(lead.name) : '';
         const sent = await alertOwner(c.env, lead, `Back in your chat: ${name || lead.email}`, [
             `Somebody gave ${lead.email} in a new chat with your chatbot. You already have a lead with this address${name ? `: ${name}` : ''}.`,
             'So no new lead was made. They may want something new, or be writing for somebody else, and the chat may still be going on. Read it, and reply to them if they need an answer.',
