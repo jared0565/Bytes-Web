@@ -3,7 +3,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { routePath } from 'hono/route';
 import { AuthProvider } from './auth.js';
-import { MARKS_TABLE, MARK_LIFE_MS, emailMark, chatMark, holdsOther, hasAddress } from './deletion-mark.js';
+import { MARKS_TABLE, MARK_LIFE_MS, emailMark, chatMark, holdsOther, hasAddress, plainAddresses } from './deletion-mark.js';
 import PostalMime from 'postal-mime';
 // The public list of shared endings ("co.uk", "github.io"), for the website-rule check
 import { getPublicSuffix, getDomain } from 'tldts';
@@ -3657,28 +3657,29 @@ app.delete('/api/leads/:id', requireAuth, async (c) => {
 // it), so perhaps somebody else. Those come last, and nothing counts them as holding the address.
 const FIND_MAX = 100;
 async function findPerson(env, clientId, address) {
-    const email = String(address).trim().toLowerCase();
+    const email = plainAddresses(address).trim().toLowerCase();
     await ensureSales(env);
     await ensureChats(env);
     const together = (columns) => columns.map(x => `COALESCE(${x}, '')`).join(" || ' ' || ");
-    const holds = (...columns) => `instr(lower(${together(columns)}), ?) > 0`;
+    const holds = (...columns) => `instr(replace(lower(${together(columns)}), '’', ''''), ?) > 0`; // a curly apostrophe is a straight one in an address
     const all = async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results || [];
     const LEAD = ['email', 'name', 'service', 'budget', 'summary', 'brief', 'proposal', 'next_best_action', 'lost_reason', 'deal_value'];
     // What is kept for a lead in other tables: its emails, its campaign and the names of its files
     const PARTS = { lead_messages: ['from_addr', 'to_addr', 'subject', 'body'], email_sequences: ['subject', 'body'], lead_files: ['name'] };
     const parts = Object.entries(PARTS).map(([table, columns]) => `SELECT lead_id, ${together(columns)} AS held FROM ${table} WHERE client_id = ? AND ${holds(...columns)}`).join(' UNION ALL ');
-    const partArgs = Object.keys(PARTS).flatMap(() => [clientId, email]);
+    const like = email.replace(/’/g, "'"); // as `holds` has it
+    const partArgs = Object.keys(PARTS).flatMap(() => [clientId, like]);
     const [leadRows, partRows, chatRows] = await Promise.all([
-        all(`SELECT * FROM leads WHERE client_id = ? AND (${holds(...LEAD)} OR id IN (SELECT lead_id FROM (${parts}))) ORDER BY timestamp DESC`, clientId, email, ...partArgs),
+        all(`SELECT * FROM leads WHERE client_id = ? AND (${holds(...LEAD)} OR id IN (SELECT lead_id FROM (${parts}))) ORDER BY timestamp DESC`, clientId, like, ...partArgs),
         all(parts, ...partArgs),
         // Whole chats. A message from before chats had ids stands alone, under its own number
         all(`SELECT id, session_id, user_message, bot_response, timestamp FROM chat_logs WHERE client_id = ? AND ${NOT_DELETED} AND (${holds('user_message', 'bot_response')}
-            OR session_id IN (SELECT session_id FROM chat_logs WHERE client_id = ? AND ${holds('user_message', 'bot_response')})) ORDER BY id`, clientId, email, clientId, email),
+            OR session_id IN (SELECT session_id FROM chat_logs WHERE client_id = ? AND ${holds('user_message', 'bot_response')})) ORDER BY id`, clientId, like, clientId, like),
     ]);
     const inPart = new Set(partRows.filter(x => hasAddress(x.held, email)).map(x => x.lead_id));
     const inLead = (l) => LEAD.some(k => hasAddress(String(l[k] ?? '').replace(/\\[nrt]/g, ' '), email)); // a brief and a proposal are JSON: a new line is \n there
     const show = (l, more) => ({ id: l.id, name: l.name, email: l.email, service: l.service, summary: l.summary, timestamp: l.timestamp, hasChat: !!l.session_id, own: false, ...more });
-    const leads = leadRows.map(l => { const own = String(l.email || '').trim().toLowerCase() === email; return show(l, { own, near: !own && !inPart.has(l.id) && !inLead(l) }); });
+    const leads = leadRows.map(l => { const own = plainAddresses(l.email).trim().toLowerCase() === email; return show(l, { own, near: !own && !inPart.has(l.id) && !inLead(l) }); });
     const chats = new Map();
     for (const m of chatRows) {
         const id = m.session_id || `row:${m.id}`;
@@ -4871,7 +4872,7 @@ app.post('/api/public/website-lead', async (c) => {
     if (typeof body.website === 'string' && body.website.trim()) return c.json({ success: true });
 
     const name = String(body.name || '').trim().slice(0, 100);
-    const email = String(body.email || '').trim().toLowerCase().slice(0, 200);
+    const email = plainAddresses(body.email || '').trim().toLowerCase().slice(0, 200);
     const service = WEBSITE_SERVICES[body.service] || null;
     const message = String(body.message || '').trim().slice(0, 2000);
     if (name.length < 2) return c.json({ error: 'Please enter your name.', field: 'name' }, 400);

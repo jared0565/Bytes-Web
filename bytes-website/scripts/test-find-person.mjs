@@ -28,6 +28,10 @@ test('the question names what goes: the chat only when the lead has one', () => 
   assert.equal(deleteQuestion({ name: 'Ann Lee' }), "Delete Ann Lee, their emails and files? This can't be undone.");
   assert.equal(deleteQuestion({ name: 'Visitor', email: 'a@b.org', hasChat: true }), "Delete a@b.org, their emails, files and chat? This can't be undone.");
   assert.match(deleteQuestion({}), /^Delete this lead, their emails/);
+  // Two people can have the same name: the address tells them apart
+  assert.equal(deleteQuestion({ name: ' Ann Lee ', email: 'ann@x.org', hasChat: true }), "Delete Ann Lee (ann@x.org), their emails, files and chat? This can't be undone.");
+  assert.notEqual(deleteQuestion({ name: 'Ann Lee', email: 'ann@x.org' }), deleteQuestion({ name: 'Ann Lee', email: 'a.lee@y.org' }));
+  assert.equal(deleteQuestion({ name: 'Visitor', email: 'a@b.org' }), "Delete a@b.org, their emails and files? This can't be undone.");
 });
 
 test('the result says only what the server says went', () => {

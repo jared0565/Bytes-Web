@@ -779,7 +779,12 @@ so anything that waits for the address to change will not run after a tap on one
   Without AI, a message with no letters or numbers, or with 3 or more links, gets a nudge.
 - **Lead capture.** A lead is saved on the message that carries the email. Never from spam, and never for a placeholder
   address such as `test@test.com`. One lead per chat, and the same email on the same bot is not saved twice within 30
-  days. One SQL statement checks all of this and saves, so two chats sent at the same moment cannot both pass.
+  days. One SQL statement checks all of this and saves, so two chats sent at the same moment cannot both pass. Just
+  before it, `keepLead` looks up the addresses given in earlier messages (the first in each, without the business's own):
+  when one is already a lead of that bot from the last 30 days, this is a returning customer, another address is most
+  likely somebody they name, and the chat makes no new lead. Two addresses in one message don't count as that.
+  An address may have an apostrophe between letters or digits (`pat.o'brien@`); the curly one that phones type is stored
+  as a straight one, in chats and from the contact form.
   - AI bots: the chat fallback (Manage Clients, "Default models"), or Claude Haiku 5.5 on Anthropic's own API when none is
     chosen, reads the chat for name, need, budget and timeline, and reads it again two messages later to update the lead.
   - When no AI model answers, the visitor is told so and asked for a name and email. The message is still logged, and the
@@ -829,7 +834,7 @@ flowchart TD
   reply --> email
   late --> email
   email -- no --> done["Chat continues"]
-  email -- yes --> checks{"No lead from this chat yet,<br/>same email not given to this bot in 30 days,<br/>under 3 new leads per visitor per hour?"}
+  email -- yes --> checks{"No lead from this chat yet,<br/>no address given so far a lead<br/>of this bot in the last 30 days,<br/>under 3 new leads per visitor per hour?"}
   checks -- yes --> saved["Lead saved after the reply has gone"]
   checks -- no --> notSaved["Not saved"]
 ```

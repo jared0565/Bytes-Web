@@ -12,7 +12,7 @@ const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart
 // An address is marked by a hash, keyed with the secret both workers have. Without the secret it is a plain hash.
 /** @param {string | undefined} secret @param {string} clientId @param {unknown} email */
 export async function emailMark(secret, clientId, email) {
-    const enc = new TextEncoder(), text = enc.encode(`deleted-lead|${clientId}|${String(email ?? '').trim().toLowerCase()}`);
+    const enc = new TextEncoder(), text = enc.encode(`deleted-lead|${clientId}|${plainAddresses(email).trim().toLowerCase()}`);
     if (!secret) {
         if (!warned) { warned = true; console.warn('[Deletion] WEBHOOK_SECRET is not set: marks are not keyed'); }
         return `e:${hex(await crypto.subtle.digest('SHA-256', text))}`;
@@ -23,7 +23,11 @@ export async function emailMark(secret, clientId, email) {
 /** @param {string} sessionId */
 export const chatMark = (sessionId) => `s:${sessionId}`;
 
-export const EMAIL_RE = /[a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,190}\.[a-zA-Z]{2,24}/;
+// An apostrophe counts only between two letters or digits (pat.o'brien@): anywhere else it is a quotation mark
+export const EMAIL_RE = /[a-zA-Z0-9._%+\-](?:(?:(?<=[a-zA-Z0-9])'(?=[a-zA-Z0-9]))?[a-zA-Z0-9._%+\-]){0,63}@[a-zA-Z0-9.\-]{1,190}\.[a-zA-Z]{2,24}/;
+// Phones type a curly apostrophe. In an address it is the straight one; the rest of the text stays as it was typed
+/** @param {unknown} text */
+export const plainAddresses = (text) => String(text ?? '').replace(/(?<=[a-zA-Z0-9])’(?=[a-zA-Z0-9][a-zA-Z0-9._%+\-’']{0,63}@)/g, "'");
 // test@test.com, a@a.com, name@example.com: addresses nobody reads, so they are not taken as the visitor's email
 /** @param {string} e */
 export const placeholderEmail = (e) => { const [local, domain = ''] = e.toLowerCase().split('@'); return /^(example\.(com|org|net)|test\.com)$/.test(domain) || local === domain.split('.')[0]; };
@@ -32,15 +36,15 @@ export const placeholderEmail = (e) => { const [local, domain = ''] = e.toLowerC
 // by hand, and one deleted by mistake is gone. So "bob @ farm.org" and "bob (at) farm.org" count too. Only the addresses
 // set aside for examples don't.
 const LOOKS = /[^\s@<>()",;:]+@[^\s@<>()",;:]+/g, SPACED = /[^\s@<>()",;:]+(?:\s+@\s*|@\s+)[^\s@<>()",;:]+\.[^\s@<>()",;:]{2,}(?![^\s<>()",;:]*@)/g;
-/** @param {unknown} text @param {string} email in lower case */
-export function holdsOther(text, email) {
-    const t = String(text ?? '').toLowerCase().replace(/＠|\s*[([{<]\s*at\s*[)\]}>]\s*|@{2,}/g, '@');
+/** @param {unknown} text @param {string} address */
+export function holdsOther(text, address) {
+    const email = plainAddresses(address).toLowerCase(), t = plainAddresses(text).toLowerCase().replace(/＠|\s*[([{<]\s*at\s*[)\]}>]\s*|@{2,}/g, '@');
     return [...(t.match(LOOKS) || []), ...(t.match(SPACED) || []).map((e) => e.replace(/\s+/g, ''))].map((e) => e.replace(/^['‘’“”*[{]+|['‘’“”*\]}.!?…]+$/g, '')).some((e) => e !== email && !/@(example\.(com|org|net)|test\.com)$/.test(e));
 }
 
 // Whether a text holds exactly this address, and not a longer one that has it inside (joann@x.com, ann@x.com.au)
 /** @param {unknown} text @param {string} email */
 export function hasAddress(text, email) {
-    const e = String(email).trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(?<![\\p{L}\\p{N}._%+\\-]|[\\p{L}\\p{N}]')${e}(?![\\p{L}\\p{N}_]|[.\\-]+[\\p{L}\\p{N}])`, 'u').test(String(text ?? '').toLowerCase());
+    const e = plainAddresses(email).trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<![\\p{L}\\p{N}._%+\\-]|[\\p{L}\\p{N}]')${e}(?![\\p{L}\\p{N}_]|[.\\-]+[\\p{L}\\p{N}])`, 'u').test(plainAddresses(text).toLowerCase());
 }

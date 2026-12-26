@@ -1,7 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { testModel, MAX_MODEL_TESTS, proveNewModels, movedModel, callChosenModel, geminiSpent, publicCatalog, modelIsPremium, chatDefaultModel, emailDefaultModel, fallbackChain, leadReaderModel, callFallback, isGoogleModel, outOfCredit, checkPlatformModels } from './llm';
 import { counted } from './costs';
-import { MARKS_TABLE, emailMark, chatMark, EMAIL_RE, placeholderEmail } from '../../bytes-website/crm-api-worker/src/deletion-mark.js';
+import { MARKS_TABLE, emailMark, chatMark, EMAIL_RE, placeholderEmail, plainAddresses } from '../../bytes-website/crm-api-worker/src/deletion-mark.js';
 // Message limits per bot mode come from the shared plan list (same file the website and dashboard show)
 import PLAN_DATA from '../../bytes-website/public/plans.json';
 
@@ -620,7 +620,7 @@ export default {
 		let body: any;
 		try { body = await request.json(); } catch { return json({ error: 'Invalid request.' }, 400, cors); }
 		const typed = clean(body?.message);
-		const message = typed.slice(0, MAX_MESSAGE_CHARS);
+		const message = plainAddresses(typed.slice(0, MAX_MESSAGE_CHARS));
 		if (!message) return json({ error: 'Message is required' }, 400, cors);
 		const clientId = body?.clientId == null || body.clientId === '' ? HOUSE_CLIENT : String(body.clientId);
 		if (!CLIENT_ID_RE.test(clientId)) return json({ error: 'Unknown chatbot.' }, 404, cors);
@@ -629,7 +629,7 @@ export default {
 		let sessionId = claimed || crypto.randomUUID();
 
 		// 1. Client configuration (unknown chatbots are refused rather than run as a free default bot)
-		let clientConfig: { systemPrompt?: string, mode?: string, showBranding?: boolean, referralId?: string, companyName?: string, allowedDomains?: unknown, llmModel?: string, llmEffort?: string, services?: unknown, bookingUrl?: string } | null = null;
+		let clientConfig: { systemPrompt?: string, mode?: string, showBranding?: boolean, referralId?: string, companyName?: string, allowedDomains?: unknown, llmModel?: string, llmEffort?: string, services?: unknown, bookingUrl?: string, alertEmail?: string } | null = null;
 		let raw: string | null = null;
 		try { raw = await env.CLIENT_SETTINGS.get(`client:${clientId}`); } catch (e) {
 			console.error('KV Error:', e);
@@ -731,13 +731,20 @@ export default {
 			await env.DB.prepare('UPDATE leads SET name = ?, service = ?, budget = ?, summary = ? WHERE id = ? AND client_id = ? AND session_id = ?')
 				.bind(next.name, next.service, next.budget, next.summary, old.id, clientId, sessionId).run();
 		};
+		const ownDomains = (clientId === HOUSE_CLIENT ? ['bytesfx.com'] : Array.isArray(clientConfig?.allowedDomains) ? clientConfig.allowedDomains : []).map(d => String(d).toLowerCase().replace(/^(\*|www)\./, ''));
+		const ownAddress = (e: string) => { const to = e.toLowerCase(), at = to.split('@')[1]; return to === String(clientConfig?.alertEmail || '').toLowerCase() || ownDomains.some(d => d && (at === d || at.endsWith(`.${d}`))); };
 		// Saves or updates this chat's lead once the reply is on its way. `make` builds it: for AI bots a small model reads the chat.
 		const keepLead = (make: (mine: SavedLead | null) => Lead | null | Promise<Lead | null>) => ctx.waitUntil((async () => {
+			const given = [email, ...said.slice(0, -1).map(t => emailIn(t, emailRegex)).filter(e => e && !ownAddress(e))].map(e => clip(e, 254).toLowerCase());
 			const [mine, known] = await Promise.all([
 				env.DB.prepare('SELECT id, name, service, budget, summary FROM leads WHERE client_id = ? AND session_id = ? LIMIT 1').bind(clientId, sessionId).first() as Promise<SavedLead | null>,
-				env.DB.prepare('SELECT id FROM leads WHERE client_id = ? AND lower(email) = lower(?) AND timestamp > ? LIMIT 1').bind(clientId, email, Date.now() - 30 * 86400000).first(),
+				env.DB.prepare(`SELECT id FROM leads WHERE client_id = ? AND lower(email) IN (${given.map(() => '?').join(', ')}) AND timestamp > ? LIMIT 1`).bind(clientId, ...given, Date.now() - 30 * 86400000).first(),
 			]);
-			if (!mine && known) return; // an address this chatbot already has
+			// An address given earlier in this chat is a lead already: a returning customer. Another address is then most
+			// likely somebody they name, who asked for nothing, so it makes no lead. The chat itself is kept in Chat Logs.
+			// Addresses that are only next to this one don't count: whether the visitor gets a confirmation email must not
+			// show whether somebody else is a lead. Neither do the business's own, which its owner may have tested with.
+			if (!mine && known) return;
 			// Deleted since: no AI reads the chat again (insertLead checks once more as it saves)
 			if (!mine && await markArgs(email).then(args => env.DB.prepare(`SELECT 1 AS gone WHERE ${MARKED}`).bind(...args).first()).catch(() => null)) return;
 			const lead = await make(mine);
