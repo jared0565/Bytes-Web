@@ -796,18 +796,23 @@ so anything that waits for the address to change will not run after a tap on one
   - AI bots: the chat fallback (Manage Clients, "Default models"), or Claude Haiku 5.5 on Anthropic's own API when none is
     chosen, reads the chat for name, need, budget and timeline. The lead is saved first, in the visitor's own words, and
     filled in by that read, so a slow or failed read can't cost the lead (a read gets 15 seconds). Every later message is
-    read too. Because the lead is saved before its name is read, the confirmation email opens "Hi there".
+    added to the summary ("They then wrote: ...") and then read too; a read that works takes the place of those words, and
+    one that fails, or a message no model answers, leaves them there. Because the lead is saved before its name is read, the confirmation email opens "Hi there".
   - A chat with no lead of its own (a limit, a deletion) gets one only on the message that first gave the email, two
     messages later, or on the first answer after one that no model could give. Later messages may name somebody else.
-  - When a read fails or no model answers, the visitor's words are added to the summary ("They then wrote: ...").
-  - A budget that comes later puts a lead that is still in the Inbox in Priority, by the rule for new leads (`highBudget`).
+  - `leads.details_at` is when the last message arrived that the details were read from: a slower, older read only fills in
+    what is still empty. Once a lead has replied by email (`last_reply_at`), its budget no longer changes from the chat.
+  - The bot and the reader see the last 6 hours of a chat. When a chat began before that, a read adds to the summary
+    instead of replacing it.
+  - A budget that comes later puts a lead that is still in the Inbox in Priority, by the rule for new leads (`highBudget`),
+    unless the budget before it did already.
   - When no AI model answers, the visitor is told so and asked for a name and email. The message is still logged, and the
     lead is saved without AI, in the visitor's own words (`noAnswer`). The next AI answer fills in its details.
   - BytesFX is emailed when an AI company refuses for lack of credit, and when no model answers a visitor or can write an
     email (`aiTrouble` in chatbot-api, `/api/webhooks/ai-trouble` in crm-api). At most one email a day for each problem.
   - Script bots: the script updates the lead as timeline and budget arrive.
   - An update never replaces a known value with an empty one, and never changes the email. It is one statement
-    (`updateLead`), and when the chat has gone on meanwhile it only fills in what is still empty.
+    (`updateLead`).
   - Nothing a visitor can see depends on the `leads` table. Every visitor who gives an email gets the same confirmation
     sentence, and the lead is saved after the reply has gone (`keepLead`, in `ctx.waitUntil`). Otherwise a reply would
     reveal whether an address is already a lead for that business.

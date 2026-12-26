@@ -28,9 +28,11 @@ export const EMAIL_RE = /[a-zA-Z0-9._%+\-](?:(?:(?<=[a-zA-Z0-9])'(?=[a-zA-Z0-9])
 // Phones type a curly apostrophe. In an address it is the straight one; the rest of the text stays as it was typed
 /** @param {unknown} text */
 export const plainAddresses = (text) => String(text ?? '').replace(/(?<=[a-zA-Z0-9])’(?=[a-zA-Z0-9][a-zA-Z0-9._%+\-’']{0,63}@)/g, "'");
-// A budget that puts a new lead in Priority: the CRM asks when the lead is made, the chat when a budget comes later
+// A budget that puts a lead in Priority: the CRM asks when the lead is made, the chat when a budget comes later
+const HIGH_BUDGETS = ['10', '15', '20', '50'];
 /** @param {unknown} budget */
-export const highBudget = (budget) => /10|15|20|50/.test(String(budget ?? ''));
+export const highBudget = (budget) => HIGH_BUDGETS.some(n => String(budget ?? '').includes(n));
+export const HIGH_BUDGET_SQL = `(${HIGH_BUDGETS.map(n => `COALESCE(budget, '') LIKE '%${n}%'`).join(' OR ')})`; // the same, of a saved lead
 // test@test.com, a@a.com, name@example.com: addresses nobody reads, so they are not taken as the visitor's email
 /** @param {string} e */
 export const placeholderEmail = (e) => { const [local, domain = ''] = e.toLowerCase().split('@'); return /^(example\.(com|org|net)|test\.com)$/.test(domain) || local === domain.split('.')[0]; };

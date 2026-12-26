@@ -311,6 +311,8 @@ for (const mode of ['ai', 'scripted']) {
   r = await talk('about 1500'); it('it marks the lead as Priority, as one in the first message does', r.s === 'priority' && r.b === 'about 1500', r);
   w.db.exec("UPDATE leads SET pipeline_stage = 'lead'"); await w.say(a, 'thanks a lot'); it('once: a lead moved back stays there', stage().s === 'lead', stage());
   r = await talk('about 1500', async () => w.db.exec("UPDATE leads SET pipeline_stage = 'opportunity'")); it('a lead that was moved on stays there', r.s === 'opportunity' && r.b === 'about 1500', r);
+  // The budget is saved while the CRM is still busy with the new lead
+  for (const at of [/SELECT client_id, budget FROM leads WHERE id/, /UPDATE leads SET pipeline_stage = .*verification_token = \?/]) { w = await world(mode); a = {}; await w.say(a, NEED); w.before.push({ re: at, fn: async () => w.db.exec("UPDATE leads SET budget = 'about 1500', pipeline_stage = 'priority'") }); await w.say(a, ME); it('a budget that comes while the lead is being made: it is Priority, with one confirmation email', stage().s === 'priority' && w.mails(ANN) === 1 && !w.before.length, [stage(), w.mails(ANN), w.before.length]); }
   r = await talk('about 300'); it('the rule is the same one', r.s === 'lead' && r.b === 'about 300', r);
 }
 
