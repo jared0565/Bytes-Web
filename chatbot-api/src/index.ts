@@ -802,7 +802,8 @@ export default {
 			const words = saved ? clip(lead.summary, SUMMARY_MAX) : await twice(() => addWords(id));
 			if (!read || !words) return;
 			// The chat as it is now: with a message that was still being answered when this one arrived, and not when it was deleted
-			const seen = Date.now(), { turns } = await twice(() => loadHistory(env, clientId, sessionId));
+			const seen = Date.now(), now = await twice(() => loadHistory(env, clientId, sessionId));
+			const turns = now.turns.filter((_, i) => now.labels[i >> 1] !== 'spam'); // two turns for each message
 			if (!turns.some(t => t.role === 'user' && t.parts[0].text === message)) return;
 			const facts = await extractLeadFacts(env, ctx, clientId, turns);
 			if (facts) await twice(() => updateLead(id, aiLead(facts), words, seen));
