@@ -62,7 +62,7 @@ HOW A GOOD CHAT GOES
 1. Answer first. Reply to what they said in one or two short sentences before asking anything.
 2. Find the need. If you do not yet know what they want, ask one easy question: is it a website, an upgrade, an app, a chatbot, or something else?
 3. Ask for contact details. Once you know the need, ask for their name and email in one question, and give the reason: so the team can send a quote and reply within 24 hours.
-4. When they give an email, thank them by name and say the confirmation sentences THIS TURN gives you. Then ask when they would like the work done.
+4. When they give an email, thank them by name if you have not thanked them yet, and say the confirmation sentences THIS TURN gives you. Then ask when they would like the work done.
 5. Ask for a rough budget. Say a range is fine and that they can skip it.
 6. Close. Sum up what they asked for in one line, say a person will reply by email within 24 hours, and give one next step from the list below. Do not ask another question.
 
@@ -101,7 +101,7 @@ function clientDefaultParts(companyName: string, services: string[], booking: st
 1. Answer first: reply to what the visitor said in one or two short sentences before asking anything.
 2. If you do not yet know what they need, ask one easy question about it.
 3. Once you know the need, ask for their name and email in one question, so the team can reply.
-4. When they give an email, thank them by name and say the confirmation sentences THIS TURN gives you. Then ask when they would like this done.
+4. When they give an email, thank them by name if you have not thanked them yet, and say the confirmation sentences THIS TURN gives you. Then ask when they would like this done.
 5. Ask for a rough budget. A range is fine, and they can skip it.
 6. Close: sum up what they asked for in one line and say the team will follow up by email.${booking ? ` If they'd like to talk sooner, share this booking link: ${booking}` : ''} Do not ask another question.
 
@@ -555,7 +555,8 @@ function turnNotes(o: { n: number, email: boolean, asks: number, confirmation: '
 THIS TURN
 - This is visitor message ${o.n} of ${SESSION_MAX_MESSAGES}. Never mention message numbers or limits to the visitor.
 - Email already given: ${o.email ? 'yes' : 'no'}. Times you have asked for it: ${o.asks}.${!o.email && o.asks >= 2 ? ' Do not ask for it again.' : ''}
-- Confirmation email: ${o.confirmation === 'now' ? `say these sentences in this reply, as they are: "${CONFIRM}"` : o.confirmation === 'sent' ? 'already covered earlier in this chat. Do not mention it again, and do not correct or take back what was said about it.' : 'not yet, no email has been given.'}${o.n >= SESSION_MAX_MESSAGES ? `
+- Confirmation email: ${o.confirmation === 'now' ? `say these sentences in this reply, as they are: "${CONFIRM}"` : o.confirmation === 'sent' ? 'already covered earlier in this chat. Do not mention it again, and do not correct or take back what was said about it.' : 'not yet, no email has been given.'}${o.n > 1 ? `
+- You have already replied in this chat. Do not begin this reply the way an earlier one began, do not thank the visitor again, and do not open with their name again. Go straight to the answer or the next question.` : ''}${o.n >= SESSION_MAX_MESSAGES ? `
 - This is your last reply. Do not ask a question: ${o.close}` : ''}`;
 }
 

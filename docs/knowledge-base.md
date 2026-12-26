@@ -811,7 +811,8 @@ so anything that waits for the address to change will not run after a tap on one
     filled in from `plans.json`.
   - Client bots without a usable prompt get `clientDefaultPrompt()`, built from company name, services and booking link.
   - Every AI bot, clients' own prompts included, also gets the security rules, the topic rules and a `THIS TURN` block
-    (message number, whether an email was given, and the confirmation sentence to say when the email arrives).
+    (message number, whether an email was given, the confirmation sentence to say when the email arrives, and, from the
+    second reply on, not to open like an earlier reply: thanks and the visitor's name open one reply at most).
   - The leak guard (`leaksPrompt`) covers the instructions only, so a reply can quote prices and links.
 - **Scripted bot (`scriptedTurn`).** Works out where a chat is by replaying the visitor's messages from `chat_logs`. It
   cannot answer questions and says so.
