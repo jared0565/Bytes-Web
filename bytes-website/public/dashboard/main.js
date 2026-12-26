@@ -120,6 +120,7 @@ const accountPage = makeAccountPage({
 // Plan & billing (billing-page.js): clients only, and hidden until the server says there is something to show.
 // Coming back from Stripe is noted here, before anything signs the client in
 keepBillingReturn({ location: window.location, history, localStorage });
+keepChatLink({ location: window.location, history, localStorage, sessionStorage }); // the link to a chat in an email (chat-link.js)
 const billingPage = makeBillingPage({
     document, window, apiFetch, API_BASE, setTimeout: (f, ms) => setTimeout(f, ms),
     loadPlans: () => fetch('/plans.json').then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
@@ -609,12 +610,14 @@ function showDashboard() {
     loadSetupGuide();
 
     // Navigate to a requested view (?view= param or saved from pre-OAuth redirect)
-    let requestedView = new URLSearchParams(window.location.search).get('view')
-        || sessionStorage.getItem('pendingView')
-        || takeAfterSigninView(localStorage); // "sign in again" on the Account page comes back to it, and Stripe to Plan & billing
+    const own = new URLSearchParams(window.location.search).get('view') || sessionStorage.getItem('pendingView');
+    if (linkedMessage(own)) forgetShared(localStorage, own);
+    let requestedView = own || takeAfterSigninView(localStorage); // "sign in again" on the Account page comes back to it, Stripe to Plan & billing, and an emailed link to its chat
     sessionStorage.removeItem('pendingView');
     const fromStripe = /^billing-(\w+)$/.exec(requestedView)?.[1];
     if (fromStripe) { billingPage.expect(fromStripe); requestedView = 'billing'; }
+    CL.link = linkedMessage(requestedView);
+    if (CL.link) requestedView = 'logs';
     switchView(requestedView === (userRole === 'admin' ? 'billing' : 'site-settings') ? 'leads' : (requestedView || 'leads'));
 
     // Single-session enforcement: re-check session whenever the tab regains focus
@@ -2820,7 +2823,9 @@ window.addEventListener('beforeunload', (e) => { if (['site-mail-card', 'pm-card
 // leads and returns a daily series. "New" = last message after you last marked the inbox read,
 // and not opened since; tracked per browser in localStorage.
 
-const CL = { range: '7', from: null, to: null, data: null, offset: 0, selected: null, timer: null };
+// link: the message whose chat an email links to, until another chat is chosen. linked: that chat, which the list may not hold.
+// It is asked for again with every load of the list, so a chat that was deleted since does not stay on the screen
+const CL = { range: '7', from: null, to: null, data: null, offset: 0, selected: null, timer: null, link: null, linked: null };
 const CL_SEEN_KEY = 'cl_seen_at';
 const CL_READ_KEY = 'cl_read_ids';
 
@@ -2864,7 +2869,7 @@ let clListenersAttached = false;
 function clAttachListeners() {
     if (clListenersAttached) return;
     clListenersAttached = true;
-    const reload = () => { CL.offset = 0; CL.selected = null; loadConversations(); };
+    const reload = () => { CL.offset = 0; CL.selected = CL.link = CL.linked = null; loadConversations(); };
     const rangeBtns = document.querySelectorAll('#logs-view .cl-seg-btn[data-range]');
     rangeBtns.forEach(btn => btn.addEventListener('click', () => {
         rangeBtns.forEach(b => { b.classList.toggle('active', b === btn); b.setAttribute('aria-pressed', b === btn); });
@@ -2910,7 +2915,7 @@ async function loadConversations(append = false, auto = false) {
         const res = await apiFetch(`${API_BASE}/api/conversations?${clQuery()}`);
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
         const data = await res.json();
-        if (auto && CL.data && clSig(data) === clSig({ ...CL.data, conversations: CL.data.conversations.slice(0, data.pageSize) })) { refreshLogsBadge(); return; }
+        if (auto && !CL.link && CL.data && clSig(data) === clSig({ ...CL.data, conversations: CL.data.conversations.slice(0, data.pageSize) })) { refreshLogsBadge(); return; }
         if (append && CL.data) data.conversations = CL.data.conversations.concat(data.conversations);
         CL.data = data;
         const clientSel = document.getElementById('cl-client');
@@ -2925,9 +2930,28 @@ async function loadConversations(append = false, auto = false) {
         renderConvList();
         if (!append) {
             const first = data.conversations[0];
-            if (CL.selected && data.conversations.some(c => c.id === CL.selected)) openConversation(CL.selected, true);
+            const link = CL.link, opening = !!link && !CL.linked;
+            let note = '';
+            if (link) {
+                const got = await loadLinkedChat(apiFetch, API_BASE, link);
+                if (CL.link === link) { // no other chat was chosen meanwhile
+                    if (got.chat) { CL.linked = got.chat; CL.selected = got.chat.id; }
+                    else if (opening || got.gone) { CL.link = CL.linked = CL.selected = null; if (opening) note = got.note; }
+                }
+            }
+            if (note) {
+                const thread = document.getElementById('cl-thread');
+                thread.innerHTML = `<button type="button" class="cl-btn cl-back" data-back aria-label="Back to conversations">← Back</button><div class="cl-empty">${escapeHtml(note)}</div>`;
+                document.getElementById('cl-inbox').classList.add('has-thread');
+                thread.querySelector('[data-back]').onclick = () => document.getElementById('cl-inbox').classList.remove('has-thread');
+            }
+            else if (CL.selected && clFind(CL.selected)) openConversation(CL.selected, true);
             else if (first && window.innerWidth > 900) openConversation(first.id, true);
-            else document.getElementById('cl-thread').innerHTML = `<div class="cl-empty">${data.total ? 'Select a conversation to read it.' : ''}</div>`;
+            else {
+                document.getElementById('cl-inbox').classList.remove('has-thread'); // a phone shows the list or the chat: no chat, so the list
+                document.getElementById('cl-thread').innerHTML = `<div class="cl-empty">${data.total ? 'Select a conversation to read it.' : ''}</div>`;
+            }
+            if (opening) document.getElementById('cl-inbox').scrollIntoView({ block: 'start' });
         }
         refreshLogsBadge();
     } catch (err) {
@@ -3033,9 +3057,11 @@ function renderConvList() {
     if (newEl) newEl.textContent = d.conversations.filter(clIsNew).length.toLocaleString('en-GB');
 }
 
+const clFind = (id) => CL.data?.conversations.find(c => c.id === id) || (CL.linked?.id === id ? CL.linked : null);
 function openConversation(id, silent = false) {
-    const cv = CL.data?.conversations.find(c => c.id === id);
+    const cv = clFind(id);
     if (!cv) return;
+    if (CL.linked?.id !== id) CL.link = CL.linked = null;
     CL.selected = id;
     clMarkRead(id);
     document.getElementById('cl-inbox').classList.add('has-thread');

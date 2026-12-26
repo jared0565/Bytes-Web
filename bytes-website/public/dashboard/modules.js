@@ -18,6 +18,7 @@ import { makeProposalEdits } from './proposal-edits.js';
 import { upgradeTarget } from './upgrade-links.js';
 import { makeAiCosts } from './ai-costs.js';
 import { makeFindPerson } from './find-person.js';
+import { keepChatLink, linkedMessage, loadLinkedChat, forgetShared } from './chat-link.js';
 import { makeBillingPage, keepBillingReturn } from './billing-page.js';
 
 Object.assign(window, {
@@ -26,4 +27,5 @@ Object.assign(window, {
     makeClientEditor, makeDeviceForget, makeAccountPage, makeCodesPanel, wireAvatarMenu, setRecoveryInput, takeAfterSigninView,
     makeResetRequest, makeResetDecision, wireLimitNotes, clearLimitNotes, wireCodeBoxes,
     makeCampaignWindow, makeDomainList, makeProposalEdits, upgradeTarget, makeBillingPage, keepBillingReturn, makeAiCosts, makeFindPerson,
+    keepChatLink, linkedMessage, loadLinkedChat, forgetShared,
 });

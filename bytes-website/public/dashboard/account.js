@@ -79,7 +79,7 @@ export function takeAfterSigninView(localStorage, now = Date.now) {
     const raw = localStorage.getItem(AFTER_SIGNIN_KEY);
     if (!raw) return null;
     localStorage.removeItem(AFTER_SIGNIN_KEY);
-    try { const { view, until } = JSON.parse(raw); return until > now() && /^(account|billing-(done|cancelled|back))$/.test(view) ? view : null; } catch { return null; }
+    try { const { view, until } = JSON.parse(raw); return until > now() && /^(account|billing-(done|cancelled|back)|chat-\d{1,15})$/.test(view) ? view : null; } catch { return null; }
 }
 
 // Recovery codes, shown once: a list, Copy, Download .txt, and Done (which clears them from the page)

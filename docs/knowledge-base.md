@@ -125,7 +125,7 @@ flowchart LR
   site -- "contact form, page views" --> crm
   dash --> crm
   dash -- "model list" --> chat
-  chat -- "webhooks: new-lead, domain-unlisted (signed)" --> crm
+  chat -- "webhooks: new-lead, returning,<br/>domain-unlisted, ai-trouble (signed)" --> crm
   crm -- "service binding LLM" --> chat
   chat --> ai
   crm -. "Gemini, only if LLM fails" .-> ai
@@ -261,6 +261,7 @@ never committed. Neither worker has one today.
 - `billing`: who a client is to Stripe, and what their subscription gives (see "Payments" in section 6)
 - `billing_notices`: emails to BytesFX about payments, waiting to be sent, and the keys of those sent (same section)
 - `deletion_marks`: for 7 hours, that a lead or a chat was deleted (see "Deleting a lead, and finding a person" in section 7)
+- `chat_alerts`: for 3 days, which chats of returning customers the business was emailed about (ids only)
 - `ai_usage`: what AI cost, one row a day per client, purpose and model (see "AI cost" in section 7)
 
 **Schema made by migrations.** `bytes-website/crm-api-worker/migrations/` holds three files:
@@ -284,7 +285,8 @@ never committed. Neither worker has one today.
 - chatbot-api `ensureSchema()`: the `leads.session_id` column, and the `chat_logs` columns `session_id`, `flag` (the AI's
   label for the message) and `visitor` (the scrambled visitor ID), plus indexes. crm-api's
   `/api/logs` leaves `visitor` out of what it returns.
-- chatbot-api `ensureSchema()` and crm-api `ensureChats()`: the `deletion_marks` table. `ensureChats()` also makes sure of
+- chatbot-api `ensureSchema()` and crm-api `ensureChats()`: the `deletion_marks` table. `ensureChats()` also makes the
+  `chat_alerts` table and makes sure of
   the columns above, except `chat_logs.received_at` (when a message arrived), which only chatbot-api uses.
 - chatbot-api `costs.ts`: the `ai_usage` table, on the first paid AI call.
 - crm-api `ensureHistory()`: the `settings_history` table and its indexes, on the first settings change or history read.
@@ -783,6 +785,12 @@ so anything that waits for the address to change will not run after a tap on one
   before it, `keepLead` looks up the addresses given in earlier messages (the first in each, without the business's own):
   when one is already a lead of that bot from the last 30 days, this is a returning customer, another address is most
   likely somebody they name, and the chat makes no new lead. Two addresses in one message don't count as that.
+  The visitor is told that the team will reply, so the business is then emailed a link to the chat
+  (`/api/webhooks/returning`), at the alert address: once for each chat, at most 3 a day for one lead and 20 a day for one
+  business (at most 10 of them for leads who never confirmed their address). The email has the lead's address, and their name once they have confirmed that address (until then a name is
+  whatever a visitor typed). It has no words from the chat and nobody else's address. The link is
+  `/dashboard/?view=chat-<message id>`: it lasts through signing in (15 minutes, same browser) and opens that chat, however
+  old (`chat-link.js`). `chat_alerts` remembers which chats were told of, for 3 days.
   An address may have an apostrophe between letters or digits (`pat.o'brien@`); the curly one that phones type is stored
   as a straight one, in chats and from the contact form.
   - AI bots: the chat fallback (Manage Clients, "Default models"), or Claude Haiku 5.5 on Anthropic's own API when none is
@@ -837,6 +845,7 @@ flowchart TD
   email -- yes --> checks{"No lead from this chat yet,<br/>no address given so far a lead<br/>of this bot in the last 30 days,<br/>under 3 new leads per visitor per hour?"}
   checks -- yes --> saved["Lead saved after the reply has gone"]
   checks -- no --> notSaved["Not saved"]
+  notSaved -- "a recent lead's address, in a new chat" --> told["The business is emailed a link to the chat"]
 ```
 
 Either way the visitor sees the same confirmation sentence, so a reply never shows whether an address is already a lead.
@@ -1208,13 +1217,14 @@ Found while writing and checking these docs, 17 Oct 2026 (not changed):
   `crm-database` and leave out `--config wrangler.toml`. No config in the repo has a database of that name, so Wrangler
   stops with "Couldn't find a D1 DB with the name or binding 'crm-database'" and changes nothing. The working command is
   `npx wrangler d1 migrations apply chatbot-db --local --config wrangler.toml` (checked locally).
-- **The two webhooks are signed.** chatbot-api calls crm-api's `/api/webhooks/new-lead` and
-  `/api/webhooks/domain-unlisted` with a shared secret: the body and a timestamp are signed together (HMAC-SHA256) and
-  the signature travels in `X-Bytes-Signature` and `X-Bytes-Timestamp`. crm-api refuses a call with no valid signature.
+- **The webhooks are signed.** chatbot-api calls crm-api's `/api/webhooks/new-lead`, `/api/webhooks/returning`,
+  `/api/webhooks/ai-trouble` and `/api/webhooks/domain-unlisted` with a shared secret: the body and a timestamp are signed
+  together (HMAC-SHA256) and the signature travels in `X-Bytes-Signature` and `X-Bytes-Timestamp`. crm-api refuses a call with no valid signature.
   The secret is `WEBHOOK_SECRET`, set in both workers with `npx wrangler secret put WEBHOOK_SECRET`. Until it is set in
   both, crm-api answers unsigned calls and says so in the log.
   - crm-api also limits what the webhooks do: `new-lead` acts only on a lead that is under 10 minutes old and not yet
-    processed, and `domain-unlisted` only for a website that is not on the bot's list.
+    processed, `returning` only on a lead and a chat of the same client, with a message from the last 10 minutes, and
+    `domain-unlisted` only for a website that is not on the bot's list.
 - **Unused CSS.** `bytes-website/style.css` still has old `.cookie-banner` rules that nothing uses.
 - **Older analytics labels.** Rows saved before the share change keep the old source names ("Whatsapp", "Qr",
   "Native_share"). New rows use the current names.
