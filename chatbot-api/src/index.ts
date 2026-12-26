@@ -736,17 +736,23 @@ export default {
 		// Saves or updates this chat's lead once the reply is on its way. `make` builds it: for AI bots a small model reads the chat.
 		const keepLead = (make: (mine: SavedLead | null) => Lead | null | Promise<Lead | null>) => ctx.waitUntil((async () => {
 			const given = [email, ...said.slice(0, -1).map(t => emailIn(t, emailRegex)).filter(e => e && !ownAddress(e))].map(e => clip(e, 254).toLowerCase());
-			const [mine, known] = await Promise.all([
+			const [mine, { results: known }] = await Promise.all([
 				env.DB.prepare('SELECT id, name, service, budget, summary FROM leads WHERE client_id = ? AND session_id = ? LIMIT 1').bind(clientId, sessionId).first() as Promise<SavedLead | null>,
-				env.DB.prepare(`SELECT id FROM leads WHERE client_id = ? AND lower(email) IN (${given.map(() => '?').join(', ')}) AND timestamp > ? LIMIT 1`).bind(clientId, ...given, Date.now() - 30 * 86400000).first(),
+				env.DB.prepare(`SELECT id, email FROM leads WHERE client_id = ? AND lower(email) IN (${given.map(() => '?').join(', ')}) AND timestamp > ? ORDER BY timestamp DESC LIMIT 10`).bind(clientId, ...given, Date.now() - 30 * 86400000).all() as Promise<{ results: { id: number, email: string }[] }>,
 			]);
 			// An address given earlier in this chat is a lead already: a returning customer. Another address is then most
 			// likely somebody they name, who asked for nothing, so it makes no lead. The chat itself is kept in Chat Logs.
 			// Addresses that are only next to this one don't count: whether the visitor gets a confirmation email must not
 			// show whether somebody else is a lead. Neither do the business's own, which its owner may have tested with.
-			if (!mine && known) return;
-			// Deleted since: no AI reads the chat again (insertLead checks once more as it saves)
+			// Deleted since: no AI reads the chat again (insertLead checks once more as it saves), and nobody is told of it
 			if (!mine && await markArgs(email).then(args => env.DB.prepare(`SELECT 1 AS gone WHERE ${MARKED}`).bind(...args).first()).catch(() => null)) return;
+			// The visitor was told that the team will reply, so crm-api emails the business a link to the chat, once
+			if (!mine && known.length) {
+				const { id } = known.find(l => !ownAddress(l.email)) || known[0];
+				const r = await callCrmApi(env, '/api/webhooks/returning', { leadId: id, sessionId });
+				if (!r.ok) console.error('[Returning] not passed on:', r.status);
+				return;
+			}
 			const lead = await make(mine);
 			if (lead) await (mine ? updateLead(mine, lead) : insertLead(lead));
 		})().catch(e => console.error('Lead Error:', e)));

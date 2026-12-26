@@ -72,7 +72,7 @@ app.use('*', async (c, next) => {
 // Session cookies are SameSite=None (the API is on another site than the dashboard), so a hostile
 // page could otherwise POST to the API with the user's cookie. Browsers always send Origin on
 // cross-site POST/PUT/DELETE; refuse any that isn't ours. Public beacon/webhook routes are exempt.
-const CSRF_EXEMPT = new Set(['/api/webhooks/stripe', '/api/public/pageview', '/api/webhooks/new-lead', '/api/webhooks/domain-unlisted', '/api/webhooks/ai-trouble', '/api/public/website-lead', '/api/verify-email', '/api/unsubscribe']);
+const CSRF_EXEMPT = new Set(['/api/webhooks/stripe', '/api/public/pageview', '/api/webhooks/new-lead', '/api/webhooks/returning', '/api/webhooks/domain-unlisted', '/api/webhooks/ai-trouble', '/api/public/website-lead', '/api/verify-email', '/api/unsubscribe']);
 app.use('/api/*', async (c, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method) && !CSRF_EXEMPT.has(c.req.path)) {
         const origin = c.req.header('Origin');
@@ -381,6 +381,8 @@ async function ensureChats(env) {
     for (const column of ['session_id', 'flag', 'visitor']) await addColumn(env, 'chat_logs', column, 'TEXT');
     await addColumn(env, 'leads', 'session_id', 'TEXT');
     await env.DB.prepare(MARKS_TABLE).run();
+    // The chats of returning customers that the business was emailed about (/api/webhooks/returning)
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS chat_alerts (client_id TEXT NOT NULL, session_id TEXT NOT NULL, lead_id INTEGER NOT NULL, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (client_id, session_id))').run();
     chatsReady = true;
 }
 let planMarkReady = false;
@@ -3563,6 +3565,46 @@ app.post('/api/webhooks/new-lead', async (c) => {
     }
 });
 
+// Webhook: a visitor gave chatbot-api the address of a lead from the last 30 days, in a chat of its own. That makes no new
+// lead, so the business gets an email with a link to the chat: once for each chat (in 3 days, should it go on that long), and
+// at most 3 a day for one lead and 20 for one business, 10 of them for leads who never confirmed their address. The address proves nothing about who is writing, and the email says
+// no more than that. It holds no words from the chat and no other address from it, because a deletion can't reach the
+// owner's mailbox. A lead's name is a visitor's own words until they have confirmed their address, so it is left out till then.
+const RETURNING_A_DAY = 3, RETURNING_A_DAY_ALL = 20, RETURNING_A_DAY_UNCONFIRMED = 10, CHAT_ALERT_KEPT_MS = 3 * 86400000, SENDING_MS = 2 * 60000;
+app.post('/api/webhooks/returning', async (c) => {
+    const raw = await c.req.text();
+    if (!(await webhookAllowed(c, raw))) return c.json({ error: 'Bad signature' }, 401);
+    let body; try { body = JSON.parse(raw); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+    const { leadId, sessionId } = body || {};
+    if (!Number.isSafeInteger(leadId) || typeof sessionId !== 'string') return c.json({ error: 'leadId and sessionId are required' }, 400);
+    try {
+        await ensureChats(c.env);
+        const now = Date.now(), lead = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(leadId).first();
+        // Going on now, with the chatbot of the lead's own client. The email links to its latest message
+        const chat = lead && await c.env.DB.prepare(`SELECT MAX(id) AS id FROM chat_logs WHERE client_id = ? AND session_id = ? AND timestamp > ? AND ${NOT_DELETED}`).bind(lead.client_id, sessionId, now - 10 * 60000).first();
+        if (!chat?.id) return c.json({ error: 'Lead or chat not found' }, 404);
+        // One statement decides who sends it, so messages at the same moment send one email. A send that never came to an end
+        // (the worker was stopped) is taken over after 2 minutes, and no longer counts towards the limits
+        const COUNTED = 'at > ? AND (sent = 1 OR at > ?)', day = now - 86400000, over = now - SENDING_MS;
+        const mine = await c.env.DB.prepare(`INSERT INTO chat_alerts (client_id, session_id, lead_id, at) SELECT ?, ?, ?, ?
+            WHERE (SELECT COUNT(*) FROM chat_alerts WHERE client_id = ? AND lead_id = ? AND ${COUNTED}) < ? AND (SELECT COUNT(*) FROM chat_alerts WHERE client_id = ? AND ${COUNTED}) < ?
+            ON CONFLICT (client_id, session_id) DO UPDATE SET lead_id = excluded.lead_id, at = excluded.at WHERE chat_alerts.sent = 0 AND chat_alerts.at <= ?`)
+            .bind(lead.client_id, sessionId, leadId, now, lead.client_id, leadId, day, over, RETURNING_A_DAY, lead.client_id, day, over, lead.is_verified ? RETURNING_A_DAY_ALL : RETURNING_A_DAY_UNCONFIRMED, over).run();
+        if (!mine.meta?.changes) return c.json({ ok: true, duplicate: true });
+        const name = lead.is_verified ? knownName(lead.name) : '';
+        const sent = await alertOwner(c.env, lead, `Back in your chat: ${name || lead.email}`, [
+            `Somebody gave ${lead.email} in a new chat with your chatbot. You already have a lead with this address${name ? `: ${name}` : ''}.`,
+            'So no new lead was made. They may want something new, or be writing for somebody else, and the chat may still be going on. Read it, and reply to them if they need an answer.',
+        ], [`?view=chat-${chat.id}`, 'Read the chat']);
+        // Not sent: the next look at this chat may try again. Only this send's own row: a later one may have taken over
+        await c.env.DB.prepare(`${sent ? 'UPDATE chat_alerts SET sent = 1' : 'DELETE FROM chat_alerts'} WHERE client_id = ? AND session_id = ? AND at = ?`).bind(lead.client_id, sessionId, now).run();
+        return c.json({ ok: sent });
+    } catch (err) {
+        console.error('[Returning] Error:', err);
+        return c.json({ error: 'Webhook processing failed' }, 500);
+    }
+});
+
 // Update pipeline stage
 app.put('/api/leads/:id/stage', requireAuth, async (c) => {
     const leadId = parseInt(c.req.param('id'), 10);
@@ -3604,6 +3646,7 @@ function deleteChat(env, clientId, sessionId) {
         setMark(env, clientId, chatMark(sessionId)),
         env.DB.prepare('DELETE FROM chat_logs WHERE client_id = ? AND session_id = ? AND timestamp < ?').bind(clientId, sessionId, day),
         env.DB.prepare("UPDATE chat_logs SET user_message = '', bot_response = '', session_id = NULL, flag = 'deleted' WHERE client_id = ? AND session_id = ?").bind(clientId, sessionId),
+        env.DB.prepare('DELETE FROM chat_alerts WHERE client_id = ? AND session_id = ?').bind(clientId, sessionId),
     ];
 }
 
@@ -3634,6 +3677,7 @@ app.delete('/api/leads/:id', requireAuth, async (c) => {
             ...(chat === 'deleted' ? deleteChat(c.env, lead.client_id, lead.session_id) : lead.session_id ? [setMark(c.env, lead.client_id, chatMark(lead.session_id))] : []),
             c.env.DB.prepare('DELETE FROM email_sequences WHERE lead_id = ?').bind(leadId),
             c.env.DB.prepare('DELETE FROM lead_messages WHERE lead_id = ?').bind(leadId),
+            c.env.DB.prepare('UPDATE chat_alerts SET lead_id = 0 WHERE lead_id = ?').bind(leadId), // the chat was told of all the same
             c.env.DB.prepare('DELETE FROM leads WHERE id = ?').bind(leadId),
         ]);
     } catch (err) {
@@ -3745,6 +3789,7 @@ async function cleanupDeleted(env) {
     await env.DB.batch([
         env.DB.prepare("DELETE FROM chat_logs WHERE flag = 'deleted' AND timestamp < ?").bind(Date.now() - Date.now() % DAY_MS),
         env.DB.prepare('DELETE FROM deletion_marks WHERE at < ?').bind(Date.now() - MARK_LIFE_MS),
+        env.DB.prepare('DELETE FROM chat_alerts WHERE at < ?').bind(Date.now() - CHAT_ALERT_KEPT_MS),
         // Emails and tasks stored for a lead at the very moment it was deleted
         env.DB.prepare('DELETE FROM email_sequences WHERE lead_id NOT IN (SELECT id FROM leads)'),
         env.DB.prepare('DELETE FROM lead_messages WHERE lead_id NOT IN (SELECT id FROM leads)'),
@@ -3774,6 +3819,49 @@ app.get('/api/logs', requireAuth, async (c) => {
 // and summary stats for the selected range. ?countOnly=1&since=<ms> powers the "new" badge.
 const CONV_PAGE = 50;
 
+function groupChats(rows, leads) {
+    const convs = [];
+    let cur = null;
+    for (const m of [...rows].sort((a, b) => (a.client_id < b.client_id ? -1 : a.client_id > b.client_id ? 1 : a.timestamp - b.timestamp))) {
+        if (!cur || cur.clientId !== m.client_id || m.timestamp - cur.end > SESSION_GAP_MS) {
+            cur = { id: `${m.client_id}:${m.timestamp}`, clientId: m.client_id, start: m.timestamp, end: m.timestamp, messages: [] };
+            convs.push(cur);
+        }
+        cur.end = m.timestamp;
+        cur.messages.push({ id: m.id, t: m.timestamp, user: m.user_message || '', bot: m.bot_response || '' });
+    }
+    for (const cv of convs) {
+        // Its lead: captured during the conversation or up to 30 min after its last message
+        const lead = leads.find(l => l.client_id === cv.clientId && l.timestamp >= cv.start - 60000 && l.timestamp <= cv.end + SESSION_GAP_MS);
+        if (lead) cv.lead = { id: lead.id, name: lead.name, email: lead.email, service: lead.service, budget: lead.budget, stage: lead.pipeline_stage || 'lead' };
+        const bots = cv.messages.map(x => x.bot.trim()).filter(Boolean);
+        cv.repeatedReply = bots.length > 1 && new Set(bots).size === 1; // bot gave the same answer to everything
+        cv.messageCount = cv.messages.length;
+        cv.preview = (cv.messages.find(x => x.user.trim())?.user || '').slice(0, 140);
+    }
+    return convs;
+}
+
+// One conversation, by the id of any of its messages: the link in the email about a returning customer
+app.get('/api/conversations/:id', requireAuth, async (c) => {
+    const user = c.get('user') || {}, id = /^\d{1,15}$/.test(c.req.param('id')) ? Number(c.req.param('id')) : 0;
+    try {
+        await ensureChats(c.env);
+        const at = await c.env.DB.prepare(`SELECT client_id, timestamp FROM chat_logs WHERE id = ? AND ${NOT_DELETED}`).bind(id).first();
+        if (!at || (user.role !== 'admin' && at.client_id !== user.clientId)) return c.json({ error: 'This chat is no longer here.' }, 404);
+        const args = [at.client_id, at.timestamp - DAY_MS / 2, at.timestamp + DAY_MS / 2];
+        const [rows, leads] = await Promise.all([
+            c.env.DB.prepare(`SELECT id, client_id, user_message, bot_response, timestamp FROM chat_logs WHERE client_id = ? AND timestamp >= ? AND timestamp <= ? AND ${NOT_DELETED} LIMIT 20000`).bind(...args).all(),
+            c.env.DB.prepare('SELECT id, client_id, name, email, service, budget, pipeline_stage, timestamp FROM leads WHERE client_id = ? AND timestamp >= ? AND timestamp <= ?').bind(...args).all(),
+        ]);
+        const chat = groupChats(rows.results || [], leads.results || []).find(cv => cv.messages.some(m => m.id === id));
+        return chat ? c.json(chat) : c.json({ error: 'This chat is no longer here.' }, 404);
+    } catch (err) {
+        console.error('[Conversations] Error:', err);
+        return c.json({ error: 'Failed to load the chat' }, 500);
+    }
+});
+
 app.get('/api/conversations', requireAuth, async (c) => {
     const user = c.get('user') || {};
     const isAdmin = user.role === 'admin';
@@ -3802,31 +3890,8 @@ app.get('/api/conversations', requireAuth, async (c) => {
             isAdmin ? c.env.DB.prepare('SELECT DISTINCT client_id FROM chat_logs WHERE ' + NOT_DELETED + ' ORDER BY client_id').all() : Promise.resolve({ results: [] }),
         ]);
 
-        // Group into conversations
-        const convs = [];
-        let cur = null;
-        const rows = (logsRes.results || []).sort((a, b) => (a.client_id < b.client_id ? -1 : a.client_id > b.client_id ? 1 : a.timestamp - b.timestamp));
-        for (const m of rows) {
-            if (!cur || cur.clientId !== m.client_id || m.timestamp - cur.end > SESSION_GAP_MS) {
-                cur = { id: `${m.client_id}:${m.timestamp}`, clientId: m.client_id, start: m.timestamp, end: m.timestamp, messages: [] };
-                convs.push(cur);
-            }
-            cur.end = m.timestamp;
-            cur.messages.push({ id: m.id, t: m.timestamp, user: m.user_message || '', bot: m.bot_response || '' });
-        }
         // Keep conversations that overlap the range
-        let list = convs.filter(cv => cv.end >= from && cv.start <= to);
-
-        // Link leads (captured during the conversation or up to 30 min after its last message)
-        const leads = leadsRes.results || [];
-        for (const cv of list) {
-            const lead = leads.find(l => l.client_id === cv.clientId && l.timestamp >= cv.start - 60000 && l.timestamp <= cv.end + SESSION_GAP_MS);
-            if (lead) cv.lead = { id: lead.id, name: lead.name, email: lead.email, service: lead.service, budget: lead.budget, stage: lead.pipeline_stage || 'lead' };
-            const bots = cv.messages.map(x => x.bot.trim()).filter(Boolean);
-            cv.repeatedReply = bots.length > 1 && new Set(bots).size === 1; // bot gave the same answer to everything
-            cv.messageCount = cv.messages.length;
-            cv.preview = (cv.messages.find(x => x.user.trim())?.user || '').slice(0, 140);
-        }
+        let list = groupChats(logsRes.results || [], leadsRes.results || []).filter(cv => cv.end >= from && cv.start <= to);
 
         if (q('countOnly') === '1') {
             return c.json({ newCount: list.filter(cv => cv.end > since).length });
@@ -5875,18 +5940,19 @@ async function sendThreadEmail(env, lead, { kind, body, automatic = true, optOut
     return result;
 }
 
-// Internal alert to the business owner (not part of the lead's thread)
-async function alertOwner(env, lead, subject, lines) {
+// Internal alert to the business owner (not part of the lead's thread). Its button opens the dashboard at `link`. True when it was sent.
+async function alertOwner(env, lead, subject, lines, [link, label] = ['', 'Open the Leads page']) {
     try {
         const mail = await getMailSettings(env, lead.client_id);
         const cfg = await clientConfig(env, lead.client_id);
         const to = alertAddress(env, lead.client_id, cfg, mail);
-        if (!to) return;
-        const html = emailShell(`${lines.map(l => `<p>${escapeHtml(l).replace(/\n/g, '<br>')}</p>`).join('')}<p><a href="${DASH(env)}" style="display:inline-block;background:#3987e5;color:#fff;padding:0.6rem 1.1rem;border-radius:8px;text-decoration:none;">Open the Leads page</a></p>`);
-        if (await leadGone(env, lead.id)) return;
+        if (!to) return false;
+        const html = emailShell(`${lines.map(l => `<p>${escapeHtml(l).replace(/\n/g, '<br>')}</p>`).join('')}<p><a href="${DASH(env)}${link}" style="display:inline-block;background:#3987e5;color:#fff;padding:0.6rem 1.1rem;border-radius:8px;text-decoration:none;">${label}</a></p>`);
+        if (await leadGone(env, lead.id)) return false;
         const r = await sendMail(mail, to, subject, html, { replyTo: lead.email });
         if (!r.ok) console.warn(`[Alert] lead ${lead.id}: ${r.error}`);
-    } catch (e) { console.error('[Alert]', e); }
+        return r.ok;
+    } catch (e) { console.error('[Alert]', e); return false; }
 }
 
 const QUESTIONS = (lead, company, chatHint) => `Hi ${firstName(lead.name)},
