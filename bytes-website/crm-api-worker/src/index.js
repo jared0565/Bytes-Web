@@ -397,11 +397,11 @@ async function planMarkOf(env, clientId) {
     await ensurePlanMark(env);
     return (await env.DB.prepare('SELECT plan_mark FROM crm_settings WHERE client_id = ?').bind(clientId).first())?.plan_mark || '';
 }
-// The history row that says a client was deleted. It is written before anything is removed (deleteClientSettings),
+// The history row that says a client was deleted. It is written before anything is removed (recordDeletion),
 // so a save that began earlier can tell. A chatbot that never had a plan row has no such row either
 const DELETED_ROW = `SELECT 1 FROM settings_history WHERE client_id = ? AND field = 'client' AND new_value = '"deleted"'`;
 // After every save: if the client was deleted meanwhile, what the save put back is removed again. Only for a delete
-// in the last 10 minutes: an admin may since have made a chatbot for the same id
+// in the last 10 minutes: before a deleted client's ID was refused, an admin may have made a chatbot for it again
 async function forgetIfDeleted(env, clientId) {
     try {
         await ensureHistory(env);
@@ -464,17 +464,39 @@ async function savePlanRow(env, clientId, fields, by, mode = 'upsert', { claim =
     return written;
 }
 // Deleting a client deletes its settings and its whole history, and keeps one row: the client ID, when, which
-// admin, and the word "deleted". That row is written first, for saves still under way (forgetIfDeleted). If any
-// of it fails, the delete fails, so it is tried again.
-async function deleteClientSettings(env, clientId, by) {
-    await ensureHistory(env);
-    await env.DB.prepare('INSERT INTO settings_history (client_id, ts, actor, actor_email, source, store, field, old_value, new_value, masked) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 0)')
-        .bind(clientId, Date.now(), by.actor, by.email || '', by.source || '', 'client', 'client', JSON.stringify('deleted')).run();
+// admin, and the word "deleted". That row is written before anything else goes, for saves and leads still under way
+// (forgetIfDeleted, clientGoing), and says "unfinished" until the last step is done. Returns what takes it back if the
+// deletion fails while the client still works, or null for one that was half deleted before.
+async function recordDeletion(env, clientId, by) {
+    const half = await clientDeleted(env, clientId);
+    const { id } = await env.DB.prepare('INSERT INTO settings_history (client_id, ts, actor, actor_email, source, store, field, old_value, new_value, masked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0) RETURNING id')
+        .bind(clientId, Date.now(), by.actor, by.email || '', by.source || '', 'client', 'client', JSON.stringify('unfinished'), JSON.stringify('deleted')).first();
+    return half ? null : () => env.DB.prepare('DELETE FROM settings_history WHERE id = ?').bind(id).run();
+}
+async function deleteClientSettings(env, clientId) {
     const removed = (await env.DB.prepare('DELETE FROM crm_settings WHERE client_id = ?').bind(clientId).run()).meta?.changes || 0;
     await env.CLIENT_SETTINGS.delete(`client:${clientId}`);
     await env.OAUTH_TOKENS.delete(`mail:${clientId}`);
+    await env.OAUTH_TOKENS.delete(`guide_seen:${clientId}`); // the setup guide's "Got it"
     await env.DB.prepare("DELETE FROM settings_history WHERE client_id = ? AND id != (SELECT MAX(id) FROM settings_history WHERE client_id = ? AND field = 'client')").bind(clientId, clientId).run();
     return removed;
+}
+// Whether a client was deleted, or half deleted: the row says so and their plan row is gone. Such an ID is never used
+// again. Never BytesFX's own: its account was deleted once, before that was refused, and admins still use the ID
+const isBytesFX = (clientId) => [HOUSE_CLIENT_ID, 'agency_demo'].includes(clientId);
+async function clientDeleted(env, clientId) {
+    if (isBytesFX(clientId)) return false;
+    await ensureHistory(env);
+    return !!(await env.DB.prepare(`${DELETED_ROW} AND NOT EXISTS (SELECT 1 FROM crm_settings WHERE client_id = ?)`).bind(clientId, clientId).first());
+}
+// Whether a lead that has just come in is for a client who is being deleted, or was: chatbot-api can read settings for a
+// minute after they went. The row alone doesn't say so for long: a deletion that was cut off can leave it with a client who
+// still works. Then their leads wait 10 minutes for nothing worse than a missing confirmation email.
+async function clientGoing(env, clientId) {
+    if (!clientId || isBytesFX(clientId)) return false; // these may have no settings at all
+    await ensureHistory(env);
+    if (await env.DB.prepare(`${DELETED_ROW} AND ts > ?`).bind(clientId, Date.now() - 10 * 60 * 1000).first()) return true;
+    return await clientDeleted(env, clientId) && !(await env.CLIENT_SETTINGS.get(`client:${clientId}`));
 }
 // A sign-up that failed after it began (/api/register): takes back the settings that request wrote, and
 // only those. `made` says which. Its history rows stay: they say what happened, and the client ID is spent.
@@ -1408,10 +1430,26 @@ const PLANS = PLAN_DATA.plans.map(p => p.id);
 
 // GET /api/admin/clients — every known client with plan, trial, activity and owner email
 // Delete a client and everything stored for it (test accounts, data-deletion requests). Admins only.
+// Every step can be done twice: if one fails, the answer says that the deletion did not finish, and a second try goes on
+// with it. Only a table that this database doesn't have is passed over.
+const CLIENT_TABLES = ['lead_messages', 'email_sequences', 'leads', 'chat_logs', 'chat_alerts', 'automations', 'email_templates', 'roles'];
+async function deleteRows(env, table, clientId, column = 'client_id') {
+    try { return (await env.DB.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).bind(clientId).run()).meta?.changes || 0; }
+    catch (err) { if (!noTable(err)) throw err; return 0; }
+}
+// Leads, chats, files and what else is kept for a client's visitors
+async function deleteClientData(env, clientId) {
+    while (await deleteLeadFiles(env, 'client_id = ?', [clientId])) { /* R2 files, in batches */ }
+    const counts = {};
+    for (const t of CLIENT_TABLES) counts[t] = await deleteRows(env, t, clientId);
+    await deleteRows(env, 'page_views', clientId, 'site');
+    return counts;
+}
 app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
     if ((c.get('user') || {}).role !== 'admin') return c.json({ error: 'Admins only' }, 403);
     const clientId = c.req.param('id');
     if (!clientId || clientId === HOUSE_CLIENT_ID) return c.json({ error: 'The Bytes website can\'t be deleted.' }, 400);
+    if (clientId === 'agency_demo') return c.json({ error: 'This is BytesFX\'s own account. It holds the shared email sender and templates, so it can\'t be deleted.' }, 400);
     let body = {}; try { body = await c.req.json(); } catch (_) {}
     if (body.confirm !== clientId) return c.json({ error: 'Type the client ID to confirm.' }, 400);
     // Before anything is deleted: nobody may go on being charged for an account that is gone
@@ -1419,54 +1457,30 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
     try { reopen = await endBilling(c.env, clientId); }
     catch (err) {
         console.error('[Admin] Delete client: billing not ended:', clientId, err);
-        return c.json({ error: 'Could not make sure in Stripe that this client has nothing left to pay, so nothing was deleted. Try again in a minute. If it keeps happening, check that the live Stripe key is set.' }, 502);
+        return c.json({ error: 'Could not make sure in Stripe that this client has nothing left to pay, so nothing was deleted here. A subscription of theirs may have been cancelled already. Try again in a minute. If it keeps happening, check that the live Stripe key is set, and that it has "Write" for Invoices.' }, 502);
     }
+    let takeBack = null, settingsGoing = false;
     try {
         await ensureSales(c.env);
+        await ensureChats(c.env);
         await ensurePageViews(c.env);
-        while (await deleteLeadFiles(c.env, 'client_id = ?', [clientId])) { /* R2 files, in batches */ }
-        const tables = ['lead_messages', 'lead_files', 'email_sequences', 'leads', 'chat_logs', 'automations', 'email_templates', 'roles'];
-        const counts = {};
-        for (const t of tables) {
-            try { counts[t] = (await c.env.DB.prepare(`DELETE FROM ${t} WHERE client_id = ?`).bind(clientId).run()).meta?.changes || 0; }
-            catch (e) { counts[t] = 0; } // table not created on this database
-        }
-        await c.env.DB.prepare('DELETE FROM page_views WHERE site = ?').bind(clientId).run().catch(() => {});
+        await ensureAccountSchema(c.env);
+        takeBack = await recordDeletion(c.env, clientId, await changedBy(c));
+        const counts = await deleteClientData(c.env, clientId);
         // Plan and campaign settings, chatbot config and email sender, with their change history
         // (one row is kept: deleted, when, by which admin)
-        counts.crm_settings = await deleteClientSettings(c.env, clientId, await changedBy(c));
+        settingsGoing = true;
+        counts.crm_settings = await deleteClientSettings(c.env, clientId);
         // After the settings: with those gone, a purchase still on its way can't make this row again
         await c.env.DB.prepare('DELETE FROM billing WHERE client_id = ?').bind(clientId).run();
         await unnameAiCosts(c.env, clientId);
-        await c.env.DB.prepare('DELETE FROM billing_notices WHERE client_id = ? AND sent_at > 0').bind(clientId).run().catch(() => {}); // no such table yet
+        try { await c.env.DB.prepare('DELETE FROM billing_notices WHERE client_id = ? AND sent_at > 0').bind(clientId).run(); }
+        catch (err) { if (!noTable(err)) throw err; }
         // The owners, found before their sign-in keys are deleted below (they are found through those keys)
-        await ensureAccountSchema(c.env);
         const owners = await clientOwnerIds(c.env, clientId);
-        // KV: owner sign-in links that point to this client, and the session of each of those owners.
-        // Without the second, an owner who is signed in could go on saving settings for a client
-        // that no longer exists (requireAuth refuses a token whose session is gone).
-        let ownerKeys = 0, sessions = 0, cursor;
-        do {
-            const page = await c.env.OAUTH_TOKENS.list({ prefix: 'email_client:', cursor, limit: 1000 });
-            for (const k of page.keys) {
-                if (await c.env.OAUTH_TOKENS.get(k.name) !== clientId) continue;
-                // The address stays used: it cannot register again unless an admin releases it
-                await markEmailUsed(c.env, k.name.slice('email_client:'.length), clientId);
-                await c.env.OAUTH_TOKENS.delete(k.name); ownerKeys++;
-                const owner = await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ?').bind(k.name.slice('email_client:'.length).toLowerCase()).first().catch(() => null);
-                // Deleted without being read first: a KV read can miss a session that was just started
-                if (owner) { await c.env.OAUTH_TOKENS.delete(`active_session:${owner.id}`); sessions++; }
-            }
-            cursor = page.list_complete ? null : page.cursor;
-        } while (cursor);
-        // Owners a lagging KV list did not show: the same as the loop above
-        for (const o of owners) {
-            if (await c.env.OAUTH_TOKENS.get(`email_client:${o.email}`) !== clientId) continue;
-            await markEmailUsed(c.env, o.email, clientId);
-            await c.env.OAUTH_TOKENS.delete(`email_client:${o.email}`); ownerKeys++;
-            await c.env.OAUTH_TOKENS.delete(`active_session:${o.userId}`); sessions++;
-        }
-        // Each owner's own account data: 2FA (D1 and its KV keys), photo, name, and the reset requests
+        // Each owner's own account data: 2FA (D1 and its KV keys), photo, name, the number Google, Facebook or LinkedIn
+        // gave us for them, and the reset requests. Never before the settings: if the deletion fails, a client who still
+        // works must keep their two-step sign-in
         let twoFactorCleared = 0, photos = 0;
         for (const o of owners) {
             // Cleared, not deleted: the row keeps a new epoch, so a device remembered before this is not
@@ -1480,16 +1494,46 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
             const u = await c.env.DB.prepare('SELECT picture FROM users WHERE id = ?').bind(o.userId).first();
             const key = avatarKeyOf(u?.picture);
             if (key && c.env.FILES) { await c.env.FILES.delete(key); photos++; }
-            await c.env.DB.prepare("UPDATE users SET name = '', picture = '', name_locked = 0, picture_locked = 0 WHERE id = ?").bind(o.userId).run();
+            await c.env.DB.prepare("UPDATE users SET name = '', picture = '', name_locked = 0, picture_locked = 0, social_id = NULL WHERE id = ?").bind(o.userId).run();
         }
         await c.env.DB.prepare('DELETE FROM twofa_resets WHERE client_id = ?').bind(clientId).run();
-        await c.env.OAUTH_TOKENS.delete(`guide_seen:${clientId}`); // the setup guide's "Got it"
+        // Once more, for a visitor who was chatting meanwhile. What comes later still is the hourly job's (cleanupDeletedClients)
+        for (const [t, n] of Object.entries(await deleteClientData(c.env, clientId))) counts[t] += n;
+        // Last, because a second try finds the owners through them.
+        // KV: owner sign-in links that point to this client, and the session of each of those owners.
+        // Without the second, an owner who is signed in could go on saving settings for a client
+        // that no longer exists (requireAuth refuses a token whose session is gone).
+        let ownerKeys = 0, sessions = 0, cursor;
+        do {
+            const page = await c.env.OAUTH_TOKENS.list({ prefix: 'email_client:', cursor, limit: 1000 });
+            for (const k of page.keys) {
+                if (await c.env.OAUTH_TOKENS.get(k.name) !== clientId) continue;
+                // The address stays used: it cannot register again unless an admin releases it
+                await markEmailUsed(c.env, k.name.slice('email_client:'.length), clientId);
+                const owner = await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ?').bind(k.name.slice('email_client:'.length).toLowerCase()).first();
+                // Deleted without being read first: a KV read can miss a session that was just started
+                if (owner) { await c.env.OAUTH_TOKENS.delete(`active_session:${owner.id}`); sessions++; }
+                await c.env.OAUTH_TOKENS.delete(k.name); ownerKeys++; // last: a second try finds the owner through it
+            }
+            cursor = page.list_complete ? null : page.cursor;
+        } while (cursor);
+        // Owners a lagging KV list did not show: the same as the loop above
+        for (const o of owners) {
+            if (await c.env.OAUTH_TOKENS.get(`email_client:${o.email}`) !== clientId) continue;
+            await markEmailUsed(c.env, o.email, clientId);
+            await c.env.OAUTH_TOKENS.delete(`active_session:${o.userId}`); sessions++;
+            await c.env.OAUTH_TOKENS.delete(`email_client:${o.email}`); ownerKeys++;
+        }
+        await c.env.DB.prepare("UPDATE settings_history SET old_value = NULL WHERE client_id = ? AND field = 'client'").bind(clientId).run(); // finished
         console.log(`[Admin] Deleted client ${clientId}`, counts, { owners: ownerKeys, sessions, twoFactorCleared, photos });
         return c.json({ success: true, deleted: { ...counts, ownerLogins: ownerKeys, sessions, twoFactorCleared, photos } });
     } catch (err) {
-        console.error('[Admin] Delete client error:', err);
+        console.error('[Admin] Delete client: not finished:', clientId, err);
         await reopen();
-        return c.json({ error: 'Could not delete this client. Try again.' }, 500);
+        // They still work while they have a plan row, or if it had not come to their settings. Then no line may say "deleted"
+        const works = await clientLive(c.env, clientId).catch(() => false) || (!settingsGoing && !!takeBack);
+        if (works && takeBack) await takeBack().catch(e => console.error('[Admin] Delete client: the "deleted" line is still there:', clientId, e));
+        return c.json({ unfinished: true, error: `The deletion did not finish. ${works ? 'This client can still sign in, but any subscription of theirs is cancelled, and some of their leads, chats and files may be gone' : 'This client no longer works, but some of their data is still here'}. Delete them again to finish.` }, 500);
     }
 });
 
@@ -1554,6 +1598,11 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
         for (const r of leadStats.results || []) Object.assign(get(r.client_id), { leadsTotal: r.total, leads30d: r.recent || 0, lastLeadAt: r.last });
         for (const r of chatStats.results || []) Object.assign(get(r.client_id), { messagesTotal: r.total, messages30d: r.recent || 0, lastChatAt: r.last });
         for (const k of kvList.keys || []) get(k.name.slice('client:'.length));
+        // Deletions that did not finish: shown even when only a sign-in key is left, so that they can be done again
+        await ensureHistory(c.env);
+        const { results: unfinished } = await c.env.DB.prepare(`SELECT DISTINCT client_id FROM settings_history h WHERE field = 'client' AND new_value = '"deleted"' AND old_value IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM crm_settings s WHERE s.client_id = h.client_id)`).all();
+        for (const r of unfinished) if (!isBytesFX(r.client_id)) get(r.client_id).unfinished = true;
         map.delete(HOUSE_CLIENT_ID); // the Bytes website has its own Settings page
         map.delete('');
 
@@ -1601,7 +1650,7 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
                 if (!e.reset || RANK[r.status] > RANK[e.reset.status]) e.reset = { status: r.status, at: r.decided_at || r.created_at };
             }
         } catch (err) { console.error('[Admin clients] 2FA state:', err?.message || err); }
-        for (const e of map.values()) e.twoFactorOn = !!e.twoFactorOn;
+        for (const e of map.values()) { e.twoFactorOn = !!e.twoFactorOn; e.unfinished = !!e.unfinished; }
 
         // Accounts that came to a website an earlier account already had (see "Websites that have had a trial")
         const seenBefore = await earlierWebsites(c.env);
@@ -1807,19 +1856,20 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
 }
 
 // The bills a plan left unpaid when it ended. Stripe keeps offering them to the client, and paying one would not bring
-// the plan back, so they are given up. Bills that BytesFX made by hand stay. The plan never waits for this: what fails is
-// told to BytesFX, and tried again by the daily check.
+// the plan back, so they are given up. Bills that BytesFX made by hand stay.
+async function voidBills(env, ended) {
+    const unpaid = (i) => ['open', 'uncollectible'].includes(i.status), bills = [];
+    for (const s of ended) bills.push(...(await stripe(env, 'GET', '/invoices', { subscription: s.id, limit: '100' })).data || []);
+    for (const i of bills.filter(i => unpaid(i) && i.billing_reason !== 'manual')) {
+        // Another message may have done it already, or the client may have just paid it
+        try { await stripe(env, 'POST', `/invoices/${i.id}/void`); }
+        catch (err) { if (unpaid(await stripe(env, 'GET', `/invoices/${i.id}`))) throw err; }
+    }
+}
+// The plan never waits for this: what fails is told to BytesFX, and tried again by the daily check
 async function voidUnpaid(env, { client_id: clientId, live, customer_id: customer }, ended) {
-    const unpaid = (i) => ['open', 'uncollectible'].includes(i.status);
-    try {
-        const bills = [];
-        for (const s of ended) bills.push(...(await stripe(env, 'GET', '/invoices', { subscription: s.id, limit: '100' })).data || []);
-        for (const i of bills.filter(i => unpaid(i) && i.billing_reason !== 'manual')) {
-            // Another message may have done it already, or the client may have just paid it
-            try { await stripe(env, 'POST', `/invoices/${i.id}/void`); }
-            catch (err) { if (unpaid(await stripe(env, 'GET', `/invoices/${i.id}`))) throw err; }
-        }
-    } catch (err) {
+    try { await voidBills(env, ended); }
+    catch (err) {
         console.error('[Billing] The unpaid bill of a plan that ended could not be cancelled:', clientId, err);
         await keepNotices(env, clientId, live, [problemNotice(live, clientId, 'unpaid-bill', ['A plan of theirs has ended, but Stripe did not let us check for an unpaid bill and cancel it. They may still be asked to pay it, and paying would not bring that plan back.',
             'Void it in Stripe if they have one. The Stripe key may not be allowed to: it needs "Write" for Invoices. It is tried again every day.'], `customers/${customer}`)]);
@@ -1989,6 +2039,14 @@ async function stopBilling(env, clientId, mode) {
             continue;
         }
         await endCustomer(env, row);
+        // And no plan bill to pay. Asked again, so that the subscriptions just cancelled are among them
+        try { await voidBills(env, endedPlans(await allSubscriptions(env, row.customer_id), row, SOLD_ORDER)); }
+        catch (err) {
+            // For a customer who was deleted in Stripe it may refuse every time. That must not keep the client here for good
+            if (!(await stripe(env, 'GET', `/customers/${row.customer_id}`)).deleted) throw err;
+            console.error('[Billing] An unpaid bill of a customer deleted in Stripe was not cancelled:', clientId, err);
+            await keepNotices(env, '', row.live, [problemNotice(row.live, '', `bill-${row.customer_id}`, ['A client was deleted here. Their customer was deleted in Stripe before, and Stripe did not let us check for an unpaid bill and cancel it.', 'Look for an open bill of theirs in Stripe, and void it.'], `customers/${row.customer_id}`)]);
+        }
     }
 }
 
@@ -3529,6 +3587,7 @@ app.post('/api/webhooks/new-lead', async (c) => {
     ).bind(leadId, Date.now() - 10 * 60000).first();
     if (!fresh) return c.json({ error: 'Lead not found or already processed' }, 404);
     const clientId = fresh.client_id, budget = fresh.budget || '';
+    if (await clientGoing(c.env, clientId)) return c.json({ error: 'This client was deleted.' }, 410);
 
     // Plan lead limits (Free, during its trial too: 10 a day, 50 in total). chatbot-api has already
     // inserted this lead, so the counts include it: drop it when over the limit.
@@ -3584,6 +3643,7 @@ app.post('/api/webhooks/returning', async (c) => {
         // Going on now, with the chatbot of the lead's own client. The email links to its latest message
         const chat = lead && await c.env.DB.prepare(`SELECT MAX(id) AS id FROM chat_logs WHERE client_id = ? AND session_id = ? AND timestamp > ? AND ${NOT_DELETED}`).bind(lead.client_id, sessionId, now - 10 * 60000).first();
         if (!chat?.id) return c.json({ error: 'Lead or chat not found' }, 404);
+        if (await clientGoing(c.env, lead.client_id)) return c.json({ error: 'This client was deleted.' }, 410);
         // One statement decides who sends it, so messages at the same moment send one email. A send that never came to an end
         // (the worker was stopped) is taken over after 2 minutes, and no longer counts towards the limits
         const COUNTED = 'at > ? AND (sent = 1 OR at > ?)', day = now - 86400000, over = now - SENDING_MS, confirmed = lead.is_verified ? 1 : 0;
@@ -3797,6 +3857,21 @@ async function cleanupDeleted(env) {
         env.DB.prepare('DELETE FROM email_sequences WHERE lead_id NOT IN (SELECT id FROM leads)'),
         env.DB.prepare('DELETE FROM lead_messages WHERE lead_id NOT IN (SELECT id FROM leads)'),
     ]);
+}
+
+// Every hour: what came in for a client who had just been deleted. chatbot-api can read their settings for a minute more,
+// and a chat may be half-way. Only a client with no plan row and no chatbot settings, whose deletion is at most 2 days old.
+async function cleanupDeletedClients(env) {
+    await ensureHistory(env);
+    await ensureSales(env);
+    await ensureChats(env);
+    const { results } = await env.DB.prepare(`SELECT DISTINCT client_id FROM settings_history h WHERE ts > ? AND field = 'client' AND new_value = '"deleted"'
+        AND NOT EXISTS (SELECT 1 FROM crm_settings s WHERE s.client_id = h.client_id)`).bind(Date.now() - 2 * DAY_MS).all();
+    for (const { client_id: id } of results) {
+        if (isBytesFX(id) || await env.CLIENT_SETTINGS.get(`client:${id}`)) continue;
+        await deleteClientData(env, id);
+        await unnameAiCosts(env, id);
+    }
 }
 
 // Chat logs (read-only)
@@ -4639,6 +4714,7 @@ app.post('/api/config', requireAuth, async (c) => {
     const scope = scopedClientId(c, body.clientId);
     if (scope.error) return c.json({ error: scope.error }, scope.status);
     const { clientId } = scope;
+    if (await clientDeleted(c.env, clientId)) return c.json({ error: 'This client was deleted. Their ID can\'t be used again.' }, 409);
     // The settings and the mark are read before the plan: if it changes after that, the save sees that they are behind
     const prev = JSON.parse(await c.env.CLIENT_SETTINGS.get(`client:${clientId}`) || '{}');
     const planMark = settings.mode !== undefined ? await planMarkOf(c.env, clientId) : '';
@@ -4717,6 +4793,7 @@ app.post('/api/test-lead', requireAuth, async (c) => {
     const user = c.get('user') || {};
     const target = user.role === 'admin' ? (String(body.clientId || '').trim() || user.clientId || 'agency_demo') : user.clientId;
     if (!target) return c.json({ error: 'No client is linked to this account' }, 403);
+    if (await clientDeleted(c.env, target)) return c.json({ error: 'This client was deleted.' }, 409);
     const over = await leadLimitError(c.env, target, 0);
     if (over) return c.json({ error: over, limited: true }, 429);
     try {
@@ -6489,6 +6566,7 @@ export default {
         if (new Date(event.scheduledTime || Date.now()).getUTCMinutes() === 7) {
             ctx.waitUntil(cleanupLeadFiles(env).catch(e => console.error('[Files cleanup]', e)));
             ctx.waitUntil(cleanupDeleted(env).catch(e => console.error('[Deletion cleanup]', e)));
+            ctx.waitUntil(cleanupDeletedClients(env).catch(e => console.error('[Deleted clients cleanup]', e)));
             ctx.waitUntil(migrateBotModes(env).catch(e => console.error('[Migrate modes]', e)));
             ctx.waitUntil(enforcePlanLimits(env).catch(e => console.error('[Plan limits]', e)));
             ctx.waitUntil(ensurePageViews(env).then(() => env.DB.prepare('DELETE FROM page_views WHERE ts < ?').bind(Date.now() - 400 * DAY_MS).run()).catch(e => console.error('[Pageview retention]', e)));
