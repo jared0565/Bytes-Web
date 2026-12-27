@@ -1,7 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { testModel, MAX_MODEL_TESTS, proveNewModels, movedModel, callChosenModel, geminiSpent, publicCatalog, modelIsPremium, chatDefaultModel, emailDefaultModel, fallbackChain, leadReaderModel, callFallback, isGoogleModel, outOfCredit, checkPlatformModels } from './llm';
 import { counted } from './costs';
-import { MARKS_TABLE, emailMark, chatMark, EMAIL_RE, placeholderEmail, plainAddresses, highBudget, HIGH_BUDGET_SQL } from '../../bytes-website/crm-api-worker/src/deletion-mark.js';
+import { MARKS_TABLE, emailMark, chatMark, EMAIL_RE, placeholderEmail, plainAddresses, highBudget } from '../../bytes-website/crm-api-worker/src/deletion-mark.js';
 // Message limits per bot mode come from the shared plan list (same file the website and dashboard show)
 import PLAN_DATA from '../../bytes-website/public/plans.json';
 
@@ -745,8 +745,8 @@ const site = {
 		};
 		const twice = <T>(step: () => Promise<T>) => step().catch(step); // one fault of the database must not cost a detail
 		// Nothing goes into a lead from a chat that was deleted meanwhile
-		const changeLead = (id: number, sets: string, args: unknown[]) => env.DB.prepare(`UPDATE leads SET ${sets} WHERE id = ? AND client_id = ? AND session_id = ? AND EXISTS (SELECT 1 FROM chat_logs WHERE client_id = ? AND session_id = ?)`)
-			.bind(...args, id, clientId, sessionId, clientId, sessionId).run();
+		const changeLead = (id: number, sets: string, args: unknown[], more = '', moreArgs: unknown[] = []) => env.DB.prepare(`UPDATE leads SET ${sets} WHERE id = ? AND client_id = ? AND session_id = ? AND EXISTS (SELECT 1 FROM chat_logs WHERE client_id = ? AND session_id = ?)${more}`)
+			.bind(...args, id, clientId, sessionId, clientId, sessionId, ...moreArgs).run();
 		// What the visitor just said is on the lead before any model reads it. After the chat's last message (`late`) no limit
 		// counts how much is written, so words that no longer fit are left out: they must not push out what the lead said first.
 		const addWords = async (id: number, late = false) => {
@@ -759,7 +759,8 @@ const site = {
 		// look at the chat (`seen`) has been saved, this only fills in what is still empty. `words` are the visitor's own words
 		// that the summary takes the place of; what was added after them stays. So does what was written after the chat ended:
 		// it is not logged, so no summary has it.
-		const updateLead = async (id: number, lead: Lead, words = '', seen = arrived) => {
+		const updateLead = async (id: number, lead: Lead, words = '', seen = arrived, tries = 3): Promise<void> => {
+			let had: { budget: string | null } | null = null;
 			const sets: string[] = [], args: unknown[] = [], set = (sql: string, ...a: unknown[]) => { sets.push(sql); args.push(...a); };
 			const empty = (column: string) => `COALESCE(${column}, '') IN ('', '${UNKNOWN}')`, latest = 'COALESCE(details_at, 0) <= ?';
 			if (!blank(lead.name)) set("name = CASE WHEN COALESCE(name, 'Visitor') = 'Visitor' THEN ? ELSE name END", clip(lead.name, 80));
@@ -768,7 +769,14 @@ const site = {
 				// Once they have replied by email, a budget from there is the newer one, and this one goes into the summary
 				const write = `(${empty('budget')} OR (${latest} AND last_reply_at IS NULL))`, budget = clip(lead.budget, 80);
 				set(`budget = CASE WHEN ${write} THEN ? ELSE budget END`, seen, budget);
-				if (highBudget(budget)) set(`pipeline_stage = CASE WHEN ${write} AND NOT ${HIGH_BUDGET_SQL} AND COALESCE(pipeline_stage, 'lead') = 'lead' THEN 'priority' ELSE pipeline_stage END`, seen);
+				// A lead whose budget was high already stays where it is: its owner may have moved it back to the Inbox. SQL can't
+				// read a budget, so it is read first, and nothing is saved when it changed meanwhile: then all this is done again.
+				// After three times the details are saved without the stage
+				if (highBudget(budget) && tries) {
+					had = await env.DB.prepare('SELECT budget FROM leads WHERE id = ?').bind(id).first() as { budget: string | null } | null;
+					if (!had) return; // deleted
+					if (!highBudget(had.budget)) set(`pipeline_stage = CASE WHEN ${write} AND COALESCE(pipeline_stage, 'lead') = 'lead' THEN 'priority' ELSE pipeline_stage END`, seen);
+				}
 			}
 			const summary = clip(lead.summary, 700), chat = [clientId, sessionId, seen - SESSION_TTL_MS];
 			const extra = blank(lead.budget) || summary.toLowerCase().includes(clip(lead.budget, 80).toLowerCase()) ? '' : ` Budget given in the chat: ${clip(lead.budget, 80)}`;
@@ -780,7 +788,10 @@ const site = {
 			else set(`summary = CASE WHEN NOT ${latest} OR (instr(COALESCE(summary, ''), ?) <> 1 AND EXISTS (SELECT 1 FROM chat_logs WHERE client_id = ? AND session_id = ? AND timestamp <= ?)) THEN summary`
 				+ ` WHEN substr(summary, -length(?)) <> ? AND instr(summary, ?) > 0 AND NOT ${late} BETWEEN 1 AND instr(summary, ?) THEN ${read} || substr(summary, instr(summary, ?) + length(?)) ELSE ${read} || ${lateWords} END`,
 				seen, words, ...chat, words, words, words, words, summary, extra, words, words, summary, extra);
-			if (sets.length) { set('details_at = MAX(COALESCE(details_at, 0), ?)', seen); await changeLead(id, sets.join(', '), args); }
+			if (!sets.length) return;
+			set('details_at = MAX(COALESCE(details_at, 0), ?)', seen);
+			const { meta } = await changeLead(id, sets.join(', '), args, had ? ' AND budget IS ?' : '', had ? [had.budget] : []);
+			if (had && meta?.changes === 0) await updateLead(id, lead, words, seen, tries - 1);
 		};
 		const ownDomains = (clientId === HOUSE_CLIENT ? ['bytesfx.com'] : Array.isArray(clientConfig?.allowedDomains) ? clientConfig.allowedDomains : []).map(d => String(d).toLowerCase().replace(/^(\*|www)\./, ''));
 		const ownAddress = (e: string) => { const to = e.toLowerCase(), at = to.split('@')[1]; return to === String(clientConfig?.alertEmail || '').toLowerCase() || ownDomains.some(d => d && (at === d || at.endsWith(`.${d}`))); };

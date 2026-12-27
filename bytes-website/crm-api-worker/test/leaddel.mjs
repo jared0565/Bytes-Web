@@ -319,6 +319,7 @@ for (const mode of ['ai', 'scripted']) {
   // The budget is saved while the CRM is still busy with the new lead
   for (const at of [/SELECT client_id, budget FROM leads WHERE id/, /UPDATE leads SET pipeline_stage = .*verification_token = \?/]) { w = await world(mode); a = {}; await w.say(a, NEED); w.before.push({ re: at, fn: async () => w.db.exec("UPDATE leads SET budget = 'about 1500', pipeline_stage = 'priority'") }); await w.say(a, ME); it('a budget that comes while the lead is being made: it is Priority, with one confirmation email', stage().s === 'priority' && w.mails(ANN) === 1 && !w.before.length, [stage(), w.mails(ANN), w.before.length]); }
   r = await talk('about 300'); it('the rule is the same one', r.s === 'lead' && r.b === 'about 300', r);
+  for (const [budget, s] of [['£5,000', 'priority'], ['about 500', 'lead']]) { r = await talk(budget); it(`${budget} later in the chat`, r.s === s, r); }
 }
 
 // ─── A returning customer: no new lead, so the business is told ────────────────
