@@ -145,6 +145,14 @@ test('only the provider buttons start a provider sign-in', () => {
   assert.doesNotMatch(dash, /querySelectorAll\('\.btn-social'\)/);
 });
 
+// A logo loaded from another company's server tells that company who opened the sign-in page
+test('the sign-in and sign-up buttons carry the same logos, and neither page loads a picture from elsewhere', () => {
+  const logos = (page) => [...page.matchAll(/<button class="btn btn-social[^>]*data-provider="(\w+)">\s*(<svg[\s\S]*?<\/svg>)/g)].map(m => [m[1], m[2]]);
+  assert.deepEqual(logos(html).map(l => l[0]), ['google', 'facebook', 'linkedin']);
+  assert.deepEqual(logos(dashHtml), logos(html));
+  for (const page of [html, dashHtml]) assert.doesNotMatch(page, /<img[^>]*src="(?:https?:)?\/\//);
+});
+
 // ── Signing in to the dashboard with a link sent by email ────────────────────
 test('the dashboard offers a sign-in link by email', () => {
   assert.match(dashHtml, /<form id="email-signin-form"/);

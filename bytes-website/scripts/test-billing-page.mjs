@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { makeBillingPage, billingHtml, lostLines, addedLines, keepBillingReturn } from '../public/dashboard/billing-page.js';
+import { makeBillingPage, billingHtml, chatLimits, lostLines, addedLines, keepBillingReturn } from '../public/dashboard/billing-page.js';
 import { takeAfterSigninView, AFTER_SIGNIN_KEY } from '../public/dashboard/account.js';
 
 const read = (f) => readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -28,6 +28,12 @@ test('a Free client sees the plans above theirs, each with its price and what it
   assert.match(text(h), /Chatbot plan prices are in US dollars\. The price shown is the total you pay us\. We don't add VAT at the moment\. You pay each month\./);
   assert.match(text(h), /Cancel any time/);
   assert.match(text(h), /first payment in full if you ask within 14 days/);
+});
+
+test('every client reads the limits of one chat and one visitor, with the numbers the chatbot goes by', () => {
+  assert.equal(chatLimits(DATA), 'In each chat, a visitor can send up to 10 messages of up to 500 characters each. One visitor can send up to 30 messages a day and become up to 3 new leads an hour. People who share an internet connection can count as one visitor. These limits are the same on every plan.');
+  assert.match(chatLimits({ chat: { messages: 12, messageChars: 1500, visitorMessagesPerDay: 40, visitorLeadsPerHour: 5 } }), /12 messages of up to 1,500 characters each\. One visitor can send up to 40 messages a day and become up to 5 new leads an hour/);
+  for (const b of [FREE, { ...FREE, inTrial: true }, PRO, { ...FREE, plan: 'enterprise', canBuy: false, byHand: true }, { ...PRO, cancelAt: END }]) assert.equal(text(html(b)).split(chatLimits(DATA)).length, 2, JSON.stringify(b));
 });
 
 test('what a plan adds is only what the client does not have', () => {

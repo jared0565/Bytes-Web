@@ -5,6 +5,7 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { chatLimits } from '../public/dashboard/billing-page.js';
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 if (!existsSync(dist)) { console.error('[wording] dist was not built'); process.exit(1); }
@@ -40,6 +41,9 @@ const PRICES = "Chatbot plan prices are in US dollars. The price shown is the to
 says('the pricing section', page('ai-chatbot/index.html'), PRICES);
 const billing = join(dist, 'dashboard', 'billing-page.js');
 says('Plan & billing', existsSync(billing) ? read(billing) : '', PRICES);
+
+// The limits of one chat and one visitor, in the words of Plan & billing (tested in test-billing-page.mjs)
+says('the pricing section', page('ai-chatbot/index.html'), chatLimits(JSON.parse(read(join(dist, 'plans.json')))));
 
 // AI writes the replies in the chat: visitors read it before the first message, in the same words on our own two
 // chats (which carry the policy link) and in clients' chat box, and the policy says what it means for them
