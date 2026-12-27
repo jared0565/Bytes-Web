@@ -2,6 +2,8 @@
 // them straight into the AI chatbot page's HTML (vite.config.js): search engines and AI tools read the
 // prices without running a script, and the page can never show a price plans.json doesn't have.
 
+import { chatLimits } from '../public/dashboard/billing-page.js';
+
 const fmtNum = (n) => Number(n).toLocaleString('en-GB');
 
 function planPrice(data, p) {
@@ -59,5 +61,6 @@ export function planCards(data) {
           <ul class="hx-plan-list hx-plan-list-inline">${planFeatures(data, ent)}</ul>
           <a href="/?plan=${ent.id}#contact" class="hx-btn hx-btn-ghost">Talk to us</a>
         </article>` : ''}
+        <p class="hx-plan-note cb-plan-limits">${chatLimits(data)}</p>
         `;
 }

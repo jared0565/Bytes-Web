@@ -167,7 +167,9 @@
 .hx-plan-trial { margin: -0.15rem 0 0; text-align: center; font-size: 0.85rem; color: var(--text-dim); }
 .cb-page .hx-plan-badge { font-size: 0.75rem; }
 .cb-pricing-cta { margin-top: var(--s-4); }
-.cb-page .cb-plan-guidance { margin: 0 0 var(--s-5); max-width: 62ch; text-align: left; font-size: 0.96rem; color: var(--text-dim); }
+.cb-page .cb-plan-limits { margin: var(--s-4) 0 0; }
+.cb-page .cb-plan-guidance { margin: 0 0 var(--s-5); }
+.cb-page .cb-plan-guidance, .cb-page .cb-plan-limits { max-width: 62ch; text-align: left; font-size: 0.96rem; color: var(--text-dim); }
 
 /* Questions: one open at a time is the visitor's choice; each opens in place */
 .cb-faq { max-width: 50rem; display: grid; gap: var(--s-2); }

@@ -573,7 +573,8 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
   are switched off.
 - Practice keys work only for the client IDs in `STRIPE_TEST_CLIENTS`, because anyone can pay with Stripe's test card.
 
-**Chat limits** are the same on every plan. The first four are in `plans.json` under `chat`:
+**Chat limits** are the same on every plan. The first four are in `plans.json` under `chat`, and `chatLimits`
+(`public/dashboard/billing-page.js`) says them on the pricing section and on Plan & billing:
 
 | Limit | Value | Notes |
 |---|---|---|

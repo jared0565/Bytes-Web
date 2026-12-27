@@ -256,9 +256,7 @@ body.login-page::before {
     text-align: left;
     font-family: inherit;
 }
-.btn-social img {
-    border-radius: 3px;
-    object-fit: contain;
+.btn-social svg {
     flex-shrink: 0;
     width: 20px;
     height: 20px;
@@ -2155,6 +2153,7 @@ body.light-mode #billing-view { --cl-1: #2a78d6; --cl-soft: rgba(15, 23, 42, 0.0
 .bill-says { margin: 0; font-size: 0.92rem; line-height: 1.6; color: var(--text-secondary); max-width: 34rem; }
 .bill-says.is-alert { color: var(--bill-bad); }
 .bill-has { margin: 1.1rem 0 0; padding-top: 1.1rem; border-top: 1px solid var(--glass-border); font-size: 0.85rem; line-height: 1.6; }
+.bill-head + .bill-note, .bill-has + .bill-note { margin: 0.6rem 0 0; }
 .bill-note { margin: 0 0 1rem; font-size: 0.85rem; line-height: 1.6; color: var(--text-secondary); max-width: 38rem; }
 .bill-a { color: var(--cl-1); text-underline-offset: 2px; }
 .bill-a:hover { text-decoration-thickness: 2px; }

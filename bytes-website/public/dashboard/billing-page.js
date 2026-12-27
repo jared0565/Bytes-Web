@@ -13,6 +13,9 @@ const day = (ms) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', m
 const sites = (n) => (n === -1 ? 'Unlimited websites' : `${num(n)} website${n === 1 ? '' : 's'}`);
 const list = (lines) => `<ul class="bill-list">${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>`;
 
+// What one chat and one visitor may do, the same on every plan. Also on the pricing section (src/plans-html.js)
+export const chatLimits = ({ chat: c }) => `In each chat, a visitor can send up to ${num(c.messages)} messages of up to ${num(c.messageChars)} characters each. One visitor can send up to ${num(c.visitorMessagesPerDay)} messages a day and become up to ${num(c.visitorLeadsPerHour)} new leads an hour. People who share an internet connection can count as one visitor. These limits are the same on every plan.`;
+
 // What `to` has that `from` does not, both from plans.json
 export function addedLines(from, to, data) {
     const mode = data.modes[to.mode], was = data.modes[from.mode], more = [];
@@ -97,6 +100,7 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
                 ${action ? `<div class="bill-act">${action}</div>` : ''}
             </div>
             ${b.inTrial ? '' : `<p class="bill-has">${has.map(esc).join('<span aria-hidden="true"> · </span>')}</p>`}
+            <p class="bill-note">${esc(chatLimits(data))}</p>
         </div>`];
     if (waiting || b.settling) return cards.join('');
 
