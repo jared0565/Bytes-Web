@@ -6280,6 +6280,9 @@ Reply YES to this email and we'll send over the details to get started. If you'd
 Best,
 The ${company || 'team'}${company ? ' team' : ''}`;
 
+// AI writes one when the client is on a trial or a paid plan, and for BytesFX's own leads. On the Free plan the draft is the
+// template, whoever asks for it: a complete reply, no reply in 3 days, or the button on the Leads page.
+const aiProposals = async (env, clientId) => isBytesFX(clientId) || entitlements(await getPlanStatus(env, clientId)).aiFollowUps;
 async function draftProposal(env, lead, cfg) {
     const company = (await companyNameFor(env, lead.client_id)) || '';
     const brief = parseBrief(lead.brief);
@@ -6288,7 +6291,8 @@ async function draftProposal(env, lead, cfg) {
     const extras = proposalExtras(offersOf(cfg));
     const fallback = withExtras(proposalTemplate(lead, brief, company, cfg), extras);
     let body = fallback, ai = false;
-    try {
+    // A plan that can't be read costs the AI, never the draft
+    if (await aiProposals(env, lead.client_id).catch(e => { console.warn('[Proposal] plan not read:', e.message); return false; })) try {
         const { results: thread } = await env.DB.prepare("SELECT direction, body FROM lead_messages WHERE lead_id = ? AND direction IN ('in', 'out') AND status = 'sent' ORDER BY id DESC LIMIT 6").bind(lead.id).all();
         const convo = thread.reverse().map(m => `${m.direction === 'in' ? 'THEM' : 'US'}: ${stripQuoted(m.body || '').slice(0, 1200)}`).join('\n---\n');
         const text = await llmComplete(env, {

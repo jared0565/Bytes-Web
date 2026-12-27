@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeCampaignWindow } from '../public/dashboard/campaign-window.js';
 import { makeDomainList } from '../public/dashboard/domain-list.js';
-import { makeProposalEdits } from '../public/dashboard/proposal-edits.js';
+import { makeProposalEdits, proposalWords } from '../public/dashboard/proposal-edits.js';
 
 const dash = (f) => readFileSync(new URL(`../public/dashboard/${f}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
@@ -458,6 +458,17 @@ test('proposal: it says when the saved draft changed after the edit', () => {
 });
 
 // main.js is a plain script, so its wiring is read as text
+test('proposal: AI is named only where the plan has it', () => {
+  const free = proposalWords(true), paid = proposalWords(false);
+  assert.match(paid.redraft, /AI/); assert.match(paid.replace, /AI draft/); assert.match(paid.hint, /^Writes one from/);
+  assert.equal(free.redraft, 'Start again from the template'); assert.doesNotMatch(free.redraft + free.replace, /AI/);
+  assert.match(free.hint, /template.*AI writes them on a paid plan/); assert.match(free.replace, /template\? Your edits will be lost/);
+  // An admin sees leads of clients on any plan, so nothing is said of how it will be written
+  const admin = proposalWords(false, true); assert.equal(admin.redraft, 'Draft it again'); assert.doesNotMatch(Object.values(admin).join(), /AI|template/);
+  assert.doesNotMatch(Object.values(free).concat(Object.values(paid)).join(), /[—–]/);
+  const src = dash('main.js'); assert.equal(src.split("proposalWords(isFreeLocked(), userRole === 'admin')").length, 3); assert.doesNotMatch(src, /Redraft with AI/);
+});
+
 test('proposal: a save, a send and a redraft all let go of the edit before the leads are drawn again', () => {
   const src = dash('main.js'), start = src.indexOf('function ldWireProposal(');
   const body = src.slice(start, src.indexOf('\n}\n', start));
