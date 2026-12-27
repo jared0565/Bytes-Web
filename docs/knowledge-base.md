@@ -1046,8 +1046,8 @@ the login setup page and authenticator apps. The old name was replaced on 11 Oct
     finishes it. If the client no longer works, the list shows **Deletion not finished**.
   - **Late leads and chats:** the chatbot can read a client's settings for about a minute after they were deleted. The lead
     webhooks answer 410 for such a client and send no email, and the hourly job (minute 7) removes what came in, for 2 days.
-  - **The client ID can't be used again:** saving chatbot settings for it is refused (409). `default` and `agency_demo`
-    can't be deleted.
+  - **The client ID can't be used again:** saving chatbot settings for it is refused (409). BytesFX's own IDs,
+    `default` and `agency_demo`, can't be deleted and are never counted as deleted.
   - A new table with client data must be added to `CLIENT_TABLES` in `src/index.js`.
 - **Deleting a lead, and finding a person** (`find-person.js`; `DELETE /api/leads/:id`, `POST /api/people/find`,
   `DELETE /api/chats/:id` in crm-api).

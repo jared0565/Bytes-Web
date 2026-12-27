@@ -187,5 +187,20 @@ ok('nor a test lead', st === 409 && /deleted/.test(j.error || '') && !count('lea
 ok('a test lead for anybody else is saved', st === 200, st);
 [st] = await call('POST', '/api/config', { clientId: 'other', settings: { companyName: 'New' } });
 ok('and can for anybody else', st === 200, st);
+// BytesFX's own IDs are never spent. Its account was deleted once, before that was refused
+wasDeleted('agency_demo', Date.now() - HOUR); wasDeleted('default', Date.now() - HOUR);
+for (const id of ['agency_demo', 'default']) {
+    kv.delete(`client:${id}`); kv.set(`mail:${id}`, SENDER); mails.length = 0;
+    ok(`a lead for ${id} is taken`, await webhook(newLead(id)) === 200 && mails.length === 1, mails.length);
+    [st] = await testLead(id);
+    ok(`and a test lead for ${id}`, st === 200, st);
+    const had = count('leads', id); await hourly();
+    ok(`the hourly job leaves ${id} alone`, had === 2 + (id === 'default') && count('leads', id) === had, `${had} ${count('leads', id)}`);
+    ok(`and the list says nothing of ${id}`, !(await listed(id))?.unfinished);
+}
+[st] = await call('POST', '/api/config', { clientId: 'agency_demo', settings: { companyName: 'BytesFX' } }); // the website's own are saved on another page
+ok('settings for BytesFX\'s account are saved', st === 200 && kv.has('client:agency_demo'), st);
+[st] = await call('POST', '/api/test-lead', { name: 'T', email: 't2@visitor.com' });
+ok('a test lead with no client chosen goes to BytesFX', st === 200, st);
 // A second person signs in with the same Google account: nothing of the first is found by its number
 ok('an owner\'s record is kept without the number Google gave', user('plain').social_id === null && user('late' + n).social_id === null);

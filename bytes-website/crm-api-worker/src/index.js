@@ -481,8 +481,11 @@ async function deleteClientSettings(env, clientId) {
     await env.DB.prepare("DELETE FROM settings_history WHERE client_id = ? AND id != (SELECT MAX(id) FROM settings_history WHERE client_id = ? AND field = 'client')").bind(clientId, clientId).run();
     return removed;
 }
-// Whether a client was deleted, or half deleted: the row says so and their plan row is gone. Such an ID is never used again
+// Whether a client was deleted, or half deleted: the row says so and their plan row is gone. Such an ID is never used
+// again. Never BytesFX's own: its account was deleted once, before that was refused, and admins still use the ID
+const isBytesFX = (clientId) => [HOUSE_CLIENT_ID, 'agency_demo'].includes(clientId);
 async function clientDeleted(env, clientId) {
+    if (isBytesFX(clientId)) return false;
     await ensureHistory(env);
     return !!(await env.DB.prepare(`${DELETED_ROW} AND NOT EXISTS (SELECT 1 FROM crm_settings WHERE client_id = ?)`).bind(clientId, clientId).first());
 }
@@ -490,7 +493,7 @@ async function clientDeleted(env, clientId) {
 // minute after they went. The row alone doesn't say so for long: a deletion that was cut off can leave it with a client who
 // still works. Then their leads wait 10 minutes for nothing worse than a missing confirmation email.
 async function clientGoing(env, clientId) {
-    if (!clientId || clientId === HOUSE_CLIENT_ID) return false; // the Bytes website may have no settings at all
+    if (!clientId || isBytesFX(clientId)) return false; // these may have no settings at all
     await ensureHistory(env);
     if (await env.DB.prepare(`${DELETED_ROW} AND ts > ?`).bind(clientId, Date.now() - 10 * 60 * 1000).first()) return true;
     return await clientDeleted(env, clientId) && !(await env.CLIENT_SETTINGS.get(`client:${clientId}`));
@@ -1599,7 +1602,7 @@ app.get('/api/admin/clients', requireAuth, async (c) => {
         await ensureHistory(c.env);
         const { results: unfinished } = await c.env.DB.prepare(`SELECT DISTINCT client_id FROM settings_history h WHERE field = 'client' AND new_value = '"deleted"' AND old_value IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM crm_settings s WHERE s.client_id = h.client_id)`).all();
-        for (const r of unfinished) get(r.client_id).unfinished = true;
+        for (const r of unfinished) if (!isBytesFX(r.client_id)) get(r.client_id).unfinished = true;
         map.delete(HOUSE_CLIENT_ID); // the Bytes website has its own Settings page
         map.delete('');
 
@@ -3865,7 +3868,7 @@ async function cleanupDeletedClients(env) {
     const { results } = await env.DB.prepare(`SELECT DISTINCT client_id FROM settings_history h WHERE ts > ? AND field = 'client' AND new_value = '"deleted"'
         AND NOT EXISTS (SELECT 1 FROM crm_settings s WHERE s.client_id = h.client_id)`).bind(Date.now() - 2 * DAY_MS).all();
     for (const { client_id: id } of results) {
-        if (id === HOUSE_CLIENT_ID || await env.CLIENT_SETTINGS.get(`client:${id}`)) continue;
+        if (isBytesFX(id) || await env.CLIENT_SETTINGS.get(`client:${id}`)) continue;
         await deleteClientData(env, id);
         await unnameAiCosts(env, id);
     }
