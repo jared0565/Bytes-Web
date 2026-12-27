@@ -801,7 +801,9 @@ so anything that waits for the address to change will not run after a tap on one
     chosen, reads the chat for name, need, budget and timeline. The lead is saved first, in the visitor's own words, and
     filled in by that read, so a slow or failed read can't cost the lead (a read gets 15 seconds). Every later message is
     added to the summary ("They then wrote: ...") and then read too; a read that works takes the place of those words, and
-    one that fails, or a message no model answers, leaves them there. Because the lead is saved before its name is read, the confirmation email opens "Hi there".
+    one that fails, or a message no model answers, leaves them there. The need is kept short (it is the Service on the lead and
+    goes into campaign subjects and proposals); what else they asked about goes in the summary. A Service longer than 120
+    characters, from any bot, ends at its last whole phrase or word (`phrase`). Because the lead is saved before its name is read, the confirmation email opens "Hi there".
   - A chat with no lead of its own (a limit, a deletion) gets one only on the message that first gave the email, two
     messages later, or on the first answer after one that no model could give. Later messages may name somebody else.
   - `leads.details_at` is when the chat was loaded for the read that filled in the details: a read of an older state only
