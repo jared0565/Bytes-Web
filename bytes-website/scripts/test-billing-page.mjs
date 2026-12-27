@@ -95,9 +95,9 @@ test('what is lost is said in words, and no more than what is lost', () => {
   const all = lostLines(PRO.smaller[1].lost, DATA).join('|');
   assert.match(all, /1 website stops showing the chatbot: a\.com/);
   assert.match(all, /AI replies/); assert.match(all, /follow-ups/); assert.match(all, /badge/);
-  assert.match(all, /61 leads/); assert.match(all, /no new leads are saved/i);
+  assert.match(all, /61 leads/); assert.match(all, /kept locked for 90 days/); assert.match(all, /every new one is locked/);
   assert.doesNotMatch(all, /name, colour/);
-  assert.match(lostLines({ leads: { perDay: 10, contacts: 50, have: 3 } }, DATA).join(), /10 a day/);
+  assert.match(lostLines({ leads: { perDay: 10, contacts: 50, have: 3 } }, DATA).join(), /10 new leads a day/);
   assert.doesNotMatch(lostLines({ leads: { perDay: 10, contacts: 50, have: 3 } }, DATA).join(), /no new leads/i);
   assert.match(lostLines({ mode: 'ai' }, DATA).join(), /2,000/);
   assert.match(lostLines({ aiOn: true }, DATA).join(), /switches to AI replies/);

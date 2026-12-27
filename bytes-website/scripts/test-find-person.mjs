@@ -145,3 +145,19 @@ test('wiring: the panel, the button, the note and the module', () => {
   assert.doesNotMatch(main, /their email sequence\? This can't be undone/);
   assert.match(dash('modules.js'), /makeFindPerson/);
 });
+
+test('a locked lead: marked, not opened, and deleted under its own number', async () => {
+  const L = { id: 'locked-7', locked: true, name: '', email: 'ann@clinic.org', service: '', summary: '', timestamp: 1798192800000, own: true, hasChat: true };
+  const t = page({ reply: (c) => (c.method === 'DELETE' ? { success: true, chat: 'deleted', otherLeads: 0, otherChats: 0 } : { more: false, leads: [L, { ...FOUND.leads[0] }], chats: [{ ...FOUND.chats[0], leadId: 'locked-7' }] }) });
+  t.fp.wire(); await t.fp.open('ann@clinic.org');
+  const html = t.byId('fp-results').innerHTML;
+  assert.match(text(html), /Locked lead Over your plan's limit/);
+  assert.doesNotMatch(html, /data-fp-open="locked-7"/); assert.match(html, /data-fp-open="7"/);
+  assert.match(text(html), /made the lead ann@clinic\.org/);
+  await t.click({ fpLead: 'locked-7' });
+  assert.equal(t.asked[0], "Delete the locked lead of ann@clinic.org and its chat? This can't be undone.");
+  const del = t.calls.find(c => c.method === 'DELETE'); assert.equal(del.url, '/api/leads/locked-7?chat=1');
+  assert.equal(deletedText({ chat: 'deleted', otherLeads: 0, otherChats: 0 }, L), 'ann@clinic.org was deleted, with their chat. No other lead or chat holds ann@clinic.org.');
+  assert.match(deletedText({ chat: 'kept', otherLeads: 0, otherChats: 1 }, L), /^ann@clinic\.org was deleted\. Their chat was kept\./);
+  assert.equal(deleteQuestion({ ...L, name: 'Ann Lee', hasChat: false }), "Delete the locked lead of Ann Lee (ann@clinic.org)? This can't be undone.");
+});

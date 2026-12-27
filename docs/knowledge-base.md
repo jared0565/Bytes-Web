@@ -263,6 +263,8 @@ never committed. Neither worker has one today.
 - `deletion_marks`: for 7 hours, that a lead or a chat was deleted (see "Deleting a lead, and finding a person" in section 7)
 - `chat_alerts`: for 3 days, which chats of returning customers the business was emailed about (ids only)
 - `ai_usage`: what AI cost, one row a day per client, purpose and model (see "AI cost" in section 7)
+- `locked_leads`: for 90 days, leads over a plan's limits (see "Leads over the limit" in section 6). Made by crm-api's
+  `ensureSales()`, like `locked_told`: when each client was last emailed about them
 
 **Schema made by migrations.** `bytes-website/crm-api-worker/migrations/` holds three files:
 
@@ -574,6 +576,26 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
   Once a client has been to a real payment page, deleting them needs the live key, so keep the keys set even if payments
   are switched off.
 - Practice keys work only for the client IDs in `STRIPE_TEST_CLIENTS`, because anyone can pay with Stripe's test card.
+
+**Leads over the limit** (since 27 Dec 2026) are kept, locked, where they used to be deleted. `POST /api/webhooks/new-lead`
+moves such a lead from `leads` to `locked_leads` (`lockLead`), so no list, count, export or email that reads `leads` can
+show or use it. New code that should know of locked leads has to read that table itself.
+
+- **One for each chat.** chatbot-api finds no lead for the chat afterwards and saves one again on later messages. That one
+  updates the locked copy, and never replaces what is known with less. A new one follows the same rules as in `leads`: not
+  the same address twice in 30 days, at most 3 an hour from one visitor. If the chat goes on after midnight and fits the
+  new day, it becomes a normal lead and the locked copy goes. In an AI chat (a trial) no AI reads a locked lead's chat, so
+  it holds the visitor's own words.
+- **They open** (`openLocked`) when the plan has no lead limits: when the client loads their leads, and every hour. They keep
+  the time they came in and get no automatic email, as the visitor may have written weeks ago. Their address was never
+  confirmed, and campaigns need that, so the lead's details offer "Send confirmation email"
+  (`POST /api/leads/:id/confirm-email`). If the same address has made a normal lead within 30 days by then, no second lead is
+  made: what the locked one says is added to its summary ("Earlier enquiry (date): ...").
+- **The client is told** by a note on the Leads page (`GET /api/leads/locked`, `locked-leads.js`), and by an email from the
+  website's own sender to their sign-in address, at most once in 7 days (`tellLocked`), with nothing about the visitor in it.
+- **The chat is not locked:** Chat Logs show it as they show every chat, with what the visitor typed.
+- **They are deleted** after 90 days (`LOCKED_KEPT_DAYS`), with the client, or one by one in Find a person. That shows a
+  client the address and the date only; an admin sees all of it. The chat is not deleted after 90 days.
 
 **Chat limits** are the same on every plan. The first four are in `plans.json` under `chat`, and `chatLimits`
 (`public/dashboard/billing-page.js`) says them on the pricing section and on Plan & billing:
@@ -1174,6 +1196,7 @@ The crm-api suites, with what they cover:
 | `files` | Attachments and completeness |
 | `delc` | Delete client |
 | `clientdel` | Delete client when a step fails: a second try finishes it, a client who is still there keeps working, late leads and chats go, the ID can't be used again |
+| `locked` | Leads over the plan's limits, with the chat worker running too: kept, updated, opened, told of, found, deleted |
 | `leaddel` | Deleting a lead or a chat, with the chat worker running too: what goes, what may not come back, Find a person |
 | `aicost` | What AI costs: who may read it, by month, whose cost an email is, and a deleted client's |
 | `sec` | Security |

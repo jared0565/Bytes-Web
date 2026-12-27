@@ -87,6 +87,8 @@ const codesPage = { document, clipboard: navigator.clipboard, download: download
 const resetRequest = makeResetRequest({ document, apiFetch, API_BASE });
 // Manage Clients, "AI cost" (ai-costs.js)
 const aiCosts = makeAiCosts({ document, apiFetch, API_BASE, escapeHtml, nameOf: (id) => MC.list.find(c => c.clientId === id)?.companyName || '' });
+// Leads over the plan's limits (locked-leads.js)
+const lockedNote = makeLockedNote({ document, apiFetch, API_BASE, isAdmin: () => userRole === 'admin', seePlans: () => goUpgrade(upgradeTarget(planStatus.plan)), showLogs: () => switchView('logs') });
 const findPerson = makeFindPerson({
     document, apiFetch, API_BASE, escapeHtml, isAdmin: () => userRole === 'admin', confirm: (q) => window.confirm(q),
     clients: () => [...(CL.data?.clients || []), ...window.allLeads.map(l => l.client_id)],
@@ -97,6 +99,7 @@ const findPerson = makeFindPerson({
         outcomeDrafts.delete(id);
         closeLeadDrawer();
         renderLeads(window.allLeads);
+        lockedNote.load();
     },
     onChatGone: () => loadConversations(),
     showLogs: () => switchView('logs'),
@@ -777,7 +780,7 @@ function renderPlanBanner() {
         banner.style.display = 'block';
         banner.style.background = 'linear-gradient(90deg, rgba(239,68,68,0.12) 0%, rgba(239,68,68,0.04) 100%)';
         banner.style.color = '#f87171';
-        banner.innerHTML = `🔒 <strong>Free Plan</strong>: Scripted chatbot, no AI replies or AI campaigns. Max 10 leads a day · 50 contacts. <a href="${escapeHtml(upgradeUrl('starter'))}" target="_blank" rel="noopener" style="color:#fb923c;text-decoration:underline;margin-left:8px;">See plans →</a>`;
+        banner.innerHTML = `🔒 <strong>Free Plan</strong>: Scripted chatbot, no AI replies or AI campaigns. Up to 10 new leads a day and 50 in total; any more are kept locked. <a href="${escapeHtml(upgradeUrl('starter'))}" target="_blank" rel="noopener" style="color:#fb923c;text-decoration:underline;margin-left:8px;">See plans →</a>`;
     } else banner.style.display = 'none';
 }
 
@@ -990,6 +993,7 @@ async function fetchLeads() {
         const data = await res.json();
         ldMarkNew(data);
         renderLeads(data);
+        lockedNote.load();
         // Arrived from Chat Logs "Open in Leads": show that lead's details
         if (window.ldOpenAfterLoad) {
             const id = window.ldOpenAfterLoad; window.ldOpenAfterLoad = null;
@@ -1275,7 +1279,7 @@ function openLeadDrawer(id, keepFocus = false) {
         ${ldIsWaiting(l) ? `<div class="ld-alert">Waiting ${ldAge(l.timestamp)} without follow-up. Leads answered within an hour are far more likely to convert.</div>` : ''}
         <dl class="ld-dl">
             ${row('Email', l.email ? `<a href="mailto:${encodeURIComponent(l.email)}">${escapeHtml(l.email)}</a> <button type="button" class="ld-copy" data-copy="${escapeHtml(l.email)}">Copy</button>` : '')}
-            ${row('Email status', l.is_verified === 1 ? '✓ Verified' : 'Not verified yet: they haven\'t clicked the link in our verification email')}
+            ${row('Email status', emailStatus(l))}
             ${row('Service', escapeHtml(l.service || ''))}
             ${row('Budget', escapeHtml(l.budget || ''))}
             ${userRole === 'admin' ? row('Client', `<code>${escapeHtml(l.client_id || '')}</code>`) : ''}
@@ -1301,6 +1305,11 @@ function openLeadDrawer(id, keepFocus = false) {
     const body = document.getElementById('ld-d-body');
     body.querySelectorAll('[data-stage-pick]').forEach(b => b.addEventListener('click', () => moveLead(l.id, b.dataset.stagePick)));
     body.querySelector('[data-copy]')?.addEventListener('click', (e) => { navigator.clipboard?.writeText(e.target.dataset.copy).then(() => { e.target.textContent = 'Copied'; setTimeout(() => (e.target.textContent = 'Copy'), 1200); }); });
+    body.querySelector('[data-d-confirm]')?.addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        try { await ldPost(`/api/leads/${l.id}/confirm-email`); await loadLeads(); if (document.getElementById('ld-drawer').dataset.leadId === String(l.id)) { openLeadDrawer(l.id, true); document.getElementById('ld-d-close').focus(); } }
+        catch (err) { e.target.disabled = false; alert(`Could not send: ${err.message}`); }
+    });
     body.querySelector('[data-d-chat]').addEventListener('click', () => {
         closeLeadDrawer();
         const q = document.getElementById('cl-q');

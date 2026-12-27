@@ -6,14 +6,16 @@ const count = (n, word) => `${n.toLocaleString('en-GB')} ${word}${n === 1 ? '' :
 const named = (l) => (l.name && !/^visitor$/i.test(l.name.trim()) ? l.name.trim() : l.email || 'this lead');
 
 // Two people can have the same name, so the question gives the address too
-export const deleteQuestion = (l) => `Delete ${named(l)}${l.email && named(l) !== l.email ? ` (${l.email})` : ''}, their emails${l.session_id || l.hasChat ? ', files and chat' : ' and files'}? This can't be undone.`;
+export const deleteQuestion = (l) => l.locked ? `Delete the locked lead of ${named(l)}${l.email && named(l) !== l.email ? ` (${l.email})` : ''}${l.hasChat ? ' and its chat' : ''}? This can't be undone.`
+    : `Delete ${named(l)}${l.email && named(l) !== l.email ? ` (${l.email})` : ''}, their emails${l.session_id || l.hasChat ? ', files and chat' : ' and files'}? This can't be undone.`;
 
 // What went, in the server's own terms, and what still holds the address. It never says that everything is gone:
 // a chat can hold somebody's name or phone number without their address.
 // An admin's note is about one client only, and says so.
 export function deletedText(a, l, admin = false) {
     const who = named(l), out = [], of = admin ? ' of this client' : '';
-    if (a.chat === 'deleted') out.push(`${who} was deleted, with their emails, files and chat.`);
+    if (l.locked) out.push(`${who} was deleted${a.chat === 'deleted' ? ', with their chat' : ''}.`); // it had no emails or files
+    else if (a.chat === 'deleted') out.push(`${who} was deleted, with their emails, files and chat.`);
     else if (a.chat) out.push(`${who} was deleted, with their emails and files.`);
     else return `${who} was deleted.`;
     if (a.chat === 'kept') out.push(a.why === 'other-address' ? "Their chat was kept, because it seems to hold another email address, which may be somebody else's." : 'Their chat was kept.');
@@ -55,9 +57,9 @@ export function makeFindPerson(page) {
     const leadOf = (x, leads) => { const l = leads.find(y => y.id === x.leadId); return l && (l.name && l.email ? `${l.name} (${l.email})` : l.name || l.email || 'unnamed'); };
     function show(d) {
         const lead = (l) => `<li class="fp-item">
-            <div class="fp-line"><div><strong>${escapeHtml(l.name || 'Unnamed lead')}</strong>${l.own ? '' : chip(l.byChat ? 'Made by a chat below' : l.near ? CLOSE : 'Mentions the address')}
+            <div class="fp-line"><div><strong>${escapeHtml(l.name || (l.locked ? 'Locked lead' : 'Unnamed lead'))}</strong>${l.locked ? chip("Over your plan's limit") : ''}${l.own ? '' : chip(l.byChat ? 'Made by a chat below' : l.near ? CLOSE : 'Mentions the address')}
                 <div class="fp-meta">${[l.email, l.service, when(l.timestamp)].filter(Boolean).map(escapeHtml).join(' · ')}</div></div>
-            <button type="button" class="cl-btn" data-fp-open="${l.id}">Open in Leads</button> <button type="button" class="cl-btn ld-danger" data-fp-lead="${l.id}">Delete lead</button></div>
+            ${l.locked ? '' : `<button type="button" class="cl-btn" data-fp-open="${l.id}">Open in Leads</button> `}<button type="button" class="cl-btn ld-danger" data-fp-lead="${l.id}">Delete lead</button></div>
             ${l.summary ? `<p class="fp-meta">${escapeHtml(l.summary)}</p>` : ''}</li>`;
         const chat = (x) => {
             const from = leadOf(x, d.leads);
@@ -109,7 +111,7 @@ export function makeFindPerson(page) {
         if (!button || !found) return;
         const { fpOpen, fpLead, fpChat } = button.dataset, { clientId } = found;
         if (fpOpen) return openLead(Number(fpOpen));
-        const chat = fpChat && found.chats.find(x => x.id === fpChat), lead = fpLead && found.leads.find(l => l.id === Number(fpLead));
+        const chat = fpChat && found.chats.find(x => x.id === fpChat), lead = fpLead && found.leads.find(l => String(l.id) === fpLead);
         if (!chat && !lead) return;
         button.disabled = true;
         try {
