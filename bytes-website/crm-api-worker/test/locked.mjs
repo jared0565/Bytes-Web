@@ -73,6 +73,10 @@ for (const mode of ['scripted', 'ai']) {
   for (let i = 0; i < 6; i++) await w.enquire(`Bo, bo${i}@farm.net`, { ip: '7.7.7.7' });
   ok('one visitor can lock three an hour, as with normal leads', w.locked().length === 4 && !w.open().length, w.locked().map(l => l.email));
 }
+{
+  const w = await free(); for (let i = 0; i < 5; i++) { const c = {}; await w.say(c, `I need implants, Bo, bo${i}@farm.net`, { ip: '7.7.7.7' }); await w.settle(); }
+  ok('the three an hour hold for an address in the very first message too', w.locked().length === 3 && !w.open().length, w.locked().length);
+}
 // ── A fault ──
 {
   const w = await free(); w.faults.push({ re: /INSERT INTO locked_leads/, times: 1 }); await w.enquire();
@@ -116,6 +120,9 @@ for (const mode of ['scripted', 'ai']) {
   ok('deleted after 90', !w.locked().length && !w.open().length);
   const p = await free(); await p.enquire(); p.plan('pro'); pass(91 * DAY); await p.hourly();
   ok('opened rather than deleted when the plan allows it', p.open().length === 1, p.open());
+  const x = await free(); await x.enquire(); x.plan('pro'); pass(91 * DAY); x.faults.push({ re: /INSERT INTO leads .*locked_leads/s, times: 1 }); await x.hourly();
+  ok('a fault while opening an old one does not cost it', x.locked().length === 1 && !x.open().length, [x.locked(), x.open()]); await x.hourly();
+  ok('and the next hour opens it', x.open().length === 1 && !x.locked().length, x.open());
 }
 // ── Telling the client ──
 {
@@ -132,6 +139,10 @@ for (const mode of ['scripted', 'ai']) {
   ok('three at the same moment send one email', t.locked().length === 3 && t.told().length === 1, [t.locked().length, t.told().length]);
   const d = await free(); d.mailDown = true; await d.enquire(); d.mailDown = false; d.sent.length = 0; await d.enquire('Bo, bo@farm.net', { ip: '7.7.7.7' });
   ok('an email that failed is tried again with the next one', d.told().length === 1, d.sent);
+  const s = await free(); await s.enquire(); pass(8 * DAY); await s.enquire(ME, { ip: '9.9.9.9' });
+  ok('no email about a lead that was not kept: the same address again', s.locked().length === 1 && s.told().length === 1, s.told().length);
+  const g = await free(); await g.enquire(); await g.api('DELETE', `/api/leads/locked-${g.locked()[0].id}?chat=1`); await g.enquire('Bo, bo@farm.net', { ip: '7.7.7.7' });
+  ok('deleting the locked lead does not bring the next email forward', g.locked().length === 1 && g.told().length === 1, g.told().length);
   const n = await free(); await n.env.OAUTH_TOKENS.delete(`email_client:${OWNER}`); n.db.exec('DELETE FROM users'); await n.enquire();
   ok('no owner found: locked all the same', n.locked().length === 1 && !n.sent.length, n.sent);
 }
@@ -165,7 +176,9 @@ for (const mode of ['scripted', 'ai']) {
   const w = await free(); await w.enquire(); const o = {}; w.db.exec("UPDATE crm_settings SET plan = 'free' WHERE client_id = 'other'"); for (let i = 0; i < 50; i++) w.lead(2000 + i, { client_id: 'other', email: `x${i}@y.org`, timestamp: Date.now() - 5 * DAY });
   await w.say(o, NEED, { client: 'other' }); await w.say(o, ME, { client: 'other' }); await w.settle();
   ok('each client is told only of its own', w.locked().length === 2 && (await w.count()).count === 1 && (await w.count({ role: 'client', clientId: 'other' })).count === 1);
+  ok('the time it was told is kept', !!w.one("SELECT 1 FROM locked_told WHERE client_id = 'acme'"));
   const r = await w.api('DELETE', '/api/admin/clients/acme', { confirm: 'acme' }, admin);
+  ok('deleting the client deletes when it was last told', !w.one("SELECT 1 FROM locked_told WHERE client_id = 'acme'"));
   ok('deleting the client deletes its locked leads, and nobody else\'s', r.status === 200 && w.locked().length === 1 && w.locked()[0].client_id === 'other', [r, w.locked()]);
 }
 ok('nobody signed out sees the number', (await (async () => { const w = await free(); return w.crm.default.fetch(new Request('http://x/api/leads/locked'), w.env, w.ctx); })()).status === 401);

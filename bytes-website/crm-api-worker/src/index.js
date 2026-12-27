@@ -1433,7 +1433,7 @@ const PLANS = PLAN_DATA.plans.map(p => p.id);
 // Delete a client and everything stored for it (test accounts, data-deletion requests). Admins only.
 // Every step can be done twice: if one fails, the answer says that the deletion did not finish, and a second try goes on
 // with it. Only a table that this database doesn't have is passed over.
-const CLIENT_TABLES = ['lead_messages', 'email_sequences', 'leads', 'locked_leads', 'chat_logs', 'chat_alerts', 'automations', 'email_templates', 'roles'];
+const CLIENT_TABLES = ['lead_messages', 'email_sequences', 'leads', 'locked_leads', 'locked_told', 'chat_logs', 'chat_alerts', 'automations', 'email_templates', 'roles'];
 async function deleteRows(env, table, clientId, column = 'client_id') {
     try { return (await env.DB.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).bind(clientId).run()).meta?.changes || 0; }
     catch (err) { if (!noTable(err)) throw err; return 0; }
@@ -3584,11 +3584,12 @@ const VISITOR_LEADS_PER_HOUR = PLAN_DATA.chat.visitorLeadsPerHour;
 // chatbot-api finds no lead for this chat afterwards, so it saves one again on later messages: that one updates the locked
 // copy. What is known is never replaced by less. A new one follows the rules that chatbot-api has for `leads`: not the same
 // address twice in 30 days, and not more than a few an hour from one visitor. The lead leaves `leads` in the same batch.
+// True when it was kept: a new locked lead, or more about one.
 async function lockLead(env, clientId, leadId) {
     await ensureSales(env);
     const now = Date.now(), known = (col, ...none) => `${col} = CASE WHEN COALESCE(excluded.${col}, '') IN ('', ${none.map(x => `'${x}'`).join(', ')}) THEN ${col} ELSE excluded.${col} END`;
     const visitorOf = (session) => `SELECT visitor FROM chat_logs WHERE client_id = l.client_id AND session_id = ${session} AND visitor IS NOT NULL`;
-    await env.DB.batch([
+    const [kept] = await env.DB.batch([
         env.DB.prepare(`INSERT INTO locked_leads (client_id, session_id, name, email, service, budget, summary, timestamp)
             SELECT client_id, session_id, name, email, service, budget, summary, timestamp FROM leads l WHERE id = ? AND client_id = ? AND (
                 EXISTS (SELECT 1 FROM locked_leads k WHERE k.client_id = l.client_id AND k.session_id = l.session_id)
@@ -3598,6 +3599,7 @@ async function lockLead(env, clientId, leadId) {
             .bind(leadId, clientId, now - 30 * 86400000, now - 3600000, VISITOR_LEADS_PER_HOUR),
         env.DB.prepare('DELETE FROM leads WHERE id = ? AND client_id = ?').bind(leadId, clientId),
     ]);
+    return !!kept.meta?.changes;
 }
 const NOT_SAID = 'Not yet specified'; // chatbot-api's word for what the visitor has not said
 
@@ -3620,20 +3622,21 @@ async function openLocked(env, clientId) {
     console.log(`[Locked leads] ${results.length} opened for ${clientId}`);
 }
 
-// Every hour: open what a new plan allows, and only then delete what is too old
+// Every hour, for each client: open what a new plan allows, and only once that has worked delete what is too old
 async function tendLocked(env) {
     await ensureSales(env);
     const { results } = await env.DB.prepare('SELECT DISTINCT client_id FROM locked_leads').all();
-    for (const { client_id: id } of results) await openLocked(env, id).catch(err => console.error('[Locked leads] not opened:', id, err));
-    await env.DB.prepare('DELETE FROM locked_leads WHERE timestamp < ?').bind(Date.now() - LOCKED_KEPT_DAYS * 86400000).run();
+    for (const { client_id: id } of results) try {
+        await openLocked(env, id);
+        await env.DB.prepare('DELETE FROM locked_leads WHERE client_id = ? AND timestamp < ?').bind(id, Date.now() - LOCKED_KEPT_DAYS * 86400000).run();
+    } catch (err) { console.error('[Locked leads] not opened:', id, err); }
 }
 
 // The client's owners get an email from BytesFX (many Free clients have no email sender of their own), at most once in 7
 // days. It says nothing of the visitors. One statement decides who sends it; an email that failed is left to the next lead.
 async function tellLocked(env, clientId) {
     const now = Date.now();
-    const mine = await env.DB.prepare(`UPDATE locked_leads SET told_at = ? WHERE id = (SELECT MAX(id) FROM locked_leads WHERE client_id = ?)
-        AND NOT EXISTS (SELECT 1 FROM locked_leads WHERE client_id = ? AND told_at > ?)`).bind(now, clientId, clientId, now - LOCKED_TOLD_MS).run();
+    const mine = await env.DB.prepare('INSERT INTO locked_told (client_id, at) VALUES (?, ?) ON CONFLICT (client_id) DO UPDATE SET at = excluded.at WHERE locked_told.at <= ?').bind(clientId, now, now - LOCKED_TOLD_MS).run();
     if (!mine.meta?.changes) return;
     let sent = false;
     try {
@@ -3648,7 +3651,7 @@ async function tellLocked(env, clientId) {
             if (r.ok) sent = true; else console.warn('[Locked leads] email not sent:', r.error);
         }
     } finally {
-        if (!sent) await env.DB.prepare('UPDATE locked_leads SET told_at = NULL WHERE client_id = ? AND told_at = ?').bind(clientId, now).run();
+        if (!sent) await env.DB.prepare('DELETE FROM locked_told WHERE client_id = ? AND at = ?').bind(clientId, now).run();
     }
 }
 
@@ -3691,8 +3694,7 @@ app.post('/api/webhooks/new-lead', async (c) => {
         // Plan lead limits (Free, during its trial too: 10 a day, 50 in total). chatbot-api has already
         // inserted this lead, so the counts include it: over the limit, it is locked (lockLead).
         if (clientId && await leadLimitError(c.env, clientId, 1)) {
-            await lockLead(c.env, clientId, leadId);
-            c.executionCtx.waitUntil(tellLocked(c.env, clientId).catch(err => console.error('[Locked leads] not told:', err)));
+            if (await lockLead(c.env, clientId, leadId)) c.executionCtx.waitUntil(tellLocked(c.env, clientId).catch(err => console.error('[Locked leads] not told:', err)));
             return c.json({ success: true, locked: true });
         }
         const pipelineStage = highBudget(budget) ? 'priority' : 'lead';
@@ -5974,11 +5976,12 @@ async function ensureSales(env) {
         id INTEGER PRIMARY KEY AUTOINCREMENT, lead_id INTEGER NOT NULL, client_id TEXT NOT NULL, message_id INTEGER,
         name TEXT, type TEXT, size INTEGER DEFAULT 0, r2_key TEXT, status TEXT DEFAULT 'stored', note TEXT, ts INTEGER NOT NULL)`).run();
     await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_lead_files_lead ON lead_files (lead_id)').run();
-    // Leads over the plan's limits (lockLead). One for each chat. told_at: the client was emailed about it
+    // Leads over the plan's limits (lockLead), one for each chat, and when each client was last emailed about theirs
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS locked_leads (
         id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, session_id TEXT, name TEXT, email TEXT, service TEXT,
-        budget TEXT, summary TEXT, timestamp INTEGER NOT NULL, told_at INTEGER)`).run();
+        budget TEXT, summary TEXT, timestamp INTEGER NOT NULL)`).run();
     await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_locked_leads_chat ON locked_leads (client_id, session_id)').run();
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS locked_told (client_id TEXT PRIMARY KEY, at INTEGER NOT NULL)').run();
     salesReady = true;
 }
 

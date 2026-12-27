@@ -16,7 +16,8 @@ Before you change it, read the plan table and the rules in the
 - The per-minute chat limits are in `chatbot-api/wrangler.jsonc` (`CHAT_LIMITER`, `CLIENT_LIMITER`), not in
   `plans.json`.
 - Paid plans say "unlimited" leads. Adding a cap means adding `leadsPerDay` or `contacts` to the plan. Enforcement
-  already reads them.
+  already reads them. Leads over a cap are kept locked, and what clients are told about that (`lockedText` in
+  `locked-leads.js`, `tellLocked` in crm-api) expects both caps and says "move to a paid plan": change those words too.
 
 ## Steps
 

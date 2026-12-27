@@ -264,7 +264,7 @@ never committed. Neither worker has one today.
 - `chat_alerts`: for 3 days, which chats of returning customers the business was emailed about (ids only)
 - `ai_usage`: what AI cost, one row a day per client, purpose and model (see "AI cost" in section 7)
 - `locked_leads`: for 90 days, leads over a plan's limits (see "Leads over the limit" in section 6). Made by crm-api's
-  `ensureSales()`
+  `ensureSales()`, like `locked_told`: when each client was last emailed about them
 
 **Schema made by migrations.** `bytes-website/crm-api-worker/migrations/` holds three files:
 
