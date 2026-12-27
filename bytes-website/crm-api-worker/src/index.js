@@ -397,11 +397,11 @@ async function planMarkOf(env, clientId) {
     await ensurePlanMark(env);
     return (await env.DB.prepare('SELECT plan_mark FROM crm_settings WHERE client_id = ?').bind(clientId).first())?.plan_mark || '';
 }
-// The history row that says a client was deleted. It is written before anything is removed (deleteClientSettings),
+// The history row that says a client was deleted. It is written before anything is removed (recordDeletion),
 // so a save that began earlier can tell. A chatbot that never had a plan row has no such row either
 const DELETED_ROW = `SELECT 1 FROM settings_history WHERE client_id = ? AND field = 'client' AND new_value = '"deleted"'`;
 // After every save: if the client was deleted meanwhile, what the save put back is removed again. Only for a delete
-// in the last 10 minutes: an admin may since have made a chatbot for the same id
+// in the last 10 minutes: before a deleted client's ID was refused, an admin may have made a chatbot for it again
 async function forgetIfDeleted(env, clientId) {
     try {
         await ensureHistory(env);
@@ -1530,7 +1530,7 @@ app.delete('/api/admin/clients/:id', requireAuth, async (c) => {
         // They still work while they have a plan row, or if it had not come to their settings. Then no line may say "deleted"
         const works = await clientLive(c.env, clientId).catch(() => false) || (!settingsGoing && !!takeBack);
         if (works && takeBack) await takeBack().catch(e => console.error('[Admin] Delete client: the "deleted" line is still there:', clientId, e));
-        return c.json({ unfinished: true, error: `The deletion did not finish. ${works ? 'This client can still sign in, but some of their leads, chats and files may be gone' : 'This client no longer works, but some of their data is still here'}. Delete them again to finish.` }, 500);
+        return c.json({ unfinished: true, error: `The deletion did not finish. ${works ? 'This client can still sign in, but any subscription of theirs is cancelled, and some of their leads, chats and files may be gone' : 'This client no longer works, but some of their data is still here'}. Delete them again to finish.` }, 500);
     }
 });
 
@@ -2037,8 +2037,7 @@ async function stopBilling(env, clientId, mode) {
         }
         await endCustomer(env, row);
         // And no plan bill to pay. Asked again, so that the subscriptions just cancelled are among them
-        const ended = endedPlans(await allSubscriptions(env, row.customer_id), row, SOLD_ORDER);
-        try { await voidBills(env, ended); }
+        try { await voidBills(env, endedPlans(await allSubscriptions(env, row.customer_id), row, SOLD_ORDER)); }
         catch (err) {
             // For a customer who was deleted in Stripe it may refuse every time. That must not keep the client here for good
             if (!(await stripe(env, 'GET', `/customers/${row.customer_id}`)).deleted) throw err;
@@ -4791,6 +4790,7 @@ app.post('/api/test-lead', requireAuth, async (c) => {
     const user = c.get('user') || {};
     const target = user.role === 'admin' ? (String(body.clientId || '').trim() || user.clientId || 'agency_demo') : user.clientId;
     if (!target) return c.json({ error: 'No client is linked to this account' }, 403);
+    if (await clientDeleted(c.env, target)) return c.json({ error: 'This client was deleted.' }, 409);
     const over = await leadLimitError(c.env, target, 0);
     if (over) return c.json({ error: over, limited: true }, 429);
     try {

@@ -500,7 +500,13 @@ S.fail = c => c.path.endsWith('/void');
 [st, j] = await wipe('owesgone');
 S.fail = null;
 ok('a bill that Stripe won\'t cancel for a customer who was deleted there does not keep the client', st === 200 && !planOf('owesgone') && !row('owesgone'), `${st} ${j.error}`);
-ok('BytesFX is told to look at it', db.prepare("SELECT body FROM billing_notices WHERE key LIKE '%bill%' AND body LIKE '%deleted%'").all().length === 1);
+const goneList = await owing('owesgone2'); S.deleted.add(goneList);
+let lists = 0;
+S.fail = c => c.path === '/subscriptions' && ++lists > 1; // the first look, which cancels what is left, works
+[st, j] = await wipe('owesgone2');
+S.fail = null;
+ok('nor does a list of subscriptions that Stripe won\'t give for them', lists > 1 && st === 200 && !planOf('owesgone2') && !row('owesgone2'), `${lists} ${st} ${j.error}`);
+ok('BytesFX is told to look at it', db.prepare("SELECT body FROM billing_notices WHERE key LIKE '%bill%' AND body LIKE '%deleted%'").all().length === 2);
 
 // A payment page nobody has paid yet, and the live key gone: it can't be closed, so the client stays
 const cOpen = await joined('openpage');

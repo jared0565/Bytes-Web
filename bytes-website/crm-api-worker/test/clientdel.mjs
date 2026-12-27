@@ -63,6 +63,7 @@ const client = (id) => {
     db.prepare('INSERT INTO chat_alerts (client_id, session_id, lead_id, at, sent, confirmed) VALUES (?, ?, ?, ?, 1, 0)').run(id, `sess-${id}`, lead, now);
     db.prepare('INSERT INTO automations (client_id) VALUES (?)').run(id); db.prepare('INSERT INTO email_templates (client_id) VALUES (?)').run(id); db.prepare('INSERT INTO page_views (site, ts) VALUES (?, 1)').run(id);
     db.prepare("INSERT INTO ai_usage VALUES ('2026-12-01', ?, 'chat', 'm', 1, 1, 1, 0.5, 0)").run(id);
+    db.prepare("INSERT INTO lead_files (lead_id, client_id, name, size, r2_key, status, ts) VALUES (?, ?, 'big.zip', 1, '', 'too_big', 0)").run(lead, id); // never stored
     files.add(`leads/${id}/a.png`);
     kv.set(`client:${id}`, JSON.stringify({ companyName: id, mode: 'ai' })); kv.set(`mail:${id}`, SENDER); kv.set(`email_client:o@${id}.com`, id); kv.set(`active_session:${user(id).id}`, 's'); kv.set(`guide_seen:${id}`, '1');
 };
@@ -107,7 +108,7 @@ for (const [what, [fail, then]] of Object.entries(FAULTS)) {
     client(id); fail();
     [st, j] = await erase(id);
     failSql = failKv = null; failFiles = false;
-    ok(`${what} fails: the deletion says it did not finish, and whether the client still works`, st === 500 && j.unfinished === true && /did not finish/.test(j.error || '') && (then === 'live' ? /can still sign in/ : /no longer works/).test(j.error), `${st} ${JSON.stringify(j)}`);
+    ok(`${what} fails: the deletion says it did not finish, and whether the client still works`, st === 500 && j.unfinished === true && /did not finish/.test(j.error || '') && (then === 'live' ? /can still sign in, but any subscription of theirs is cancelled/ : /no longer works/).test(j.error), `${st} ${JSON.stringify(j)}`);
     if (then === 'live') {
         ok(`${what} fails: the client still works, with their two-step sign-in, and no line says they are deleted`, count('crm_settings', id) === 1 && kv.has(`client:${id}`) && twoStep(id) === 1 && user(id).name === 'Olu' && !!user(id).social_id && kv.has(`email_client:o@${id}.com`) && !record(id), left(id));
         mails.length = 0;
@@ -130,6 +131,12 @@ ok('a chatbot with no plan row still works too, if its deletion fails early', st
 [st] = await erase('norow');
 ok('and a later try finishes it', st === 200 && !kv.has('client:norow') && !count('leads', 'norow') && record('norow') === 1, st);
 ok('no other client was touched', others() === before, others());
+
+// A setting saved while a deletion runs that then fails
+client('saving');
+onSql = async (sql) => { if (!sql.startsWith('DELETE FROM leads ')) return; onSql = null; await call('POST', '/api/config', { clientId: 'saving', settings: { companyName: 'Saved' } }); throw new Error('storage fault'); };
+[st, j] = await erase('saving'); onSql = null;
+ok('a setting saved while a deletion fails is kept, with all the others', st === 500 && /can still sign in/.test(j.error) && JSON.parse(kv.get('client:saving') || '{}').companyName === 'Saved' && kv.has('mail:saving') && !record('saving'), `${st} ${kv.get('client:saving')}`);
 
 // ── A visitor is chatting while the client is deleted ────────────────────────
 const during = async (id, when) => {
@@ -173,6 +180,11 @@ ok('so is a lead of the Bytes website, which may have no settings at all', !kv.h
 // ── The ID is spent ──────────────────────────────────────────────────────────
 [st, j] = await call('POST', '/api/config', { clientId: 'plain', settings: { companyName: 'New' } });
 ok('chatbot settings can\'t be saved for the ID of a deleted client', st === 409 && /deleted/.test(j.error || '') && !kv.has('client:plain'), `${st} ${j.error}`);
+const testLead = (clientId) => call('POST', '/api/test-lead', { clientId, name: 'T', email: 't@visitor.com' });
+[st, j] = await testLead('plain');
+ok('nor a test lead', st === 409 && /deleted/.test(j.error || '') && !count('leads', 'plain'), `${st} ${j.error}`);
+[st] = await testLead('other');
+ok('a test lead for anybody else is saved', st === 200, st);
 [st] = await call('POST', '/api/config', { clientId: 'other', settings: { companyName: 'New' } });
 ok('and can for anybody else', st === 200, st);
 // A second person signs in with the same Google account: nothing of the first is found by its number
