@@ -381,6 +381,7 @@ async function ensureChats(env) {
     if (chatsReady) return;
     for (const column of ['session_id', 'flag', 'visitor']) await addColumn(env, 'chat_logs', column, 'TEXT');
     await addColumn(env, 'leads', 'session_id', 'TEXT');
+    await addColumn(env, 'leads', 'last_chat_at', 'INTEGER'); // the last message of a chat that is gone: see forgetOldOwnLeads
     await env.DB.prepare(MARKS_TABLE).run();
     // The chats of returning customers that the business was emailed about (/api/webhooks/returning)
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS chat_alerts (client_id TEXT NOT NULL, session_id TEXT NOT NULL, lead_id INTEGER NOT NULL, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0, confirmed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (client_id, session_id))').run();
@@ -893,7 +894,7 @@ app.post('/api/register', async (c) => {
         // Each step of the undo on its own, so one that fails does not stop the rest
         const undo = async (step) => { try { await step(); } catch (e) { console.error('[Register] Undo step failed:', clientId, e); } };
         await undo(() => c.env.OAUTH_TOKENS.delete(`setup:${setupToken}`));
-        if (made.mark) await undo(() => c.env.OAUTH_TOKENS.delete(usedEmailKey(safeEmail)));
+        if (made.mark) await undo(() => typeof made.mark === 'string' ? c.env.OAUTH_TOKENS.put(usedEmailKey(safeEmail), made.mark) : c.env.OAUTH_TOKENS.delete(usedEmailKey(safeEmail)));
         if (made.link) await undo(() => c.env.OAUTH_TOKENS.delete(`email_client:${safeEmail}`));
         await undo(() => undoNewClient(c.env, clientId, made));
         await undo(() => dropPendingClaims(c.env, clientId));
@@ -997,13 +998,19 @@ function limitEmail(email) {
     return at > 0 && name ? `${name}${e.slice(at)}` : e;
 }
 const usedEmailKey = (email) => `email_used:${canonicalEmail(email)}`;
-const emailUsed = async (env, email) => !!(await env.OAUTH_TOKENS.get(usedEmailKey(email)));
-// Leaves the mark, unless one is there already (the first use is the one worth keeping)
+// One that an admin released is no longer used. It stays until the 24 months are over, because it alone says which user row
+// belongs to the deleted client
+const usedMark = (raw) => { try { const m = JSON.parse(raw || 'null'); return m?.released ? null : m || null; } catch (_) { return raw ? {} : null; } };
+const emailUsed = async (env, email) => !!usedMark(await env.OAUTH_TOKENS.get(usedEmailKey(email)));
+// Leaves the mark, unless one is there already (the first use is the one worth keeping). Returns whether it did: true, or the
+// released mark that it took the place of
 async function markEmailUsed(env, email, clientId) {
     const key = usedEmailKey(email);
-    if (!EMAIL_ADDRESS_RE.test(email) || await env.OAUTH_TOKENS.get(key)) return false;
+    if (!EMAIL_ADDRESS_RE.test(email)) return false;
+    const was = await env.OAUTH_TOKENS.get(key);
+    if (usedMark(was)) return false;
     await env.OAUTH_TOKENS.put(key, JSON.stringify({ email, clientId: clientId || '', at: Date.now() }));
-    return true;
+    return was || true;
 }
 
 // ── Sign-up claims ───────────────────────────────────────────────────────────
@@ -1553,6 +1560,7 @@ app.get('/api/admin/used-emails', requireAuth, async (c) => {
         for (const k of page.keys) {
             let e = null;
             try { e = JSON.parse(await c.env.OAUTH_TOKENS.get(k.name) || 'null'); } catch (_) {}
+            if (e?.released) continue;
             const email = e?.email || k.name.slice('email_used:'.length);
             emails.push({ key: k.name.slice('email_used:'.length), email, clientId: e?.clientId || '', at: e?.at || 0, live: await c.env.OAUTH_TOKENS.get(`email_client:${email}`) || '' });
         }
@@ -1574,10 +1582,10 @@ app.post('/api/admin/used-emails/release', requireAuth, async (c) => {
     const email = typedEmail(body.email) || form, key = `email_used:${form}`;
     let mark = null;
     try { mark = JSON.parse(await c.env.OAUTH_TOKENS.get(key) || 'null'); } catch (_) {}
-    if (!mark) return c.json({ error: 'This email is not marked as used.' }, 404);
+    if (!mark || mark.released) return c.json({ error: 'This email is not marked as used.' }, 404);
     const live = await c.env.OAUTH_TOKENS.get(`email_client:${mark.email || email}`);
     if (live) return c.json({ error: `This email still has a chatbot (${live}). Delete that client first.` }, 409);
-    await c.env.OAUTH_TOKENS.delete(key);
+    await c.env.OAUTH_TOKENS.put(key, JSON.stringify({ ...mark, released: Date.now() }));
     // The mailbox's claim goes with the mark (see "Sign-up claims"). The client ID's claim is never removed.
     await ensureClaims(c.env);
     await c.env.DB.prepare("DELETE FROM signup_claims WHERE kind = 'email' AND value = ?").bind(await emailClaimValue(c.env, form)).run();
@@ -3753,6 +3761,7 @@ app.post('/api/webhooks/returning', async (c) => {
         const chat = lead && await c.env.DB.prepare(`SELECT MAX(id) AS id FROM chat_logs WHERE client_id = ? AND session_id = ? AND timestamp > ? AND ${NOT_DELETED}`).bind(lead.client_id, sessionId, now - 10 * 60000).first();
         if (!chat?.id) return c.json({ error: 'Lead or chat not found' }, 404);
         if (await clientGoing(c.env, lead.client_id)) return c.json({ error: 'This client was deleted.' }, 410);
+        await c.env.DB.prepare('UPDATE leads SET last_chat_at = ? WHERE id = ?').bind(now, leadId).run(); // this chat is not the lead's own: see forgetOldOwnLeads
         // One statement decides who sends it, so messages at the same moment send one email. A send that never came to an end
         // (the worker was stopped) is taken over after 2 minutes, and no longer counts towards the limits
         const COUNTED = 'at > ? AND (sent = 1 OR at > ?)', day = now - 86400000, over = now - SENDING_MS, confirmed = lead.is_verified ? 1 : 0;
@@ -3816,6 +3825,9 @@ function deleteChat(env, clientId, sessionId) {
     const day = Date.now() - Date.now() % DAY_MS; // midnight, UTC
     return [
         setMark(env, clientId, chatMark(sessionId)),
+        // Its lead, if that stays, keeps the date of the last message: how long the lead is kept goes by it
+        env.DB.prepare(`UPDATE leads SET last_chat_at = MAX(COALESCE(last_chat_at, 0), COALESCE((SELECT MAX(timestamp) FROM chat_logs c
+            WHERE c.client_id = leads.client_id AND c.session_id = leads.session_id), 0)) WHERE client_id = ? AND session_id = ?`).bind(clientId, sessionId),
         env.DB.prepare('DELETE FROM chat_logs WHERE client_id = ? AND session_id = ? AND timestamp < ?').bind(clientId, sessionId, day),
         env.DB.prepare("UPDATE chat_logs SET user_message = '', bot_response = '', session_id = NULL, flag = 'deleted' WHERE client_id = ? AND session_id = ?").bind(clientId, sessionId),
         env.DB.prepare('DELETE FROM chat_alerts WHERE client_id = ? AND session_id = ?').bind(clientId, sessionId),
@@ -6710,12 +6722,11 @@ async function cleanupLeadFiles(env) {
 // ─── Time limits ─────────────────────────────────────────────────────────────
 // Once a day. BytesFX's own leads and chats only: a client's are the client's, and go when they delete them.
 // A chat goes in one piece, 12 months after its last message. A lead goes 24 months after the last contact with them: the
-// enquiry, an email either way, or their chat. Moving it about in the dashboard is no contact. Won leads are customers, and stay.
+// enquiry, an email either way, or their chat (`last_chat_at` once it is gone, or when they came back in another one). Moving it about in the dashboard is no contact. Won leads are customers, and stay.
 // The conditions are in the statement that deletes, so a lead who writes at that very moment is kept.
 async function forgetOldOwnLeads(env) {
     await ensureSales(env);
     await ensureChats(env);
-    await addColumn(env, 'leads', 'last_chat_at', 'INTEGER');
     const own = [HOUSE_CLIENT_ID, 'agency_demo'], lead = yearsAgo(2), chat = yearsAgo(1);
     await env.DB.batch([
         env.DB.prepare(`DELETE FROM leads WHERE client_id IN (?, ?) AND timestamp < ? AND outcome IS NOT 'won'
@@ -6751,34 +6762,31 @@ async function forgetOldAccounts(env) {
         if (isAdminEmail(env, email) || await env.OAUTH_TOKENS.get(`email_client:${email}`)) return;
         await env.DB.batch(['user_2fa WHERE user_id', 'avatar_uploads WHERE user_id', 'users WHERE id'].map(t => env.DB.prepare(`DELETE FROM ${t} = ?`).bind(u.id)));
     };
-    // The used-email marks, by the client they name: the only link from a deleted client to its owners
+    // The used-email marks, released or not, by the client they name: the only link from a deleted client to its owners
     const marks = [];
     let cursor;
     if (due.length) do {
         const page = await env.OAUTH_TOKENS.list({ prefix: 'email_used:', cursor, limit: 1000 });
         for (const { name } of page.keys) {
-            let clientId = ''; try { clientId = JSON.parse(await env.OAUTH_TOKENS.get(name) || 'null')?.clientId; } catch (_) {}
-            if (due.includes(clientId)) marks.push({ name, clientId });
+            let m = null; try { m = JSON.parse(await env.OAUTH_TOKENS.get(name) || 'null'); } catch (_) {}
+            if (due.includes(m?.clientId)) marks.push({ name, clientId: m.clientId, email: m.email });
         }
         cursor = page.list_complete ? null : page.cursor;
     } while (cursor);
     const users = due.length ? (await env.DB.prepare('SELECT id, email FROM users').all()).results : [];
     for (const id of due) {
         try {
-            const names = marks.filter(m => m.clientId === id).map(m => m.name);
-            for (const u of users) if (names.includes(usedEmailKey(u.email))) await forgetUser(u);
+            const left = marks.filter(m => m.clientId === id);
+            for (const u of users) if (left.some(m => m.name === usedEmailKey(u.email) || m.email === u.email)) await forgetUser(u);
             await env.DB.batch([
                 env.DB.prepare('DELETE FROM website_trials WHERE client_id = ?').bind(id),
                 env.DB.prepare("INSERT OR IGNORE INTO signup_claims (kind, value, client_id, at, done) VALUES ('spent', ?, '', 0, 1)").bind(await spentIdValue(env, id)),
                 env.DB.prepare('DELETE FROM signup_claims WHERE client_id = ?').bind(id),
             ]);
-            for (const name of names) await env.OAUTH_TOKENS.delete(name);
+            for (const m of left) await env.OAUTH_TOKENS.delete(m.name);
             await env.DB.prepare('DELETE FROM settings_history WHERE client_id = ?').bind(id).run();
         } catch (err) { console.error('[Time limits] A deleted account is not forgotten yet:', id, err); }
     }
-    // An owner whose address an admin released has no mark. Their account's deletion cleared social_id, which nothing else does
-    const { results: released } = await env.DB.prepare('SELECT id, email FROM users WHERE social_id IS NULL AND created_at < ?').bind(cutoff).all();
-    for (const u of released) if (!await emailUsed(env, u.email)) await forgetUser(u);
 }
 
 // ─── Export ──────────────────────────────────────────────────────────────────

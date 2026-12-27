@@ -162,7 +162,9 @@ ok('an email that was never used has nothing to release', st === 404, `${st} ${J
 [st, j] = await post('/api/admin/used-emails/release', { email: 'not-an-email' }, admin);
 ok('a bad address is refused', st === 400, `${st}`);
 [st, j] = await post('/api/admin/used-emails/release', { email: 'amy@gmail.com' }, admin);
-ok('an admin releases the email of a deleted client, under any spelling of it', st === 200 && j.success === true && !OT.mp.get('email_used:amy@gmail.com'), `${st} ${JSON.stringify(j)} ${marks()}`);
+ok('an admin releases the email of a deleted client, under any spelling of it', st === 200 && j.success === true && !!JSON.parse(OT.mp.get('email_used:amy@gmail.com')).released && !(await get('/api/admin/used-emails', admin))[1].emails.some(e => e.key === 'amy@gmail.com'), `${st} ${JSON.stringify(j)} ${marks()}`);
+[st] = await post('/api/admin/used-emails/release', { email: 'amy@gmail.com' }, admin);
+ok('a released email is not marked as used any more', st === 404, `${st}`);
 r = await signUp('amy@gmail.com', 'amy-5678');
 ok('and it can sign up again', r.st === 200 && OT.mp.get('email_client:amy@gmail.com') === 'amy-5678' && JSON.parse(OT.mp.get('email_used:amy@gmail.com')).clientId === 'amy-5678', `${r.st} ${JSON.stringify(r.j)}`);
 
@@ -211,7 +213,7 @@ OT.mp.set('email_used:lee@corp.test', JSON.stringify({ email: 'lee+old@corp.test
 const old = (j.emails || []).find(x => x.email === 'lee+old@corp.test');
 ok('(an old mark, listed with its key)', r.st === 200 && st === 200 && old?.key === 'lee@corp.test', `${r.st} ${st} ${JSON.stringify(old)}`);
 [st, j] = await post('/api/admin/used-emails/release', { key: old?.key }, admin);
-ok('an admin releases it by its key', st === 200 && j.success === true && !OT.mp.has('email_used:lee@corp.test'), `${st} ${JSON.stringify(j)}`);
+ok('an admin releases it by its key', st === 200 && j.success === true && !!JSON.parse(OT.mp.get('email_used:lee@corp.test')).released, `${st} ${JSON.stringify(j)}`);
 r = await signUp('lee@corp.test', 'lee-5678');
 ok('and the mailbox can sign up again: its claim went with the mark', r.st === 200, `${r.st} ${JSON.stringify(r.j)}`);
 [st, j] = await post('/api/admin/used-emails/release', { key: 'not-a-key' }, admin);

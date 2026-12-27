@@ -1,5 +1,6 @@
 // How long things are kept: BytesFX's own chats 12 months, its own leads 24 months unless they were won, and what is
 // kept of a deleted account 24 months. Clients' leads and chats have no such limit: they are the client's.
+import { createHmac } from 'node:crypto';
 import { ok, world, setClock, HOUR } from './world.mjs';
 const DAY = 24 * HOUR, HOUSE = 'default', admin = { role: 'admin', clientId: 'agency_demo' };
 const daily = async (w, at) => { setClock(at); await w.crm.default.scheduled({ scheduledTime: Date.parse(at.slice(0, 10) + 'T03:07:00Z') }, w.env, w.ctx); await w.settle(); };
@@ -55,6 +56,15 @@ const T = (d) => Date.parse(`${d}T12:00:00Z`);
   await daily(w, '2030-02-12T03:07:00Z'); ok('and goes 24 months after it', w.leads() === '', w.leads());
 }
 
+for (const [how, act] of [['deleted by hand', (w) => w.api('DELETE', '/api/chats/s?clientId=default&messages=1', undefined, admin)],
+  ['a returning customer\'s, in a chat of its own', async (w) => { w.db.exec("UPDATE chat_logs SET session_id = 'new'"); const body = JSON.stringify({ leadId: 1, sessionId: 'new' }), ts = Date.now();
+    const r = await w.crm.default.fetch(new Request('http://x/api/webhooks/returning', { method: 'POST', headers: { 'X-Bytes-Timestamp': String(ts), 'X-Bytes-Signature': createHmac('sha256', 'shared').update(`${ts}.${body}`).digest('hex') }, body }), w.env, w.ctx); w.db.exec('DELETE FROM chat_logs'); return r; }]]) {
+  const w = await world(); setClock('2028-02-10T12:00:00Z'); w.lead(1, { client_id: HOUSE, timestamp: T('2027-01-10'), session_id: 's' });
+  w.db.prepare("INSERT INTO chat_logs (client_id, user_message, timestamp, session_id) VALUES ('default', 'again', ?, 's')").run(Date.now() - 1000);
+  const r = await act(w); await daily(w, '2030-02-09T03:07:00Z'); const kept = w.leads() !== ''; await daily(w, '2030-02-12T03:07:00Z');
+  ok(`a chat that is gone (${how}) still dates the last contact`, r.status === 200 && kept && w.leads() === '', { st: r.status, kept, leads: w.leads() });
+}
+
 // ── What is kept of a deleted account ──
 const OWNER = 'o.wner+shop@gmail.com', FORM = 'email_used:owner@gmail.com';
 async function deleted({ email = OWNER } = {}) {
@@ -98,8 +108,17 @@ async function deleted({ email = OWNER } = {}) {
   ok('while the rest of the first account goes', !w.rows().site && !w.rows().line, w.rows());
 }
 {
-  const w = await deleted(); await w.api('POST', '/api/admin/used-emails/release', { email: OWNER }, admin); await daily(w, '2029-01-12T03:07:00Z');
-  ok('an address released and never used again goes too', !w.rows().user && !w.rows().twofa, w.rows());
+  const w = await deleted(); w.db.exec('UPDATE users SET created_at = 1 WHERE id = 5'); await w.api('POST', '/api/admin/used-emails/release', { email: OWNER }, admin);
+  await daily(w, '2029-01-09T03:07:00Z'); ok('releasing an address does not shorten the 24 months', w.rows().user && w.rows().twofa, w.rows());
+  await daily(w, '2029-01-12T03:07:00Z');
+  ok('an address released and never used again goes too', await w.none(), w.rows());
+}
+{
+  const w = await deleted(); await w.api('POST', '/api/admin/used-emails/release', { email: OWNER }, admin);
+  const put = w.kv.put; w.kv.put = async (k, v) => { if (k.startsWith('setup:')) throw new Error('down'); return put(k, v); };
+  let st = 0; try { st = (await w.register('cee-1234', OWNER)).st; } catch (_) { st = 500; } w.kv.put = put;
+  const m = JSON.parse(await w.kv.get(FORM) || '{}'); ok('a sign-up that fails puts the released mark back as it was', st !== 200 && m.clientId === 'acme' && !!m.released, { st, m });
+  await daily(w, '2029-01-12T03:07:00Z'); ok('so the first account is still forgotten in time', await w.none(), w.rows());
 }
 {
   const w = await deleted(); await w.kv.put(`email_client:${OWNER}`, 'other'); await daily(w, '2029-01-12T03:07:00Z');

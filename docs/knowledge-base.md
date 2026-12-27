@@ -305,11 +305,13 @@ run.
 
 - **BytesFX's own chats** (`default`, `agency_demo`): a whole chat goes 12 months after its last message.
 - **BytesFX's own leads:** a lead goes 24 months after the last contact, with its emails and files. Contact is the enquiry, a
-  reply, an email either way or the chat, not a change in the dashboard. Won leads stay. The chat goes first, so the lead
-  keeps the date of its last message (`leads.last_chat_at`).
+  reply, an email either way or the chat, not a change in the dashboard. Won leads stay. The chat goes first, or is
+  deleted by hand, so the lead keeps the date of its last message (`leads.last_chat_at`). A returning customer's new chat
+  sets it too.
 - **A deleted account:** 24 months after the deletion its user row, two-step row, websites, used-email mark, claims and the
   `deleted` line in `settings_history` go. That line dates the deletion, so it goes last, and the hourly history job leaves
-  it alone. A deletion that never finished, a client made again, and an address with another chatbot are not touched.
+  it alone. Releasing a used email flags its mark `released` instead of removing it, because the mark alone links the user row
+  to the deleted client. A deletion that never finished, a client made again, and an address with another chatbot are not touched.
 - **Clients' own leads and chats have no limit:** they are the client's to delete. Mailbox copies are deleted by hand.
 - Analytics for the Bytes website therefore counts chats for the last 12 months at most.
 
@@ -327,8 +329,8 @@ write, so two requests racing with one proof both passed. Now each is one row of
   mailbox waits out the 10 minutes before it can sign up again. The hourly limits (sign-ups per network, emailed
   links per mailbox) are KV counters that are read and then written, so requests arriving at the same instant can
   each pass once more than the limit allows.
-- **Kept after deletion:** deleting a client keeps both rows, for 24 months (see "Time limits" below). Releasing a used email in Manage Clients removes the
-  mailbox's row with the KV mark. No route removes a client ID's row: the ID is in install snippets that may still be
+- **Kept after deletion:** deleting a client keeps both rows, for 24 months (see "Time limits" above). Releasing a used email in Manage Clients
+  removes the mailbox's row and flags its KV mark `released`. No route removes a client ID's row: the ID is in install snippets that may still be
   on a website, so it is never handed out again. After the 24 months it is kept only as a keyed hash (`kind = 'spent'`).
   The first use copies in every client ID in `crm_settings` and
   `settings_history`.
