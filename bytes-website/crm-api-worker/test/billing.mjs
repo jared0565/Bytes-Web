@@ -479,6 +479,29 @@ ok('deleting a client cancels their subscription and closes an open payment page
 await hook('customer.subscription.deleted', { customer: c3 });
 ok('a late message does not bring them back', !planOf('missed') && !kv.has('client:missed'));
 
+// The bills of a plan go with the client. Bills for other work, and those made by hand, stay
+const owing = async (id) => { const c = await joined(id); sub(`sub_${id}`, c, 'starter'); await changed(c); S.subs.get(`sub_${id}`).status = 'past_due'; await changed(c); bill1(`in_${id}`, `sub_${id}`); return c; };
+const billOf = (id) => S.invoices.get(`in_${id}`).status, wipe = (id) => call('admin', 'DELETE', `/api/admin/clients/${id}`, { confirm: id });
+const cOwes = await owing('owes');
+bill1('in_byhand', 'sub_owes', 'open', 'manual');
+S.subs.set('sub_work', { id: 'sub_work', customer: cOwes, status: 'canceled', created: 1, metadata: {}, items: { data: [{ id: 'si_w', price: { id: 'price_w', metadata: {} } }] } });
+bill1('in_work', 'sub_work');
+S.fail = c => c.path.endsWith('/void');
+[st, j] = await wipe('owes');
+ok('if a plan bill can\'t be cancelled, nothing is deleted', st === 502 && planOf('owes') === 'starter' && !!cfgOf('owes') && /nothing was deleted/i.test(j.error), `${st} ${j.error}`);
+S.fail = c => c.path === '/invoices';
+[st] = await wipe('owes');
+ok('nor if the bills can\'t be read', st === 502 && planOf('owes') === 'starter' && !!cfgOf('owes'), st);
+S.fail = null;
+[st, j] = await wipe('owes');
+ok('a deleted client is left no plan bill to pay, and other bills stay', st === 200 && !planOf('owes') && billOf('owes') === 'void' && S.invoices.get('in_byhand').status === 'open' && S.invoices.get('in_work').status === 'open', `${st} ${[...S.invoices.values()].map(i => i.id + i.status)}`);
+S.deleted.add(await owing('owesgone'));
+S.fail = c => c.path.endsWith('/void');
+[st, j] = await wipe('owesgone');
+S.fail = null;
+ok('a bill that Stripe won\'t cancel for a customer who was deleted there does not keep the client', st === 200 && !planOf('owesgone') && !row('owesgone'), `${st} ${j.error}`);
+ok('BytesFX is told to look at it', db.prepare("SELECT body FROM billing_notices WHERE key LIKE '%bill%' AND body LIKE '%deleted%'").all().length === 1);
+
 // A payment page nobody has paid yet, and the live key gone: it can't be closed, so the client stays
 const cOpen = await joined('openpage');
 for (const [label, e] of [['no key', base], ['a practice key', { ...ON, PAYMENTS: 'test', STRIPE_SECRET_KEY: TEST_KEY }]]) {
@@ -880,12 +903,12 @@ await part('settings saved during a delete', async () => {
     ok('nor does an admin\'s, and the purchase under way gets no page', saves.every(x => x[0] === 409 && /deleted/.test(x[1].error || '')) && planOf('late2') === undefined && got === 409 && !answered.url, `${saves.map(x => x[0])} ${planOf('late2')} ${got}`);
     kv.set('client:plain', JSON.stringify({ mode: 'scripted' }));
     [st] = await call('admin', 'POST', '/api/config', { clientId: 'plain', settings: { companyName: 'Plain' } });
-    // Deleted long ago, and a chatbot made for the same id by an admin since
+    // Deleted long ago, and a chatbot was made for the same id before that was refused
     client('reused'); await remove('reused');
     db.prepare("UPDATE settings_history SET ts = ? WHERE client_id = 'reused'").run(Date.now() - DAY);
     kv.set('client:reused', JSON.stringify({ mode: 'scripted' })); kv.set('mail:reused', '{}');
-    await call('admin', 'POST', '/api/config', { clientId: 'reused', settings: { companyName: 'Again' } });
-    ok('a chatbot made for an id that was deleted long ago is still saved', cfgOf('reused')?.companyName === 'Again' && kv.has('mail:reused'), kv.get('client:reused'));
+    [st] = await call('admin', 'POST', '/api/config', { clientId: 'reused', settings: { companyName: 'Again' } });
+    ok('an id that was deleted long ago takes no new settings, and what is there stays', st === 409 && !cfgOf('reused')?.companyName && kv.has('client:reused') && kv.has('mail:reused'), `${st} ${kv.get('client:reused')}`);
     [st] = await call('admin', 'POST', '/api/config', { clientId: 'plain', settings: { companyName: 'Plain' } });
     ok('a chatbot with no plan row is still saved', st === 200 && cfgOf('plain')?.companyName === 'Plain', st);
 });

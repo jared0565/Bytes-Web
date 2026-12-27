@@ -3317,6 +3317,10 @@ function mcSeenChip(c) {
     const n = mcSeenBefore(c).length;
     return n ? ` <span class="ld-chip mc-chip-warn" title="${n} earlier account${n === 1 ? '' : 's'} had this client's website. Open the client to see which.">Website seen before</span>` : '';
 }
+// A deletion that stopped half-way (see DELETE /api/admin/clients/:id)
+function mcUnfinishedChip(c) {
+    return c.unfinished ? ' <span class="ld-chip mc-chip-warn" title="Some of their data is still here. Open the client and delete them again.">Deletion not finished</span>' : '';
+}
 function mcSeenLines(c) {
     const seen = mcSeenBefore(c);
     if (!seen.length) return '';
@@ -3414,7 +3418,7 @@ function renderClients() {
     body.innerHTML = shown.map(c => `
         <tr data-cid="${escapeHtml(c.clientId)}" tabindex="0" aria-label="Open ${escapeHtml(c.companyName || c.clientId)}">
             <td data-label="Client"><div class="mc-name">${escapeHtml(c.companyName || c.clientId)}</div><div class="mc-sub"><code>${escapeHtml(c.clientId)}</code>${c.ownerEmail ? ` · ${escapeHtml(c.ownerEmail)}` : ''}</div></td>
-            <td data-label="Plan">${mcPlanBadge(c)}${mcSeenChip(c)}</td>
+            <td data-label="Plan">${mcPlanBadge(c)}${mcUnfinishedChip(c)}${mcSeenChip(c)}</td>
             <td data-label="Bot"><span class="mc-sub">${c.hasConfig ? CB_MODE_NAMES[cbMode(c.mode)] : 'not set up'}${c.domains ? ` · ${c.domains} domain${c.domains === 1 ? '' : 's'}` : ''}</span></td>
             <td data-label="Leads 30d" class="num">${c.leads30d}<span class="mc-sub"> / ${c.leadsTotal}</span></td>
             <td data-label="Chats 30d" class="num">${c.messages30d}</td>
@@ -4116,14 +4120,21 @@ document.getElementById('mc-del-btn')?.addEventListener('click', async (e) => {
     if (!cid || document.getElementById('mc-del-confirm').value.trim() !== cid) return;
     e.target.disabled = true;
     msg.textContent = 'Deleting…';
+    let known = false; // whether the server said what happened
     try {
         const res = await apiFetch(`${API_BASE}/api/admin/clients/${encodeURIComponent(cid)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: cid }) });
         const d = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        known = res.ok || !!d.error;
+        if (d.unfinished) { msg.textContent = d.error; e.target.disabled = false; return await loadClients(true); }
+        if (!res.ok) throw new Error(d.error);
         mcbSetDirty(false);
         closeClientDrawer();
         await loadClients();
-    } catch (err) { msg.textContent = `Not deleted: ${err.message}`; e.target.disabled = false; }
+    } catch (err) {
+        msg.textContent = known ? `Not deleted: ${err.message}` : 'No clear answer came back, so this client may be deleted, or half deleted. If they are still in the list, delete them again.';
+        e.target.disabled = false;
+        if (!known) await loadClients(true);
+    }
 });
 
 // ─── Manage Clients: emails that have signed up before ────────────────────────

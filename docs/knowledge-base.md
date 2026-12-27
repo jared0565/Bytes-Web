@@ -454,8 +454,8 @@ model runs their chatbot, or what it costs, unless an admin switches that on for
 - **A failed recording never fails the save.** It is logged as `[History] Not recorded`, which reaches Workers Issues
   and the email alert.
 - **Kept 2 years.** The hourly job (minute 7) removes older rows. Deleting a client deletes its history and keeps one
-  row: the client ID, when, which admin, and `deleted`. If its history cannot be deleted, the delete fails, so the admin
-  tries again. The privacy policy (section 5) says this.
+  row: the client ID, when, which admin, and `deleted`. If its history cannot be deleted, the delete does not finish, so
+  the admin tries again. Until the delete is finished, that row's old value is `unfinished`. The privacy policy (section 5) says this.
 - **Reading it:** `GET /api/admin/clients/<id>/history` (admins only), newest first. `limit` is 1 to 500 (100 by
   default); `before=<id>` gives the next page. There is no dashboard view yet.
 - **Not recorded:** changes made outside the app (the Cloudflare dashboard, `wrangler`, the database console,
@@ -561,7 +561,9 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
   the saved settings is the plan they were last fitted to. If it isn't the plan Stripe pays for, they are fitted again.
 - An admin's plan or trial change works the same way without Stripe: it writes a new `plan_mark` in `crm_settings`, and
   settings saved with an older `planMark` are fitted again. A client with no mark is left as they are.
-- Deleting a client closes their payment pages and cancels their subscription first. If that fails, nothing is deleted.
+- Deleting a client closes their payment pages, cancels their subscription and voids their unpaid plan bills first. If that
+  fails, nothing is deleted. Bills made by hand, and bills for other work, stay. If the customer was deleted in Stripe and
+  Stripe refuses to void a bill, the delete goes on and BytesFX gets a notice.
   A payment that still arrives for a deleted client is cancelled, logged as an error and emailed to BytesFX. Refund it in
   Stripe. A delete cancels every subscription of that customer in Stripe, also one for other work.
 - If a customer is deleted in Stripe, their subscription ends there and the client moves to Free. When they next buy or open
@@ -1038,6 +1040,15 @@ the login setup page and authenticator apps. The old name was replaced on 11 Oct
   offers), the website email sender, and the status bar (reply tracking and file storage, with a warning at 8 GB).
 - **Manage Clients** (admin): plan and trial, bot mode, model and effort, services and chatbot settings, a test lead,
   and **Delete client**, which needs a typed confirmation and removes the D1 rows, R2 files and KV keys.
+  - **Order:** Stripe, the "deleted" row, files and tables, settings, the owner's data, files and tables once more, then
+    sessions and sign-in keys. The owner's two-step sign-in is not touched before the settings are gone.
+  - **If a step fails** the answer has `unfinished: true` and says whether the client still works. Deleting them again
+    finishes it. If the client no longer works, the list shows **Deletion not finished**.
+  - **Late leads and chats:** the chatbot can read a client's settings for about a minute after they were deleted. The lead
+    webhooks answer 410 for such a client and send no email, and the hourly job (minute 7) removes what came in, for 2 days.
+  - **The client ID can't be used again:** saving chatbot settings for it is refused (409). `default` and `agency_demo`
+    can't be deleted.
+  - A new table with client data must be added to `CLIENT_TABLES` in `src/index.js`.
 - **Deleting a lead, and finding a person** (`find-person.js`; `DELETE /api/leads/:id`, `POST /api/people/find`,
   `DELETE /api/chats/:id` in crm-api).
   - "Delete lead" deletes the lead's files, then in one database batch the lead, its emails and tasks, and the chat that
@@ -1162,6 +1173,7 @@ The crm-api suites, with what they cover:
 | `prop` | Proposals |
 | `files` | Attachments and completeness |
 | `delc` | Delete client |
+| `clientdel` | Delete client when a step fails: a second try finishes it, a client who is still there keeps working, late leads and chats go, the ID can't be used again |
 | `leaddel` | Deleting a lead or a chat, with the chat worker running too: what goes, what may not come back, Find a person |
 | `aicost` | What AI costs: who may read it, by month, whose cost an email is, and a deleted client's |
 | `sec` | Security |
