@@ -15,27 +15,31 @@ const OLD = new RegExp(`\\b(?:(?:changed|corrected|revised|moved|increased|raise
 const amountsIn = (text) => {
     const found = [...text.matchAll(AMOUNT)]
         .filter(([, , before, whole, , times, after]) => before || times || after || !/^20[23]\d$/.test(whole) || text.trim() === whole)
-        .map(([, less, , whole, part, times]) => ({ less: !!less, amount: Number(`${whole.replace(/\D/g, '')}.${part || 0}`) * (TIMES[/** @type {keyof typeof TIMES} */ (times)] || 1) }));
+        .map(([, less, before, whole, part, times, after]) => ({ less: !!less, money: before || after || '', amount: Number(`${whole.replace(/\D/g, '')}.${part || 0}`) * (TIMES[/** @type {keyof typeof TIMES} */ (times)] || 1) }));
     const words = text.match(IN_WORDS);
-    return words ? [...found, { less: !!words[1], amount: 1000 }] : found;
+    return words ? [...found, { less: !!words[1], money: '', amount: 1000 }] : found;
 };
 /** @param {unknown} budget */
 const read = (budget) => {
     const text = String(budget ?? '').toLowerCase().replace(/\s/g, ' ').replace(/(?:\+|\b0(?:0 ?)?)[1-9](?:[ ().-]*\d){7,}/g, ' ');
-    const now = amountsIn(text.replace(OLD, ' '));
-    return now.length ? now : amountsIn(text);
+    const now = text.replace(OLD, ' '), amounts = amountsIn(now);
+    return amounts.length ? { text: now, amounts } : { text, amounts: amountsIn(text) };
 };
+const SIGNS = { usd: '$', dollar: '$', eur: '€', gbp: '£', pound: '£' };
+/** The first currency in a text, as its sign. @param {string} text */
+const sign = (text) => { const m = text.match(/[£$€]|(?<![a-z])(?:usd|eur|gbp|dollar|pound)/)?.[0] || ''; return SIGNS[/** @type {keyof typeof SIGNS} */ (m)] || m; };
 
 /** The highest amount in a budget, in whole pounds, euros or dollars; 0 when there is none. @param {unknown} budget */
-export const budgetAmount = (budget) => Math.round(Math.max(0, ...read(budget).map(a => a.amount)));
+export const budgetAmount = (budget) => Math.round(Math.max(0, ...read(budget).amounts.map(a => a.amount)));
 
-/** The currency of a budget: '£' when none is given. @param {unknown} budget */
+/** The currency of that amount: its own, or else the first one given with it ("£800-1500"), or else '£'. @param {unknown} budget */
 export const budgetCurrency = (budget) => {
-    const m = String(budget ?? '').toLowerCase().match(/[£$€]|(?<![a-z])(?:usd|eur|gbp|dollar|pound)/);
-    return !m ? '£' : { usd: '$', dollar: '$', eur: '€', gbp: '£', pound: '£' }[m[0]] || m[0];
+    const { text, amounts } = read(budget);
+    const top = amounts.reduce((a, b) => (b.amount > a.amount ? b : a), { money: '', amount: 0 });
+    return sign(top.money) || sign(text) || '£';
 };
 
 // A budget that puts a lead in Priority: the CRM asks when the lead is made, the chat when a budget comes later
 const HIGH_BUDGET = 1000;
 /** @param {unknown} budget */
-export const highBudget = (budget) => read(budget).some(a => (a.less ? a.amount > HIGH_BUDGET : a.amount >= HIGH_BUDGET));
+export const highBudget = (budget) => read(budget).amounts.some(a => (a.less ? a.amount > HIGH_BUDGET : a.amount >= HIGH_BUDGET));

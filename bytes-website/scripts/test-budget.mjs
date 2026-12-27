@@ -36,7 +36,8 @@ test('1,000 and over is high: that puts a lead in Priority', () => {
 });
 
 test('the currency of a budget, pounds when none is given', () => {
-  for (const [text, currency] of [['£500', '£'], ['500', '£'], ['500 pounds', '£'], ['$500', '$'], ['500 USD', '$'], ['500 dollars', '$'], ['500€', '€'], ['EUR 500', '€'], ['unos 1000 euros', '€'], ['1000euros', '€'], ['', '£'], [null, '£'], ['neuron 500', '£']]) assert.equal(budgetCurrency(text), currency, JSON.stringify(text));
+  for (const [text, currency] of [['£500', '£'], ['500', '£'], ['500 pounds', '£'], ['$500', '$'], ['500 USD', '$'], ['500 dollars', '$'], ['500€', '€'], ['EUR 500', '€'], ['unos 1000 euros', '€'], ['1000euros', '€'], ['', '£'], [null, '£'], ['neuron 500', '£'],
+    ['Previously $5,000, now £500', '£'], ['$500 (changed from £5,000)', '$'], ['Previously $5,000, now 500', '£'], ['originally $5k', '$'], ['£500 or $700', '$'], ['£800-1500', '£'], ['800-1500 €', '€'], ['$800 to 1,500', '$'], ['a couple of thousand dollars', '$']]) assert.equal(budgetCurrency(text), currency, JSON.stringify(text));
 });
 
 test('a huge text is read quickly', () => {
