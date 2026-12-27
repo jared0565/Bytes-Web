@@ -737,10 +737,11 @@ const site = {
 		// Nothing goes into a lead from a chat that was deleted meanwhile
 		const changeLead = (id: number, sets: string, args: unknown[]) => env.DB.prepare(`UPDATE leads SET ${sets} WHERE id = ? AND client_id = ? AND session_id = ? AND EXISTS (SELECT 1 FROM chat_logs WHERE client_id = ? AND session_id = ?)`)
 			.bind(...args, id, clientId, sessionId, clientId, sessionId).run();
-		// What the visitor just said is on the lead before any model reads it
-		const addWords = async (id: number) => {
-			const words = ` They then wrote: "${clean(message)}"`;
-			const { meta } = await changeLead(id, `summary = CASE WHEN substr(COALESCE(summary, ''), -length(?)) = ? THEN summary ELSE substr(COALESCE(summary, '') || ?, -${SUMMARY_MAX}) END`, [words, words, words]);
+		// What the visitor just said is on the lead before any model reads it. After the chat's last message (`late`) no limit
+		// counts how much is written, so words that no longer fit are left out: they must not push out what the lead said first.
+		const addWords = async (id: number, late = false) => {
+			const words = ` They then wrote: "${clean(message)}"`, noRoom = late ? ` OR length(COALESCE(summary, '')) + length(?) > ${SUMMARY_MAX}` : '';
+			const { meta } = await changeLead(id, `summary = CASE WHEN substr(COALESCE(summary, ''), -length(?)) = ?${noRoom} THEN summary ELSE substr(COALESCE(summary, '') || ?, -${SUMMARY_MAX}) END`, [words, words, ...(late ? [words] : []), words]);
 			return meta?.changes === 0 ? null : words; // null: the lead or the chat was deleted
 		};
 		// What was learned goes into the saved lead, in one statement: another message, or an emailed reply, may change it
@@ -841,7 +842,8 @@ const site = {
 		// message: it may name somebody else by then.
 		const may = emailNow || said.length - 1 - emailAt === 2 || lastReply.startsWith(NO_ANSWER);
 
-		// 4. A chat that is over gets a fixed reply: no AI reply, and nothing logged or counted
+		// 4. A chat that is over gets a fixed reply: no AI reply, and nothing logged or counted (one more row would push the
+		// chat's first message, and an email in it, out of what loadHistory reads)
 		if (over) {
 			// except a first email, which is still a lead (never in a chat closed as spam). That one message is
 			// logged, so the chat remembers the email was given whether or not a lead was saved for it.
@@ -852,7 +854,11 @@ const site = {
 				else keepLead(ownWords(), true);
 				return reply(text);
 			}
-			if (email && !spam) return reply('Thanks for chatting! The team has your details and will reply by email.');
+			if (email && !spam) {
+				// The visitor is told that the team has it, so what they wrote goes on this chat's lead, if it has one
+				if (/[\p{L}\p{N}]/u.test(message)) ctx.waitUntil(twice(ownLead).then(l => l && twice(() => addWords(l.id, true))).catch(e => console.error('Lead Error:', e)));
+				return reply('Thanks for chatting! The team has your details and will reply by email.');
+			}
 			if (ended) return reply(CLOSED);
 			return reply(`Thanks for chatting! This chat has reached its limit. Leave your email here and the team will reply, or use ${form}`);
 		}

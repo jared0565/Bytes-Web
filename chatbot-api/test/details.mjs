@@ -9,8 +9,9 @@ const db = new DatabaseSync(':memory:');
 db.exec(`CREATE TABLE leads (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, status TEXT DEFAULT 'new', timestamp INTEGER, pipeline_stage TEXT DEFAULT 'lead');
 CREATE TABLE chat_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, user_message TEXT, bot_response TEXT, timestamp INTEGER);`);
 let fault = null; // a statement that fails once
+let mode = 'ai';
 const prep = (sql) => { let a = []; const up = () => { if (fault?.test(sql)) { fault = null; throw new Error('D1_ERROR: Network connection lost.'); } }; const o = { bind: (...x) => { a = x; return o; }, all: async () => { up(); return { results: db.prepare(sql).all(...a) }; }, first: async () => { up(); return db.prepare(sql).get(...a) ?? null; }, run: async () => { up(); const r = db.prepare(sql).run(...a); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } }; return o; };
-const env = { GEMINI_API_KEY: 't', ADMIN_API_KEY: 'k', WEBHOOK_SECRET: 's', DB: { prepare: prep }, CLIENT_SETTINGS: { get: async (k) => (k === 'client:default' ? '{"mode":"ai"}' : null), put: async () => {} } };
+const env = { GEMINI_API_KEY: 't', ADMIN_API_KEY: 'k', WEBHOOK_SECRET: 's', DB: { prepare: prep }, CLIENT_SETTINGS: { get: async (k) => (k === 'client:default' ? JSON.stringify({ mode }) : null), put: async () => {} } };
 
 let reads, told, gates, reader, brain, hold;
 const perfect = (t) => {
@@ -79,6 +80,28 @@ for (const first of ['A', 'B']) { // the next message is sent before the reply t
   g[first].open(); await (first === 'A' ? a : b); await tick(); g[first === 'A' ? 'B' : 'A'].open(); await Promise.all([a, b]); await settle(); ok(`two messages at once, ${first === 'A' ? 'first' : 'second'} one answered first: nothing is lost`, /2000/.test(lead(c).budget) && /2000/.test(lead(c).summary) && lead(c).pipeline_stage === 'priority', lead(c)); }
 { const g = gate(); c = start({ hold: (m) => (/March/.test(m) ? g.p : null), brain: (m) => (/casino/.test(m) ? '[spam]\nNo.' : 'Noted.') }); await say(c, c.me, SITE, '900 pounds'); const a = post(c, 'by March'); await tick(); await post(c, 'casino casino, budget 1500 pounds'); await tick(); g.open(); await a; await settle(); ok('spam sent before the reply to the last message is not read', lead(c).budget === '900 pounds' && lead(c).pipeline_stage === 'lead' && /March/.test(lead(c).summary) && !/casino/.test(lead(c).summary), lead(c)); }
 c = start(SAYS({ 1: { budget: '900' }, 2: { budget: '2000' } })); await say(c, c.me); db.prepare('UPDATE leads SET last_reply_at = ? WHERE session_id = ?').run(Date.now(), c.id); await say(c, 'make it 2000'); ok('a budget from the chat that is not saved as the budget, as they replied by email, is in the summary', lead(c).budget === '900' && lead(c).summary === 'Read 2. Budget given in the chat: 2000', lead(c));
+
+// ─── After the last message ───────────────────────────────────────────────────
+// A chat that is over still tells a visitor who gave their email that the team has their details. What they write then is
+// not logged and no AI reads it, so the lead is the only place it can be.
+const DETAILS = 'Thanks for chatting! The team has your details and will reply by email.';
+const rowsOf = (c) => db.prepare('SELECT COUNT(*) AS n FROM chat_logs WHERE session_id = ?').get(c.id).n;
+const fill = async (c, from = 2) => { for (let i = from; i <= 10; i++) await say(c, `point ${i} about the site`); };
+c = start(); await say(c, `${c.me} ${SITE}`); await fill(c); { const had = lead(c).summary, n = reads, texts = [];
+  for (const m of ['my budget is now £5,000', '07700 900123', '👍']) { texts.push((await post(c, m)).response); await settle(); } L = lead(c);
+  ok('what is written after the last message of a chat is on the lead', L.summary === `${had} They then wrote: "my budget is now £5,000" They then wrote: "07700 900123"`, L);
+  ok('the visitor is told the same as before, and nothing is logged, read or announced', texts.every((t) => t === DETAILS) && rowsOf(c) === 10 && reads === n && told.length === 1, [texts, rowsOf(c), reads - n, told]);
+  for (let i = 0; i < 40; i++) await say(c, `${i} `.padEnd(500, 'z')); L = lead(c); ok('however much is written, what the lead said before stays', L.summary.startsWith(`${had} They then wrote: "my budget`) && L.summary.length <= 6000 && L.summary.length > 5000, [L.summary.length, L.summary.slice(0, 200)]); }
+c = start({ brain: (m) => (/weather/.test(m) ? '[offtopic]\nNo.' : 'Noted.') }); await say(c, `${c.me} ${SITE}`, 'the weather?', 'the weather again?'); { const t = (await post(c, 'sorry, call me on 07700 900123')).response; await settle(); ok('the same in a chat that was closed as off-topic', t === DETAILS && /They then wrote: "sorry, call me on 07700 900123"$/.test(lead(c).summary) && rowsOf(c) === 3, [t, lead(c)]); }
+mode = 'scripted'; c = start(); await say(c, 'a new website for my shop', c.me, 'by March', '900'); await fill(c, 5); await say(c, 'and a blog please'); ok('and for a scripted bot', rowsOf(c) === 10 && lead(c).budget === '900' && /They then wrote: "and a blog please"$/.test(lead(c).summary), [rowsOf(c), lead(c)]); mode = 'ai';
+{ const g = gate(); c = start({ gates: { 10: g } }); await say(c, `${c.me} ${SITE}`); for (let i = 2; i < 10; i++) await say(c, `point ${i}`); await post(c, 'about 1500 pounds'); await tick(); await post(c, 'and call me after 5'); await tick(); g.open(); await settle(); L = lead(c);
+  ok('written while the last message is still being read, it is kept', L.budget === 'about 1500 pounds' && /^Wants: .* They then wrote: "and call me after 5"$/.test(L.summary), L); }
+for (const [what, re] of [['looking for the lead', /SELECT id FROM leads/], ['adding the words', /UPDATE leads SET summary/]]) { c = start(); await say(c, `${c.me} ${SITE}`); await fill(c); fault = re; await say(c, 'my number is 07700 900123'); ok(`the database fails once while ${what}: late words are kept`, fault === null && /900123"$/.test(lead(c).summary), [String(fault), lead(c)]); }
+// Nothing may be added where there is no lead of this chat, or where it was deleted
+c = start({ brain: (m) => (/casino/.test(m) ? '[spam]\nNo.' : 'Noted.') }); await say(c, `${c.me} ${SITE}`, 'casino casino'); { const had = lead(c).summary; await say(c, 'more casino'); ok('nothing from a chat closed as spam', lead(c).summary === had, lead(c)); }
+{ const ip = '203.0.113.9'; for (let i = 0; i < 3; i++) { seq++; c = start({ ip }); await say(c, c.me); } seq++; c = start({ ip }); await say(c, c.me); await fill(c); const all = db.prepare('SELECT COUNT(*) AS n, SUM(length(summary)) AS s FROM leads').get(), t = (await post(c, 'my budget is £5,000')).response; await settle(); const now = db.prepare('SELECT COUNT(*) AS n, SUM(length(summary)) AS s FROM leads').get();
+  ok('a chat with no lead gets none, changes no other lead, and is told the same', lead(c).none === 0 && t === DETAILS && !told.length && all.n === now.n && all.s === now.s, [t, all, now]); }
+c = start(); await say(c, `${c.me} ${SITE}`); await fill(c); db.prepare('DELETE FROM leads WHERE session_id = ?').run(c.id); await say(c, 'my budget is £5,000'); ok('a lead that was deleted stays deleted', lead(c).none === 0, lead(c));
 
 // ─── The visitor leaves before the reply ──────────────────────────────────────
 // Cloudflare stops a request whose visitor has gone, except for what was given to waitUntil. So nothing here waits for the
