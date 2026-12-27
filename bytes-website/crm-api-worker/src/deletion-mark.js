@@ -33,14 +33,14 @@ export const plainAddresses = (text) => String(text ?? '').replace(/(?<=[a-zA-Z0
 const TIMES = { hundred: 100, k: 1e3, thousand: 1e3, grand: 1e3, mil: 1e3, m: 1e6, million: 1e6 };
 const LESS = '(\\b(?:under|below|less than) |< ?)?(?:about |around )?', MONEY = '£|\\$|€|gbp|eur|usd';
 const AMOUNT = new RegExp(`${LESS}(?:(${MONEY}) ?|(?<![a-z\\d]|\\d[.,]))(\\d{1,3}(?:[,. ]\\d{3})+(?!\\d)|\\d+)(?:[.,](\\d{1,2})(?!\\d))?(?: ?(${Object.keys(TIMES).join('|')})\\b)?( ?(?:${MONEY}|pounds?|euros?|dollars?))?`, 'g');
-const IN_WORDS = new RegExp(`${LESS}(?:an? )?\\b(?:thousands?|grand|mil|million)\\b`); // "a couple of thousand": that much at least
+const IN_WORDS = new RegExp(`${LESS}(?:an? )?(?<!\\d ?)\\b(?:thousands?|grand|mil|million)\\b`); // "a couple of thousand": that much at least
 /** @param {unknown} budget */
 export const budgetAmount = (budget) => {
     const text = String(budget ?? '').toLowerCase().replace(/\s/g, ' ').replace(/(?:\+|\b0(?:0 ?)?)[1-9](?:[ ().-]*\d){7,}/g, ' ');
     const amounts = [...text.matchAll(AMOUNT)].map(([, less, before, whole, part, times, after]) => !before && !times && !after && /^20[23]\d$/.test(whole) ? 0
         : Number(`${whole.replace(/\D/g, '')}.${part || 0}`) * (TIMES[/** @type {keyof typeof TIMES} */ (times)] || 1) - (less ? 1 : 0));
-    const words = amounts.length ? null : text.match(IN_WORDS);
-    return words ? (words[1] ? 999 : 1000) : Math.max(0, ...amounts);
+    const words = text.match(IN_WORDS);
+    return Math.max(0, ...amounts, words ? (words[1] ? 999 : 1000) : 0);
 };
 // A budget that puts a lead in Priority: the CRM asks when the lead is made, the chat when a budget comes later
 const HIGH_BUDGET = 1000;
