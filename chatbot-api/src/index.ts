@@ -355,6 +355,7 @@ const UNKNOWN = 'Not yet specified';
 // How every reply starts when no AI model answers, and how a lead's summary starts when no AI has read the chat
 const NO_ANSWER = "I can't answer right now";
 const OWN_WORDS = "In the visitor's words: ";
+const LATE_WORDS = ' After the chat ended they wrote: "'; // no single quote in it: it is written into SQL
 const SUMMARY_MAX = 6000; // room for every message a visitor can send in one chat
 const emailIn = (text: string, emailRegex: RegExp) => { const m = text.match(emailRegex)?.[0] || ''; return m && !placeholderEmail(m) ? m : ''; };
 // The email a chat has given: the latest real one the visitor typed
@@ -740,14 +741,15 @@ const site = {
 		// What the visitor just said is on the lead before any model reads it. After the chat's last message (`late`) no limit
 		// counts how much is written, so words that no longer fit are left out: they must not push out what the lead said first.
 		const addWords = async (id: number, late = false) => {
-			const words = ` They then wrote: "${clean(message)}"`, noRoom = late ? ` OR length(COALESCE(summary, '')) + length(?) > ${SUMMARY_MAX}` : '';
+			const words = `${late ? LATE_WORDS : ' They then wrote: "'}${clean(message)}"`, noRoom = late ? ` OR length(COALESCE(summary, '')) + length(?) > ${SUMMARY_MAX}` : '';
 			const { meta } = await changeLead(id, `summary = CASE WHEN substr(COALESCE(summary, ''), -length(?)) = ?${noRoom} THEN summary ELSE substr(COALESCE(summary, '') || ?, -${SUMMARY_MAX}) END`, [words, words, ...(late ? [words] : []), words]);
 			return meta?.changes === 0 ? null : words; // null: the lead or the chat was deleted
 		};
 		// What was learned goes into the saved lead, in one statement: another message, or an emailed reply, may change it
 		// meanwhile. A value already known is never replaced by an empty one, and the email never changes. When a later
 		// look at the chat (`seen`) has been saved, this only fills in what is still empty. `words` are the visitor's own words
-		// that the summary takes the place of; what was added after them stays.
+		// that the summary takes the place of; what was added after them stays. So does what was written after the chat ended:
+		// it is not logged, so no summary has it.
 		const updateLead = async (id: number, lead: Lead, words = '', seen = arrived) => {
 			const sets: string[] = [], args: unknown[] = [], set = (sql: string, ...a: unknown[]) => { sets.push(sql); args.push(...a); };
 			const empty = (column: string) => `COALESCE(${column}, '') IN ('', '${UNKNOWN}')`, latest = 'COALESCE(details_at, 0) <= ?';
@@ -761,13 +763,14 @@ const site = {
 			}
 			const summary = clip(lead.summary, 700), chat = [clientId, sessionId, seen - SESSION_TTL_MS];
 			const extra = blank(lead.budget) || summary.toLowerCase().includes(clip(lead.budget, 80).toLowerCase()) ? '' : ` Budget given in the chat: ${clip(lead.budget, 80)}`;
-			const read = "? || CASE WHEN last_reply_at IS NULL THEN '' ELSE ? END";
+			const read = "? || CASE WHEN last_reply_at IS NULL THEN '' ELSE ? END", late = `instr(COALESCE(summary, ''), '${LATE_WORDS}')`;
+			const lateWords = `CASE WHEN ${late} > 0 THEN substr(summary, ${late}) ELSE '' END`;
 			if (blank(summary)) { /* the words stay */ }
-			else if (!words) set(`summary = CASE WHEN COALESCE(summary, '') = '' OR ${latest} THEN ? ELSE summary END`, seen, summary);
+			else if (!words) set(`summary = CASE WHEN COALESCE(summary, '') = '' OR ${latest} THEN ? || ${lateWords} ELSE summary END`, seen, summary);
 			// A chat that began before what a model is shown (SESSION_TTL_MS): what the lead says of that part stays
 			else set(`summary = CASE WHEN NOT ${latest} OR (instr(COALESCE(summary, ''), ?) <> 1 AND EXISTS (SELECT 1 FROM chat_logs WHERE client_id = ? AND session_id = ? AND timestamp <= ?)) THEN summary`
-				+ ` WHEN substr(summary, -length(?)) <> ? AND instr(summary, ?) > 0 THEN ${read} || substr(summary, instr(summary, ?) + length(?)) ELSE ${read} END`,
-				seen, words, ...chat, words, words, words, summary, extra, words, words, summary, extra);
+				+ ` WHEN substr(summary, -length(?)) <> ? AND instr(summary, ?) > 0 AND NOT ${late} BETWEEN 1 AND instr(summary, ?) THEN ${read} || substr(summary, instr(summary, ?) + length(?)) ELSE ${read} || ${lateWords} END`,
+				seen, words, ...chat, words, words, words, words, summary, extra, words, words, summary, extra);
 			if (sets.length) { set('details_at = MAX(COALESCE(details_at, 0), ?)', seen); await changeLead(id, sets.join(', '), args); }
 		};
 		const ownDomains = (clientId === HOUSE_CLIENT ? ['bytesfx.com'] : Array.isArray(clientConfig?.allowedDomains) ? clientConfig.allowedDomains : []).map(d => String(d).toLowerCase().replace(/^(\*|www)\./, ''));

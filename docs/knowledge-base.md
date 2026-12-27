@@ -592,8 +592,8 @@ All three per-visitor limits count the network, so changing address inside one I
 Fixed replies (over a limit, chat closed, AI unavailable) are not written to `chat_logs`, so they do not use up the
 daily allowance. The one exception is a first email typed after the 10-message limit: that message is logged and the
 lead is saved. A visitor who gave an email and writes on in a chat that is over is told that the team has their details,
-so their words are added to that chat's lead ("They then wrote: ..."), while there is room in its summary (6,000
-characters). They are not logged: one more row would push the chat's first message out of what the bot reads. No AI reads
+so their words are added to that chat's lead ("After the chat ended they wrote: ..."), while there is room in its summary
+(6,000 characters), and an update of the lead that is still on its way keeps them. They are not logged: one more row would push the chat's first message out of what the bot reads. No AI reads
 them, so a budget written then is in the summary only. Nothing is added from a chat closed as spam, or when the chat has
 no lead of its own (a returning customer, or a lead over the limit).
 
