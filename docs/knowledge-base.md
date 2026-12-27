@@ -301,6 +301,20 @@ never committed. Neither worker has one today.
 So the migrations alone do not give the live schema. A fresh database matches production only after both workers have
 run.
 
+**Time limits (since 27 December 2026).** Two jobs in crm-api run once a day, at 03:07 UTC. The `limits` suite tests them.
+
+- **BytesFX's own chats** (`default`, `agency_demo`): a whole chat goes 12 months after its last message.
+- **BytesFX's own leads:** a lead goes 24 months after the last contact, with its emails and files. Contact is the enquiry, a
+  reply, an email either way or the chat, not a change in the dashboard. Won leads stay. The chat goes first, or is
+  deleted by hand, so the lead keeps the date of its last message (`leads.last_chat_at`). A returning customer's new chat
+  sets it too.
+- **A deleted account:** 24 months after the deletion its user row, two-step row, websites, used-email mark, claims and the
+  `deleted` line in `settings_history` go. That line dates the deletion, so it goes last, and the hourly history job leaves
+  it alone. Releasing a used email flags its mark `released` instead of removing it, because the mark alone links the user row
+  to the deleted client. A deletion that never finished, a client made again, and an address with another chatbot are not touched.
+- **Clients' own leads and chats have no limit:** they are the client's to delete. Mailbox copies are deleted by hand.
+- Analytics for the Bytes website therefore counts chats for the last 12 months at most.
+
 **Sign-up claims (since December 2026).** `/api/register` used to check the mailbox and the client ID in KV and then
 write, so two requests racing with one proof both passed. Now each is one row of `signup_claims`, whose key
 (`kind`, `value`) is unique, and the database lets exactly one request insert it.
@@ -315,11 +329,12 @@ write, so two requests racing with one proof both passed. Now each is one row of
   mailbox waits out the 10 minutes before it can sign up again. The hourly limits (sign-ups per network, emailed
   links per mailbox) are KV counters that are read and then written, so requests arriving at the same instant can
   each pass once more than the limit allows.
-- **Kept after deletion:** deleting a client keeps both rows. Releasing a used email in Manage Clients removes the
-  mailbox's row with the KV mark. No route removes a client ID's row: the ID is in install snippets that may still be
-  on a website, so it is never handed out again. The first use copies in every client ID in `crm_settings` and
+- **Kept after deletion:** deleting a client keeps both rows, for 24 months (see "Time limits" above). Releasing a used email in Manage Clients
+  removes the mailbox's row and flags its KV mark `released`. No route removes a client ID's row: the ID is in install snippets that may still be
+  on a website, so it is never handed out again. After the 24 months it is kept only as a keyed hash (`kind = 'spent'`).
+  The first use copies in every client ID in `crm_settings` and
   `settings_history`.
-- **If `JWT_SECRET` changes,** the mailbox rows no longer match. The KV mark `email_used:<address>` is still checked
+- **If `JWT_SECRET` changes,** the mailbox rows and the `spent` client IDs no longer match. The KV mark `email_used:<address>` is still checked
   first, so a used mailbox stays refused.
 - **The KV checks stay** (`email_client:`, `email_used:`), for accounts made before the table.
 - **Websites are flagged, not refused.** `website_trials` gets a row (`domain`, `client_id`, `at`) for each website a
@@ -455,7 +470,8 @@ model runs their chatbot, or what it costs, unless an admin switches that on for
   setting, and is not recorded.
 - **A failed recording never fails the save.** It is logged as `[History] Not recorded`, which reaches Workers Issues
   and the email alert.
-- **Kept 2 years.** The hourly job (minute 7) removes older rows. Deleting a client deletes its history and keeps one
+- **Kept 2 years.** The hourly job (minute 7) removes older rows, except the one that says a client was deleted (see
+  "Time limits"). Deleting a client deletes its history and keeps one
   row: the client ID, when, which admin, and `deleted`. If its history cannot be deleted, the delete does not finish, so
   the admin tries again. Until the delete is finished, that row's old value is `unfinished`. The privacy policy (section 5) says this.
 - **Reading it:** `GET /api/admin/clients/<id>/history` (admins only), newest first. `limit` is 1 to 500 (100 by
@@ -1207,6 +1223,7 @@ The crm-api suites, with what they cover:
 | `site` | Signup website, the "used on a website that is not on your list" alert, and a new client's alerts going to their sign-up email |
 | `brand` | The BytesFX name in emails and code, and the one-off data fix |
 | `seq` | Follow-up emails that are not AI-written |
+| `limits` | How long own leads, own chats and a deleted account's details are kept |
 | `frame` | Framework campaigns: Proof and offers settings, campaign emails, proposal blocks, follow-ups after a proposal |
 | `pv` | Page views from the website |
 | `greet` | How emails greet a lead, with and without a name |

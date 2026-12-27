@@ -6,7 +6,7 @@
 // halfway left a client with no owner. Now the mailbox and the client ID are each claimed by one
 // conditional insert in the database before anything else is written:
 //   - the second of two racing sign-ups is refused;
-//   - a client ID is held for good, deleted or not;
+//   - a client ID is held for good, deleted or not (scrambled from 24 months after the deletion: limits.mjs);
 //   - a claim not finished within 10 minutes (a crash) can be taken over, so nobody is locked out;
 //   - a sign-up that fails undoes only what it made.
 import { DatabaseSync } from 'node:sqlite';
