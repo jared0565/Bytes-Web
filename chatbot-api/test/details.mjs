@@ -58,6 +58,21 @@ c = start(SAYS({ 2: { budget: 'about 1500' }, 3: { budget: 'about 1500' }, 4: { 
 c = start(SAYS({ 1: { name: 'Kim' }, 2: { name: 'Bob', budget: 'about 1500' } })); await say(c, c.me); db.prepare("UPDATE leads SET pipeline_stage = 'won' WHERE session_id = ?").run(c.id); await say(c, 'Bob says about 1500'); ok('a name already known stays, and so does the stage of a lead that was moved on', lead(c).name === 'Kim' && lead(c).pipeline_stage === 'won' && lead(c).budget === 'about 1500', lead(c));
 c = start(SAYS({ 2: { budget: 'about 1500' } })); await say(c, c.me); db.prepare('UPDATE leads SET budget = NULL, pipeline_stage = NULL, summary = NULL, service = NULL WHERE session_id = ?').run(c.id); await say(c, 'about 1500'); ok('a lead with empty columns is filled in', lead(c).budget === 'about 1500' && lead(c).pipeline_stage === 'priority' && lead(c).summary === 'Read 2.', lead(c));
 
+// ─── What they need, when it is long ─────────────────────────────────────────
+// The lead keeps 120 characters of it, and it is read in emails, proposals and the dashboard: it must not stop in mid sentence
+const need = async (text) => { c = start(SAYS({ 1: { need: text } })); await say(c, c.me); return lead(c).service; };
+const LONG = 'A new website for a small bakery showing cakes and opening hours; asked about photo help, online cake ordering';
+for (const [what, text, kept] of [
+  ['ends at the last whole phrase', `${LONG}, and working with shops outside London`, LONG],
+  ['of 120 characters stays whole', `${LONG}, `.padEnd(120, 'x'), `${LONG}, `.padEnd(120, 'x')],
+  ['is not cut inside a price', `${'A shop that sells handmade wooden furniture and garden tables to hotels and restaurants with a total price of '}£10,500,000 a year`, 'A shop that sells handmade wooden furniture and garden tables to hotels and restaurants with a total price'],
+  ['with only an early comma keeps more than that', 'Hi, we would like a completely new website for our family bakery in the old town that shows all of our cakes and the opening hours', 'Hi, we would like a completely new website for our family bakery in the old town that shows all of our cakes'],
+  ['keeps a word that ends at character 120', `${'word '.repeat(23)}words more`, `${'word '.repeat(23)}words`],
+  ['without spaces is cut at 120', 'x'.repeat(200), 'x'.repeat(120)],
+]) { const got = await need(text); ok(`a need that ${what}`.replace('that of', 'of').replace('that with', 'with'), got === kept, got); }
+c = start(SAYS({ 2: { need: `${LONG}, and working with shops outside London` } })); await say(c, c.me, 'and more'); ok('the same when a later message is read', lead(c).service === LONG, lead(c));
+mode = 'scripted'; c = start(); await say(c, 'we bake cakes for weddings and birthdays in a small town by the sea, people phone us all day long about prices, which takes far too much time', c.me); ok('and for a scripted bot', lead(c).service === 'we bake cakes for weddings and birthdays in a small town by the sea, people phone us all day long about prices', lead(c)); mode = 'ai';
+
 // ─── Two at once ──────────────────────────────────────────────────────────────
 { const g = gate(); c = start({ gates: { 3: g } }); await say(c, c.me, SITE); await post(c, 'by March'); await tick(); await post(c, 'about 500 pounds'); await tick(); const mid = lead(c).budget; g.open(); await settle(); L = lead(c);
   ok('a slow, older read does not write over a newer one', mid === 'about 500 pounds' && L.budget === mid && /500/.test(L.summary), [mid, L]); }
