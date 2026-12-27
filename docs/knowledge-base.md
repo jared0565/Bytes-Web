@@ -588,7 +588,9 @@ show or use it. New code that should know of locked leads has to read that table
   it holds the visitor's own words.
 - **They open** (`openLocked`) when the plan has no lead limits: when the client loads their leads, and every hour. They keep
   the time they came in and get no automatic email, as the visitor may have written weeks ago. Their address was never
-  confirmed, so the follow-up that starts by itself never does. The client can write to them or make a campaign.
+  confirmed, and campaigns need that, so the lead's details offer "Send confirmation email"
+  (`POST /api/leads/:id/confirm-email`). If the same address has made a normal lead within 30 days by then, no second lead is
+  made: what the locked one says is added to its summary ("Earlier enquiry (date): ...").
 - **The client is told** by a note on the Leads page (`GET /api/leads/locked`, `locked-leads.js`), and by an email from the
   website's own sender to their sign-in address, at most once in 7 days (`tellLocked`), with nothing about the visitor in it.
 - **The chat is not locked:** Chat Logs show it as they show every chat, with what the visitor typed.

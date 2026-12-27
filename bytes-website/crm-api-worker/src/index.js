@@ -3604,19 +3604,24 @@ async function lockLead(env, clientId, leadId) {
 const NOT_SAID = 'Not yet specified'; // chatbot-api's word for what the visitor has not said
 
 // Once the plan has no lead limits. They keep the time they came in, and get no automatic email: the visitor may have
-// written weeks ago, so whether to write is for the business to decide.
+// written weeks ago, so whether to write is for the business to decide (POST /api/leads/:id/confirm-email).
+// One address makes one lead in 30 days, as in a chat: when there is a normal lead by now, what the locked one says is added to it.
 async function openLocked(env, clientId) {
     await ensureSales(env);
     const some = await env.DB.prepare('SELECT 1 AS n FROM locked_leads WHERE client_id = ? LIMIT 1').bind(clientId).first();
     if (!some) return;
     const ent = entitlements(await getPlanStatus(env, clientId));
     if (hasLeadLimits(ent)) return;
-    const { results } = await env.DB.prepare('SELECT id, budget FROM locked_leads WHERE client_id = ? ORDER BY id').bind(clientId).all();
-    for (let i = 0; i < results.length; i += 40) await env.DB.batch(results.slice(i, i + 40).flatMap(({ id, budget }) => [
-        // Not when the chat has made a normal lead meanwhile. Opened twice at the same moment, the second finds nothing here
+    const { results } = await env.DB.prepare('SELECT id, budget, summary, timestamp FROM locked_leads WHERE client_id = ? ORDER BY id').bind(clientId).all();
+    const sameAddress = `l.client_id = k.client_id AND lower(l.email) = lower(k.email) AND ABS(l.timestamp - k.timestamp) < ${30 * 86400000}`;
+    const earlier = (k) => ` Earlier enquiry (${new Date(k.timestamp).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}): ${k.summary || 'see Chat Logs'}`;
+    // Opened twice at the same moment, the second finds nothing here
+    for (let i = 0; i < results.length; i += 30) await env.DB.batch(results.slice(i, i + 30).flatMap(({ id, budget, ...k }) => [
+        env.DB.prepare(`UPDATE leads SET summary = substr(COALESCE(summary, '') || ?, 1, 6000) WHERE id = (SELECT l.id FROM leads l, locked_leads k WHERE k.id = ?
+            AND ${sameAddress} AND l.session_id IS NOT k.session_id ORDER BY l.timestamp DESC LIMIT 1)`).bind(earlier(k), id),
         env.DB.prepare(`INSERT INTO leads (client_id, session_id, name, email, service, budget, summary, timestamp, pipeline_stage, is_verified)
             SELECT client_id, session_id, name, email, service, budget, summary, timestamp, ?, 0 FROM locked_leads k WHERE id = ?
-                AND NOT EXISTS (SELECT 1 FROM leads l WHERE l.client_id = k.client_id AND l.session_id = k.session_id)`).bind(highBudget(budget) ? 'priority' : 'lead', id),
+                AND NOT EXISTS (SELECT 1 FROM leads l WHERE (l.client_id = k.client_id AND l.session_id = k.session_id) OR (${sameAddress}))`).bind(highBudget(budget) ? 'priority' : 'lead', id),
         env.DB.prepare('DELETE FROM locked_leads WHERE id = ?').bind(id),
     ]));
     console.log(`[Locked leads] ${results.length} opened for ${clientId}`);
@@ -6596,6 +6601,29 @@ app.post('/api/leads/:id/outcome', requireAuth, async (c) => {
         await cancelAutomation(c.env, id);
     }
     return c.json({ success: true });
+});
+
+// Asks a lead to confirm the address, when no confirmation email was ever sent: a locked lead that has opened. Campaigns
+// need a confirmed address. The token is written first, so two presses send one email, and taken back if the send fails.
+app.post('/api/leads/:id/confirm-email', requireAuth, async (c) => {
+    const id = parseInt(c.req.param('id'), 10);
+    if (!id || !await accessibleLead(c, id)) return c.json({ error: 'Lead not found' }, 404);
+    await ensureSales(c.env);
+    const lead = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(id).first();
+    if (!lead?.email) return c.json({ error: 'Lead not found' }, 404);
+    if (lead.is_verified) return c.json({ error: 'This address is confirmed already.' }, 409);
+    if (lead.unsubscribed) return c.json({ error: 'This lead unsubscribed from emails.' }, 409);
+    if (lead.outcome) return c.json({ error: 'This lead is closed.' }, 409);
+    const mail = await getMailSettings(c.env, lead.client_id);
+    if (mailNotReady(mail)) return c.json({ error: 'Connect your email sender first (Chatbot, Email Sender).' }, 409);
+    const token = crypto.randomUUID();
+    const mine = await c.env.DB.prepare('UPDATE leads SET verification_token = ?, updated_at = ? WHERE id = ? AND verification_token IS NULL AND COALESCE(is_verified, 0) = 0').bind(token, Date.now(), id).run();
+    if (!mine.meta?.changes) return c.json({ error: 'The confirmation email was sent already.' }, 409);
+    const { subject, html } = verificationEmail(c.env, lead.name, token, false);
+    const r = await sendMail(mail, lead.email, subject, html).catch(err => ({ ok: false, error: err?.message }));
+    if (r.ok) return c.json({ success: true });
+    await c.env.DB.prepare('UPDATE leads SET verification_token = NULL WHERE id = ? AND verification_token = ?').bind(id, token).run();
+    return c.json({ error: r.error || 'Could not send.' }, 502);
 });
 
 // Manual "they replied" (e.g. by phone, or before reply tracking is set up): stops automatic emails

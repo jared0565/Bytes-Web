@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { lockedText, makeLockedNote } from '../public/dashboard/locked-leads.js';
+import { emailStatus, lockedText, makeLockedNote } from '../public/dashboard/locked-leads.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dash = (f) => readFileSync(join(here, '..', 'public', 'dashboard', f), 'utf8');
@@ -56,6 +56,15 @@ test('its buttons lead to the plans and to the chats; admins are not asked about
   assert.deepEqual(t.went, ['plans', 'logs']);
   const a = page({ admin: true }); await a.note.load();
   assert.equal(a.calls.length, 0); assert.equal(a.el.hidden, true);
+});
+
+test('the email status of a lead: asked to confirm, or not asked yet', () => {
+  const l = { id: 4, email: 'ann@clinic.org', is_verified: 0, verification_token: null };
+  assert.equal(emailStatus({ ...l, is_verified: 1 }), '✓ Verified');
+  assert.match(emailStatus({ ...l, verification_token: 't' }), /haven't clicked the link/); assert.doesNotMatch(emailStatus({ ...l, verification_token: 't' }), /button/);
+  assert.match(emailStatus(l), /haven't been asked to confirm it\. <button type="button" class="cl-btn" data-d-confirm>Send confirmation email<\/button>/);
+  for (const no of [{ email: '' }, { outcome: 'won' }, { unsubscribed: 1 }]) assert.doesNotMatch(emailStatus({ ...l, ...no }), /button/);
+  const main = dash('main.js'); assert.match(main, /row\('Email status', emailStatus\(l\)\)/); assert.match(main, /\[data-d-confirm\][\s\S]{0,250}\/confirm-email/);
 });
 
 test('the page has it, and looks only after the leads have loaded', () => {

@@ -113,6 +113,34 @@ for (const mode of ['scripted', 'ai']) {
   const a = await free(); await a.enquire(); await a.api('GET', '/api/leads', undefined, admin);
   ok("BytesFX looking at the leads doesn't open a Free client's", a.locked().length === 1 && !a.open().length);
 }
+// ── The same person has a normal lead by the time theirs opens ──
+{
+  const w = await free(), c = await w.enquire(); await w.say(c, 'next month would suit'); await w.settle(); w.plan('pro'); await w.enquire(ME, { ip: '9.9.9.9' }); w.sent.length = 0;
+  const before = w.open(), list = (await w.api('GET', '/api/leads')).body.filter(l => l.email === ANN), [l] = list;
+  ok('one lead for one address, not two', before.length === 1 && list.length === 1 && l.id === before[0].id && !w.locked().length, list);
+  ok('what the locked one held is in it, after its own words', l.summary.startsWith(before[0].summary) && /Earlier enquiry \(25 Dec 2026\): .*next month/.test(l.summary), l.summary);
+  await Promise.all([w.api('GET', '/api/leads'), w.hourly()]); ok('and is added once', w.open()[0].summary === l.summary);
+  const x = await free(); await x.enquire(); x.lead(900, { email: ANN.toUpperCase(), timestamp: Date.now() - 31 * DAY }); x.plan('pro'); await x.api('GET', '/api/leads');
+  ok('an enquiry more than 30 days apart stays one of its own', x.q('SELECT 1 FROM leads WHERE lower(email) = ?', ANN).length === 2 && !x.locked().length);
+  const s = await free(); await s.enquire(); s.lead(900, { email: ANN, client_id: 'other' }); s.plan('pro'); await s.api('GET', '/api/leads');
+  ok("another client's lead with the address is left alone", s.open().length === 2 && !s.one('SELECT summary FROM leads WHERE id = 900').summary, s.open());
+}
+// ── Asking an opened lead to confirm the address ──
+{
+  const w = await free(); await w.enquire(); w.plan('pro'); await w.api('GET', '/api/leads'); w.sent.length = 0; const id = w.open()[0].id, ask = (who) => w.api('POST', `/api/leads/${id}/confirm-email`, {}, who);
+  ok('another client cannot', (await ask({ role: 'client', clientId: 'other' })).status === 404 && !w.sent.length);
+  w.mailDown = true; let r = await ask(); w.mailDown = false;
+  ok('a failed email is said to have failed, and can be sent again', r.status === 502 && !w.open()[0].verification_token, r); w.sent.length = 0;
+  const both = await Promise.all([ask(), ask()]), [m] = w.sent;
+  ok('the client can send the confirmation email, once', w.mails(ANN) === 1 && both.map(x => x.status).sort().join() === '200,409' && /confirm/i.test(m.subject), [both, w.sent]);
+  const token = w.open()[0].verification_token; ok('its link is the lead\'s own', !!token && m.html.includes(token));
+  await w.crm.default.fetch(new Request('http://x/api/verify-email', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `token=${token}` }), w.env, w.ctx); await w.settle();
+  ok('and it confirms the address, which campaigns need', w.open()[0].is_verified === 1); w.sent.length = 0;
+  ok('a confirmed address is not asked again', (await ask()).status === 409 && !w.sent.length);
+  for (const [why, set] of [['unsubscribed', 'unsubscribed = 1'], ['closed', "outcome = 'lost'"]]) { w.db.exec(`UPDATE leads SET is_verified = 0, verification_token = NULL, unsubscribed = 0, outcome = NULL WHERE id = ${id}`); w.db.exec(`UPDATE leads SET ${set} WHERE id = ${id}`); ok(`nor is a lead who is ${why}`, (await ask()).status === 409 && !w.sent.length); }
+  w.db.exec(`UPDATE leads SET outcome = NULL WHERE id = ${id}`); await w.env.OAUTH_TOKENS.delete('mail:acme'); r = await ask();
+  ok('with no email sender the client is told so', r.status === 409 && /sender/i.test(r.body.error) && !w.open()[0].verification_token, r);
+}
 // ── Kept for 90 days ──
 {
   const w = await free(); await w.enquire(); pass(89 * DAY); await w.hourly();

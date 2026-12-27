@@ -1279,7 +1279,7 @@ function openLeadDrawer(id, keepFocus = false) {
         ${ldIsWaiting(l) ? `<div class="ld-alert">Waiting ${ldAge(l.timestamp)} without follow-up. Leads answered within an hour are far more likely to convert.</div>` : ''}
         <dl class="ld-dl">
             ${row('Email', l.email ? `<a href="mailto:${encodeURIComponent(l.email)}">${escapeHtml(l.email)}</a> <button type="button" class="ld-copy" data-copy="${escapeHtml(l.email)}">Copy</button>` : '')}
-            ${row('Email status', l.is_verified === 1 ? '✓ Verified' : 'Not verified yet: they haven\'t clicked the link in our verification email')}
+            ${row('Email status', emailStatus(l))}
             ${row('Service', escapeHtml(l.service || ''))}
             ${row('Budget', escapeHtml(l.budget || ''))}
             ${userRole === 'admin' ? row('Client', `<code>${escapeHtml(l.client_id || '')}</code>`) : ''}
@@ -1305,6 +1305,11 @@ function openLeadDrawer(id, keepFocus = false) {
     const body = document.getElementById('ld-d-body');
     body.querySelectorAll('[data-stage-pick]').forEach(b => b.addEventListener('click', () => moveLead(l.id, b.dataset.stagePick)));
     body.querySelector('[data-copy]')?.addEventListener('click', (e) => { navigator.clipboard?.writeText(e.target.dataset.copy).then(() => { e.target.textContent = 'Copied'; setTimeout(() => (e.target.textContent = 'Copy'), 1200); }); });
+    body.querySelector('[data-d-confirm]')?.addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        try { await ldPost(`/api/leads/${l.id}/confirm-email`); await loadLeads(); if (document.getElementById('ld-drawer').dataset.leadId === String(l.id)) { openLeadDrawer(l.id, true); document.getElementById('ld-d-close').focus(); } }
+        catch (err) { e.target.disabled = false; alert(`Could not send: ${err.message}`); }
+    });
     body.querySelector('[data-d-chat]').addEventListener('click', () => {
         closeLeadDrawer();
         const q = document.getElementById('cl-q');
