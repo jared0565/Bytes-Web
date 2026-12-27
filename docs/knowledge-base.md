@@ -577,7 +577,7 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
 
 | Limit | Value | Notes |
 |---|---|---|
-| Messages per chat | 10 | Later messages get a fixed reply with no AI call. A first email typed after that is still saved as a lead |
+| Messages per chat | 10 | Later messages get a fixed reply with no AI call. A first email typed after that is still saved as a lead, and what is written after an email is added to the lead |
 | Characters per message | 500 | Both chat boxes stop typing there and show a count. The server refuses longer messages |
 | Messages per visitor per day, per bot | 30 | The visitor is a keyed hash of their network that changes daily (`chat_logs.visitor`) |
 | New leads per visitor per hour, per bot | 3 | Each new lead sends a confirmation email. A lead over the limit is not saved |
@@ -591,7 +591,11 @@ All three per-visitor limits count the network, so changing address inside one I
 
 Fixed replies (over a limit, chat closed, AI unavailable) are not written to `chat_logs`, so they do not use up the
 daily allowance. The one exception is a first email typed after the 10-message limit: that message is logged and the
-lead is saved.
+lead is saved. A visitor who gave an email and writes on in a chat that is over is told that the team has their details,
+so their words are added to that chat's lead ("After the chat ended they wrote: ..."), while there is room in its summary
+(6,000 characters), and an update of the lead that is still on its way keeps them. They are not logged: one more row would push the chat's first message out of what the bot reads. No AI reads
+them, so a budget written then is in the summary only. Nothing is added from a chat closed as spam, or when the chat has
+no lead of its own (a returning customer, or a lead over the limit).
 
 **Chat IDs.** The server creates each chat's ID, and the browser keeps it in the tab. An ID the browser sends is reused
 only when this chatbot has saved messages under it in the last 6 hours. Any other ID (made up, belonging to another
@@ -849,7 +853,7 @@ flowchart TD
   day -- yes --> ended{"Chat already ended by spam<br/>or a second off-topic message?"}
   ended -- yes --> closedReply["Fixed reply: the chat is closed"]
   ended -- no --> count{"Fewer than 10 messages<br/>in this chat?"}
-  count -- no --> late["Fixed reply<br/>a first email given now is still saved"]
+  count -- no --> late["Fixed reply<br/>a first email given now is still saved,<br/>and words after an email go on the lead"]
   count -- yes --> mode{"Bot mode"}
   mode -- scripted --> script["Next scripted question<br/>services matched exactly"]
   mode -- AI --> ai["AI reply, with a hidden label"]
