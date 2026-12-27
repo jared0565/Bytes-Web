@@ -6768,7 +6768,8 @@ async function forgetOldAccounts(env) {
     if (due.length) do {
         const page = await env.OAUTH_TOKENS.list({ prefix: 'email_used:', cursor, limit: 1000 });
         for (const { name } of page.keys) {
-            let m = null; try { m = JSON.parse(await env.OAUTH_TOKENS.get(name) || 'null'); } catch (_) {}
+            const raw = await env.OAUTH_TOKENS.get(name); // a fault here stops the job until tomorrow: a mark passed over would stay for good
+            let m = null; try { m = JSON.parse(raw || 'null'); } catch (_) {}
             if (due.includes(m?.clientId)) marks.push({ name, clientId: m.clientId, email: m.email });
         }
         cursor = page.list_complete ? null : page.cursor;

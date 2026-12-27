@@ -128,7 +128,8 @@ async function deleted({ email = OWNER } = {}) {
   const w = await deleted({ email: 'boss@bytesfx.com' }); await daily(w, '2029-01-12T03:07:00Z');
   ok('an admin\'s own user row stays: they sign in with it', w.rows().user && !w.rows().line, w.rows());
 }
-for (const [what, breakIt] of [['the database', (w) => w.faults.push({ re: /website_trials WHERE/, times: 1 })], ['the key store', (w) => { const del = w.kv.delete; let n = 0; w.kv.delete = async (k) => { if (k === FORM && !n++) throw new Error('down'); return del(k); }; }]]) {
+for (const [what, breakIt] of [['the database', (w) => w.faults.push({ re: /website_trials WHERE/, times: 1 })], ['the key store', (w) => { const del = w.kv.delete; let n = 0; w.kv.delete = async (k) => { if (k === FORM && !n++) throw new Error('down'); return del(k); }; }],
+  ['reading the used address', (w) => { const get = w.kv.get; let n = 0; w.kv.get = async (k) => { if (k === FORM && !n++) throw new Error('down'); return get(k); }; }]]) {
   const w = await deleted(); breakIt(w); await daily(w, '2029-01-12T03:07:00Z');
   const half = w.rows().line; await daily(w, '2029-01-13T03:07:00Z');
   ok(`a fault in ${what} halfway: the line stays, and the next day finishes it`, half && await w.none(), { half, ...w.rows() });

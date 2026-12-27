@@ -334,7 +334,7 @@ write, so two requests racing with one proof both passed. Now each is one row of
   on a website, so it is never handed out again. After the 24 months it is kept only as a keyed hash (`kind = 'spent'`).
   The first use copies in every client ID in `crm_settings` and
   `settings_history`.
-- **If `JWT_SECRET` changes,** the mailbox rows no longer match. The KV mark `email_used:<address>` is still checked
+- **If `JWT_SECRET` changes,** the mailbox rows and the `spent` client IDs no longer match. The KV mark `email_used:<address>` is still checked
   first, so a used mailbox stays refused.
 - **The KV checks stay** (`email_client:`, `email_used:`), for accounts made before the table.
 - **Websites are flagged, not refused.** `website_trials` gets a row (`domain`, `client_id`, `at`) for each website a
