@@ -3,20 +3,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { makeClientDelete, mcUnfinishedChip } from '../public/dashboard/client-delete.js';
 
 const read = (f) => readFileSync(new URL(`../public/dashboard/${f}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const js = read('main.js'), html = read('index.html');
-const from = js.indexOf('// ─── Manage Clients: delete a client'), code = js.slice(from, js.indexOf('// ─── Manage Clients: emails that have signed up before', from));
 
 // Presses the button with one answer from the server, and gives back what the page then says and does
 async function press(answer) {
   const did = [], els = {};
   const el = (id) => (els[id] ||= { value: '', textContent: '', hidden: false, disabled: false, on: {}, addEventListener(t, f) { this.on[t] = f; } });
-  const MC = { open: 'acme' };
-  new Function('document', 'MC', 'apiFetch', 'API_BASE', 'mcbSetDirty', 'closeClientDrawer', 'loadClients', code)(
-    { getElementById: el }, MC, async () => answer(), '', () => {}, () => did.push('closed'), async (keep) => { did.push(keep ? 'list, drawer open' : 'list'); });
-  el('mc-del-confirm').value = 'acme';
-  await el('mc-del-btn').on.click({ target: el('mc-del-btn') });
+  const { mcDangerReset } = makeClientDelete({ document: { getElementById: el }, API_BASE: '', openId: () => 'acme',
+    apiFetch: async (url, init) => { assert.equal(`${init.method} ${url} ${init.body}`, 'DELETE /api/admin/clients/acme {"confirm":"acme"}'); return answer(); },
+    deleted: () => did.push('closed'), reload: async (keep) => { did.push(keep ? 'list, drawer open' : 'list'); } });
+  mcDangerReset('acme');
+  await el('mc-del-btn').on.click();
+  assert.equal(did.length, 0, 'deleted before the ID was typed');
+  el('mc-del-confirm').value = 'acm'; el('mc-del-confirm').on.input({ target: el('mc-del-confirm') });
+  assert.equal(el('mc-del-btn').disabled, true);
+  el('mc-del-confirm').value = 'acme'; el('mc-del-confirm').on.input({ target: el('mc-del-confirm') });
+  assert.equal(el('mc-del-btn').disabled, false);
+  await el('mc-del-btn').on.click();
   return { says: el('mc-del-msg').textContent, did: did.join(), off: el('mc-del-btn').disabled };
 }
 const json = (status, body) => () => new Response(JSON.stringify(body), { status });
@@ -43,11 +49,11 @@ test('with no clear answer, the page does not guess', async () => {
 });
 
 test('the list marks a deletion that did not finish, and nobody else', () => {
-  const at = js.indexOf('function mcUnfinishedChip');
-  assert.notEqual(at, -1, 'no mcUnfinishedChip');
-  const chip = new Function(`${js.slice(at, js.indexOf('\n}', at) + 2)}; return mcUnfinishedChip;`)();
+  const chip = mcUnfinishedChip;
   assert.match(chip({ unfinished: true }), /Deletion not finished/);
   assert.equal(chip({ unfinished: false }), ''); assert.equal(chip({}), '');
+  assert.match(read('modules.js'), /makeClientDelete, mcUnfinishedChip,\n/);
+  assert.match(js, /= makeClientDelete\(\{/);
   assert.match(js, /\$\{mcPlanBadge\(c\)\}\$\{mcUnfinishedChip\(c\)\}/);
 });
 

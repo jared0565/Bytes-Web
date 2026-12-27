@@ -3317,10 +3317,6 @@ function mcSeenChip(c) {
     const n = mcSeenBefore(c).length;
     return n ? ` <span class="ld-chip mc-chip-warn" title="${n} earlier account${n === 1 ? '' : 's'} had this client's website. Open the client to see which.">Website seen before</span>` : '';
 }
-// A deletion that stopped half-way (see DELETE /api/admin/clients/:id)
-function mcUnfinishedChip(c) {
-    return c.unfinished ? ' <span class="ld-chip mc-chip-warn" title="Some of their data is still here. Open the client and delete them again.">Deletion not finished</span>' : '';
-}
 function mcSeenLines(c) {
     const seen = mcSeenBefore(c);
     if (!seen.length) return '';
@@ -4103,39 +4099,7 @@ function renderSales(d) {
 }
 
 // ─── Manage Clients: delete a client (typed confirmation) ─────────────────────
-function mcDangerReset(cid) {
-    const box = document.getElementById('mc-danger');
-    if (!box) return;
-    box.hidden = !cid;
-    document.getElementById('mc-del-id').textContent = cid || '';
-    document.getElementById('mc-del-confirm').value = '';
-    document.getElementById('mc-del-btn').disabled = true;
-    document.getElementById('mc-del-msg').textContent = '';
-}
-document.getElementById('mc-del-confirm')?.addEventListener('input', (e) => {
-    document.getElementById('mc-del-btn').disabled = e.target.value.trim() !== MC.open;
-});
-document.getElementById('mc-del-btn')?.addEventListener('click', async (e) => {
-    const cid = MC.open, msg = document.getElementById('mc-del-msg');
-    if (!cid || document.getElementById('mc-del-confirm').value.trim() !== cid) return;
-    e.target.disabled = true;
-    msg.textContent = 'Deleting…';
-    let known = false; // whether the server said what happened
-    try {
-        const res = await apiFetch(`${API_BASE}/api/admin/clients/${encodeURIComponent(cid)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: cid }) });
-        const d = await res.json().catch(() => ({}));
-        known = res.ok || !!d.error;
-        if (d.unfinished) { msg.textContent = d.error; e.target.disabled = false; return await loadClients(true); }
-        if (!res.ok) throw new Error(d.error);
-        mcbSetDirty(false);
-        closeClientDrawer();
-        await loadClients();
-    } catch (err) {
-        msg.textContent = known ? `Not deleted: ${err.message}` : 'No clear answer came back, so this client may be deleted, or half deleted. If they are still in the list, delete them again.';
-        e.target.disabled = false;
-        if (!known) await loadClients(true);
-    }
-});
+const { mcDangerReset } = makeClientDelete({ document, apiFetch, API_BASE, openId: () => MC.open, deleted: () => { mcbSetDirty(false); closeClientDrawer(); }, reload: (keepDrawer) => loadClients(keepDrawer) });
 
 // ─── Manage Clients: emails that have signed up before ────────────────────────
 // An email registers once. This lists the used ones and lets an admin release one whose client is gone.
