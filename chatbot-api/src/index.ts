@@ -1,7 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { testModel, MAX_MODEL_TESTS, proveNewModels, movedModel, callChosenModel, geminiSpent, publicCatalog, modelIsPremium, chatDefaultModel, emailDefaultModel, fallbackChain, leadReaderModel, callFallback, isGoogleModel, outOfCredit, checkPlatformModels } from './llm';
 import { counted } from './costs';
-import { MARKS_TABLE, emailMark, chatMark, EMAIL_RE, placeholderEmail, plainAddresses, highBudget, HIGH_BUDGET_SQL } from '../../bytes-website/crm-api-worker/src/deletion-mark.js';
+import { MARKS_TABLE, emailMark, chatMark, EMAIL_RE, placeholderEmail, plainAddresses, highBudget } from '../../bytes-website/crm-api-worker/src/deletion-mark.js';
 // Message limits per bot mode come from the shared plan list (same file the website and dashboard show)
 import PLAN_DATA from '../../bytes-website/public/plans.json';
 
@@ -768,7 +768,11 @@ const site = {
 				// Once they have replied by email, a budget from there is the newer one, and this one goes into the summary
 				const write = `(${empty('budget')} OR (${latest} AND last_reply_at IS NULL))`, budget = clip(lead.budget, 80);
 				set(`budget = CASE WHEN ${write} THEN ? ELSE budget END`, seen, budget);
-				if (highBudget(budget)) set(`pipeline_stage = CASE WHEN ${write} AND NOT ${HIGH_BUDGET_SQL} AND COALESCE(pipeline_stage, 'lead') = 'lead' THEN 'priority' ELSE pipeline_stage END`, seen);
+				if (highBudget(budget)) {
+					// A lead whose budget was high already stays where it is: its owner may have moved it back to the Inbox
+					const had = await env.DB.prepare('SELECT budget FROM leads WHERE id = ?').bind(id).first() as { budget: string | null } | null, was = had?.budget || '';
+					set(`pipeline_stage = CASE WHEN ${write} AND COALESCE(pipeline_stage, 'lead') = 'lead'${highBudget(was) ? ' AND budget IS NOT ?' : ''} THEN 'priority' ELSE pipeline_stage END`, seen, ...(highBudget(was) ? [was] : []));
+				}
 			}
 			const summary = clip(lead.summary, 700), chat = [clientId, sessionId, seen - SESSION_TTL_MS];
 			const extra = blank(lead.budget) || summary.toLowerCase().includes(clip(lead.budget, 80).toLowerCase()) ? '' : ` Budget given in the chat: ${clip(lead.budget, 80)}`;

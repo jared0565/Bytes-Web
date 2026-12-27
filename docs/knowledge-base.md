@@ -812,8 +812,11 @@ so anything that waits for the address to change will not run after a tap on one
   - The bot and the reader see the last 6 hours of a chat. When a chat began before that, a read does not replace the
     summary: the visitor's words are added to it. An email given before that is not seen either: until it is typed again,
     what is said does not reach the lead.
-  - A budget that comes later puts a lead that is still in the Inbox in Priority, by the rule for new leads (`highBudget`),
-    unless the budget before it did already.
+  - A budget of 1,000 or more puts a new lead in Priority (`highBudget`), in any currency and on every plan. `budgetAmount`
+    reads the highest amount in the text: "£800 to £1,500", "5k" and "1.500 €" count, "under £1,000" does not, and a phone
+    number or a year is no amount. A budget that comes later does the same for a lead that is still in the Inbox, unless the
+    budget before it was high already, so a lead that was moved back stays there. Leads who confirm their email or reply to
+    one also go from the Inbox to Priority, whatever their budget.
   - When no AI model answers, the visitor is told so and asked for a name and email. The message is still logged, and the
     lead is saved without AI, in the visitor's own words (`noAnswer`). The next AI answer fills in its details.
   - BytesFX is emailed when an AI company refuses for lack of credit, and when no model answers a visitor or can write an

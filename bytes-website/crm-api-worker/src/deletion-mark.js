@@ -28,11 +28,24 @@ export const EMAIL_RE = /[a-zA-Z0-9._%+\-](?:(?:(?<=[a-zA-Z0-9])'(?=[a-zA-Z0-9])
 // Phones type a curly apostrophe. In an address it is the straight one; the rest of the text stays as it was typed
 /** @param {unknown} text */
 export const plainAddresses = (text) => String(text ?? '').replace(/(?<=[a-zA-Z0-9])’(?=[a-zA-Z0-9][a-zA-Z0-9._%+\-’']{0,63}@)/g, "'");
-// A budget that puts a lead in Priority: the CRM asks when the lead is made, the chat when a budget comes later
-const HIGH_BUDGETS = ['10', '15', '20', '50'];
+// The highest amount in a budget as visitors write it ("£800 to £1,500", "5k", "1.500 €", "10 grand"), in whatever currency; 0
+// when there is none. A k or an m counts only as a word of its own: "500 max" is 500. A phone number or a year is no amount.
+const TIMES = { hundred: 100, k: 1e3, thousand: 1e3, grand: 1e3, mil: 1e3, m: 1e6, million: 1e6 };
+const LESS = '(\\b(?:under|below|less than) |< ?)?(?:about |around )?', MONEY = '£|\\$|€|gbp|eur|usd';
+const AMOUNT = new RegExp(`${LESS}(?:(${MONEY}) ?|(?<![a-z\\d]|\\d[.,]))(\\d{1,3}(?:[,. ]\\d{3})+(?!\\d)|\\d+)(?:[.,](\\d{1,2})(?!\\d))?(?: ?(${Object.keys(TIMES).join('|')})\\b)?( ?(?:${MONEY}|pounds?|euros?|dollars?))?`, 'g');
+const IN_WORDS = new RegExp(`${LESS}(?:an? )?\\b(?:thousands?|grand|mil|million)\\b`); // "a couple of thousand": that much at least
 /** @param {unknown} budget */
-export const highBudget = (budget) => HIGH_BUDGETS.some(n => String(budget ?? '').includes(n));
-export const HIGH_BUDGET_SQL = `(${HIGH_BUDGETS.map(n => `COALESCE(budget, '') LIKE '%${n}%'`).join(' OR ')})`; // the same, of a saved lead
+export const budgetAmount = (budget) => {
+    const text = String(budget ?? '').toLowerCase().replace(/\s/g, ' ').replace(/(?:\+|\b0(?:0 ?)?)[1-9](?:[ ().-]*\d){7,}/g, ' ');
+    const amounts = [...text.matchAll(AMOUNT)].map(([, less, before, whole, part, times, after]) => !before && !times && !after && /^20[23]\d$/.test(whole) ? 0
+        : Number(`${whole.replace(/\D/g, '')}.${part || 0}`) * (TIMES[/** @type {keyof typeof TIMES} */ (times)] || 1) - (less ? 1 : 0));
+    const words = amounts.length ? null : text.match(IN_WORDS);
+    return words ? (words[1] ? 999 : 1000) : Math.max(0, ...amounts);
+};
+// A budget that puts a lead in Priority: the CRM asks when the lead is made, the chat when a budget comes later
+const HIGH_BUDGET = 1000;
+/** @param {unknown} budget */
+export const highBudget = (budget) => budgetAmount(budget) >= HIGH_BUDGET;
 // test@test.com, a@a.com, name@example.com: addresses nobody reads, so they are not taken as the visitor's email
 /** @param {string} e */
 export const placeholderEmail = (e) => { const [local, domain = ''] = e.toLowerCase().split('@'); return /^(example\.(com|org|net)|test\.com)$/.test(domain) || local === domain.split('.')[0]; };

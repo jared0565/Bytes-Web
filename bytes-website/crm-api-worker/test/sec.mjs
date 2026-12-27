@@ -34,6 +34,7 @@ r = await req('POST', '/api/site-settings', { body: '{"companyName":"pwn"}', ori
 // H5 webhook
 r = await req('POST', '/api/webhooks/new-lead', { body: { leadId: 1, clientId: 'x' } }); ok('webhook on old lead refused', r.status === 404 && db.prepare('select pipeline_stage s from leads where id=1').get().s === 'active');
 r = await req('POST', '/api/webhooks/new-lead', { body: { leadId: 2 } }); const r2 = await req('POST', '/api/webhooks/new-lead', { body: { leadId: 2 } }); ok('webhook processes new lead once', r.status === 200 && r2.status === 404, `${r.status}/${r2.status}`);
+for (const [id, budget, stage] of [[70, '£5,000', 'priority'], [71, '5k', 'priority'], [72, '£500', 'lead'], [73, 'Not yet specified', 'lead']]) { db.prepare("INSERT INTO leads (id, client_id, name, email, budget, timestamp) VALUES (?, '', 'B', ?, ?, ?)").run(id, `b${id}@x.com`, budget, Date.now()); await req('POST', '/api/webhooks/new-lead', { body: { leadId: id } }); const s = db.prepare('select pipeline_stage s from leads where id=?').get(id).s; ok(`a new lead with a budget of ${budget}: ${stage}`, s === stage, s); }
 // H5b the webhook is signed once a secret is set: an unsigned or forged call is refused
 const { createHmac } = await import('node:crypto');
 const SECRET = 'shared-secret';
