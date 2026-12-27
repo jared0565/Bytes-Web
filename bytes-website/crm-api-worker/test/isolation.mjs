@@ -11,7 +11,7 @@ db.exec(`CREATE TABLE crm_settings (client_id TEXT PRIMARY KEY, default_campaign
 INSERT INTO crm_settings (client_id, plan) VALUES ('acme', 'business'), ('beta', 'business');
 CREATE TABLE users (id INTEGER PRIMARY KEY, social_id TEXT, provider TEXT, email TEXT UNIQUE, name TEXT, picture TEXT, created_at INTEGER);
 INSERT INTO users (id, email, name) VALUES (1, 'owner@acme.test', 'Ann Acme'), (2, 'owner@beta.test', 'Bea Beta');
-CREATE TABLE leads (id INTEGER PRIMARY KEY, client_id TEXT, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, is_verified INTEGER DEFAULT 1, verification_token TEXT, pipeline_stage TEXT DEFAULT 'lead', next_best_action TEXT, timestamp INTEGER, updated_at INTEGER, session_id TEXT);
+CREATE TABLE leads (id INTEGER PRIMARY KEY, last_chat_at INTEGER, client_id TEXT, name TEXT, email TEXT, service TEXT, budget TEXT, summary TEXT, is_verified INTEGER DEFAULT 1, verification_token TEXT, pipeline_stage TEXT DEFAULT 'lead', next_best_action TEXT, timestamp INTEGER, updated_at INTEGER, session_id TEXT);
 INSERT INTO leads (id, client_id, name, email, service, budget, summary, timestamp) VALUES
   (1, 'acme', 'Acme Secret Lead', 'secret@acme-lead.test', 'Website', '£9,000', 'acme private summary', ${now - 3600e3}),
   (2, 'beta', 'Beta Lead', 'lead@beta-lead.test', 'Logo', '£500', 'beta summary', ${now - 3600e3});
