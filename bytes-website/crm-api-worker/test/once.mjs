@@ -1,4 +1,4 @@
-// Every sign-up confirms its email by link, and an email registers once, ever.
+// Every sign-up confirms its email by link, and an email registers once (until 24 months after its client is deleted: limits.mjs).
 //
 // A Google or LinkedIn sign-in used to be proof enough of the email, so a sign-up could skip the
 // emailed link. And an email was only held while its chatbot lived: deleting the client freed it,

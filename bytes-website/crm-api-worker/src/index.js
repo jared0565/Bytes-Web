@@ -504,11 +504,12 @@ async function undoNewClient(env, clientId, made) {
     if (made.config) await env.CLIENT_SETTINGS.delete(`client:${clientId}`);
     if (made.plan) await env.DB.prepare('DELETE FROM crm_settings WHERE client_id = ?').bind(clientId).run();
 }
-// Hourly: history older than 2 years is removed
+const yearsAgo = (n) => { const d = new Date(Date.now()); d.setUTCFullYear(d.getUTCFullYear() - n); return d.getTime(); };
+// Hourly: history older than 2 years is removed. Not the line that says when a client was deleted: what is kept of that
+// account is dated by it, and goes with it (forgetOldAccounts)
 async function pruneSettingsHistory(env) {
     await ensureHistory(env);
-    const cutoff = new Date(); cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 2);
-    await env.DB.prepare('DELETE FROM settings_history WHERE ts < ?').bind(cutoff.getTime()).run();
+    await env.DB.prepare("DELETE FROM settings_history WHERE ts < ? AND (field != 'client' OR client_id IN (?, 'agency_demo') OR client_id IN (SELECT client_id FROM crm_settings))").bind(yearsAgo(2), HOUSE_CLIENT_ID).run();
 }
 // ── Settings writes: end ─────────────────────────────────────────────────────
 
@@ -825,7 +826,7 @@ app.post('/api/register', async (c) => {
     if (safeEmail && await c.env.OAUTH_TOKENS.get(`email_client:${safeEmail}`)) {
         return c.json({ error: 'This email already has a chatbot. Sign in to your dashboard instead.', hasSetup: true }, 409);
     }
-    // And an email registers once, ever: a deleted client does not free it (see canonicalEmail)
+    // And an email registers once: a deleted client does not free it for 24 months (see canonicalEmail)
     if (safeEmail && await emailUsed(c.env, safeEmail)) return c.json({ error: USED_EMAIL_ERROR, used: true }, 409);
 
     // Don't overwrite an existing client
@@ -962,8 +963,8 @@ const isAdminEmail = (env, email) => (env.ADMIN_EMAILS || '').split(',').map(e =
 // "erin@example.com" → "er••@example.com": enough to recognise your own address
 const maskEmail = (email) => { const at = email.lastIndexOf('@'), name = email.slice(0, at); return `${name.slice(0, 2)}${'•'.repeat(Math.min(6, Math.max(1, name.length - 2)))}${email.slice(at)}`; };
 
-// An email registers once, ever. Each sign-up leaves a mark that outlives the client: deleting the
-// client keeps it, and only an admin can lift it (/api/admin/used-emails/release). The mark is kept
+// An email registers once. Each sign-up leaves a mark that outlives the client: deleting the client
+// keeps it for 24 months (forgetOldAccounts), unless an admin lifts it (/api/admin/used-emails/release). The mark is kept
 // under one form of the address, so the other spellings of the same mailbox count as used too.
 // A tag ("name+shop@") is dropped only at the providers whose own help pages say it reaches name@.
 // Anywhere else name+shop@ may be another person's mailbox, and dropping the tag would let one person
@@ -1012,8 +1013,9 @@ async function markEmailUsed(env, email, clientId) {
 //   - A claim starts unfinished (done = 0) and is finished when the sign-up has written everything.
 //     One left unfinished for 10 minutes (the worker was cut off halfway) can be taken over, so a
 //     crash never locks a mailbox out.
-//   - A finished claim is kept for good. Deleting the client keeps both rows: the mailbox has had
-//     its sign-up, and the client ID is in install snippets that may still be on a website.
+//   - A finished claim outlives the client: the mailbox has had its sign-up, and the client ID is in
+//     install snippets that may still be on a website. 24 months after the deletion the mailbox's row
+//     goes, and the ID's becomes a keyed hash (kind 'spent'): still refused, no longer readable.
 //     An admin releasing a used email removes the mailbox row, never the client ID's.
 //   - The mailbox is kept as a keyed hash of its one form (canonicalEmail): the address cannot be
 //     read back from the table.
@@ -1034,6 +1036,7 @@ async function ensureClaims(env) {
     }
     claimsReady = true;
 }
+const spentIdValue = (env, clientId) => signHmac(clientId, `${env.JWT_SECRET || ''}|spent`);
 const emailClaimValue = (env, email) => signHmac(canonicalEmail(email), `${env.JWT_SECRET || ''}|claims`);
 async function claimKeys(env, email, clientId) {
     return [{ kind: 'email', value: await emailClaimValue(env, email) }, { kind: 'client', value: clientId }];
@@ -1041,6 +1044,7 @@ async function claimKeys(env, email, clientId) {
 // Takes every key or none. Returns { ok: true }, or { ok: false, taken } naming the first key someone else holds.
 async function claimSignup(env, keys, clientId, now) {
     await ensureClaims(env);
+    if (await env.DB.prepare("SELECT 1 AS n FROM signup_claims WHERE kind = 'spent' AND value = ?").bind(await spentIdValue(env, clientId)).first()) return { ok: false, taken: 'client' };
     const won = [];
     for (const k of keys) {
         // The row comes back only when it was inserted or taken over: that is what winning the claim means
@@ -6703,6 +6707,80 @@ async function cleanupLeadFiles(env) {
         OR lead_id NOT IN (SELECT id FROM leads)`, [cutoff, cutoff]);
 }
 
+// ─── Time limits ─────────────────────────────────────────────────────────────
+// Once a day. BytesFX's own leads and chats only: a client's are the client's, and go when they delete them.
+// A chat goes in one piece, 12 months after its last message. A lead goes 24 months after the last contact with them: the
+// enquiry, an email either way, or their chat. Moving it about in the dashboard is no contact. Won leads are customers, and stay.
+// The conditions are in the statement that deletes, so a lead who writes at that very moment is kept.
+async function forgetOldOwnLeads(env) {
+    await ensureSales(env);
+    await ensureChats(env);
+    await addColumn(env, 'leads', 'last_chat_at', 'INTEGER');
+    const own = [HOUSE_CLIENT_ID, 'agency_demo'], lead = yearsAgo(2), chat = yearsAgo(1);
+    await env.DB.batch([
+        env.DB.prepare(`DELETE FROM leads WHERE client_id IN (?, ?) AND timestamp < ? AND outcome IS NOT 'won'
+            AND MAX(COALESCE(last_reply_at, 0), COALESCE(replied_at, 0), COALESCE(last_chat_at, 0)) < ?
+            AND NOT EXISTS (SELECT 1 FROM lead_messages m WHERE m.lead_id = leads.id AND m.direction IN ('in', 'out') AND m.status = 'sent' AND m.ts >= ?)
+            AND NOT EXISTS (SELECT 1 FROM email_sequences s WHERE s.lead_id = leads.id AND s.status IN ('sent', 'approved') AND s.scheduled_for >= ?)
+            AND NOT EXISTS (SELECT 1 FROM chat_logs c WHERE c.client_id = leads.client_id AND c.session_id = leads.session_id AND c.timestamp >= ?)`).bind(...own, lead, lead, lead, lead, lead),
+        env.DB.prepare('DELETE FROM email_sequences WHERE lead_id NOT IN (SELECT id FROM leads)'),
+        env.DB.prepare('DELETE FROM lead_messages WHERE lead_id NOT IN (SELECT id FROM leads)'),
+        // The chat goes before the lead does: the lead keeps the date of its last message
+        env.DB.prepare(`UPDATE leads SET last_chat_at = MAX(COALESCE(last_chat_at, 0), c.last) FROM (SELECT client_id, session_id, MAX(timestamp) AS last FROM chat_logs
+            WHERE client_id IN (?, ?) AND session_id IS NOT NULL GROUP BY client_id, session_id HAVING MAX(timestamp) < ?) c
+            WHERE leads.client_id = c.client_id AND leads.session_id = c.session_id`).bind(...own, chat),
+        env.DB.prepare(`DELETE FROM chat_logs WHERE client_id IN (?, ?) AND timestamp < ? AND (session_id IS NULL
+            OR session_id NOT IN (SELECT session_id FROM chat_logs WHERE client_id IN (?, ?) AND timestamp >= ? AND session_id IS NOT NULL))`).bind(...own, chat, ...own, chat),
+    ]);
+    while (await deleteLeadFiles(env, 'lead_id NOT IN (SELECT id FROM leads)', [])) { /* in batches of 200 */ }
+}
+
+// Once a day: what was kept of an account to stop repeat trials goes 24 months after it was deleted. The line in the settings
+// history dates the deletion and goes last, so a fault halfway is made good the next day. Left alone: a deletion that never
+// finished, a client who was made again, and an address that has another chatbot by now or is an admin's.
+async function forgetOldAccounts(env) {
+    await ensureHistory(env);
+    await ensureClaims(env);
+    await ensureAccountSchema(env);
+    const cutoff = yearsAgo(2), due = [];
+    const { results } = await env.DB.prepare(`SELECT client_id FROM settings_history h WHERE field = 'client' AND new_value = '"deleted"'
+        AND NOT EXISTS (SELECT 1 FROM crm_settings s WHERE s.client_id = h.client_id) GROUP BY client_id HAVING MAX(ts) < ? AND COUNT(old_value) = 0`).bind(cutoff).all();
+    for (const { client_id: id } of results) if (!isBytesFX(id) && !await env.CLIENT_SETTINGS.get(`client:${id}`)) due.push(id);
+    const forgetUser = async (u) => {
+        const email = String(u.email || '').toLowerCase();
+        if (isAdminEmail(env, email) || await env.OAUTH_TOKENS.get(`email_client:${email}`)) return;
+        await env.DB.batch(['user_2fa WHERE user_id', 'avatar_uploads WHERE user_id', 'users WHERE id'].map(t => env.DB.prepare(`DELETE FROM ${t} = ?`).bind(u.id)));
+    };
+    // The used-email marks, by the client they name: the only link from a deleted client to its owners
+    const marks = [];
+    let cursor;
+    if (due.length) do {
+        const page = await env.OAUTH_TOKENS.list({ prefix: 'email_used:', cursor, limit: 1000 });
+        for (const { name } of page.keys) {
+            let clientId = ''; try { clientId = JSON.parse(await env.OAUTH_TOKENS.get(name) || 'null')?.clientId; } catch (_) {}
+            if (due.includes(clientId)) marks.push({ name, clientId });
+        }
+        cursor = page.list_complete ? null : page.cursor;
+    } while (cursor);
+    const users = due.length ? (await env.DB.prepare('SELECT id, email FROM users').all()).results : [];
+    for (const id of due) {
+        try {
+            const names = marks.filter(m => m.clientId === id).map(m => m.name);
+            for (const u of users) if (names.includes(usedEmailKey(u.email))) await forgetUser(u);
+            await env.DB.batch([
+                env.DB.prepare('DELETE FROM website_trials WHERE client_id = ?').bind(id),
+                env.DB.prepare("INSERT OR IGNORE INTO signup_claims (kind, value, client_id, at, done) VALUES ('spent', ?, '', 0, 1)").bind(await spentIdValue(env, id)),
+                env.DB.prepare('DELETE FROM signup_claims WHERE client_id = ?').bind(id),
+            ]);
+            for (const name of names) await env.OAUTH_TOKENS.delete(name);
+            await env.DB.prepare('DELETE FROM settings_history WHERE client_id = ?').bind(id).run();
+        } catch (err) { console.error('[Time limits] A deleted account is not forgotten yet:', id, err); }
+    }
+    // An owner whose address an admin released has no mark. Their account's deletion cleared social_id, which nothing else does
+    const { results: released } = await env.DB.prepare('SELECT id, email FROM users WHERE social_id IS NULL AND created_at < ?').bind(cutoff).all();
+    for (const u of released) if (!await emailUsed(env, u.email)) await forgetUser(u);
+}
+
 // ─── Export ──────────────────────────────────────────────────────────────────
 export default {
     fetch: app.fetch,
@@ -6722,7 +6800,11 @@ export default {
             ctx.waitUntil(ensurePageViews(env).then(() => env.DB.prepare('DELETE FROM page_views WHERE ts < ?').bind(Date.now() - 400 * DAY_MS).run()).catch(e => console.error('[Pageview retention]', e)));
             ctx.waitUntil(pruneSettingsHistory(env).catch(e => console.error('[History retention]', e)));
             // Once a day, at 03:07
-            if (new Date(event.scheduledTime || Date.now()).getUTCHours() === 3) ctx.waitUntil(reconcileBilling(env).catch(e => console.error('[Billing check]', e)));
+            if (new Date(event.scheduledTime || Date.now()).getUTCHours() === 3) {
+                ctx.waitUntil(reconcileBilling(env).catch(e => console.error('[Billing check]', e)));
+                ctx.waitUntil(forgetOldOwnLeads(env).catch(e => console.error('[Time limits] Leads and chats', e)));
+                ctx.waitUntil(forgetOldAccounts(env).catch(e => console.error('[Time limits] Accounts', e)));
+            }
         }
     }
 };
