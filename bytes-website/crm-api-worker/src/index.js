@@ -3,7 +3,8 @@ import { secureHeaders } from 'hono/secure-headers';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { routePath } from 'hono/route';
 import { AuthProvider } from './auth.js';
-import { MARKS_TABLE, MARK_LIFE_MS, emailMark, chatMark, holdsOther, hasAddress, plainAddresses, highBudget } from './deletion-mark.js';
+import { MARKS_TABLE, MARK_LIFE_MS, emailMark, chatMark, holdsOther, hasAddress, plainAddresses } from './deletion-mark.js';
+import { budgetAmount, budgetCurrency, highBudget } from '../../public/dashboard/budget.js';
 import PostalMime from 'postal-mime';
 // The public list of shared endings ("co.uk", "github.io"), for the website-rule check
 import { getPublicSuffix, getDomain } from 'tldts';
@@ -3945,19 +3946,6 @@ const DAY_MS = 86400000;
 const QUALIFIED_STAGES = ['opportunity', 'campaign', 'drafting', 'sequence_generated', 'active', 'won'];
 const CAMPAIGN_STAGES = ['campaign', 'drafting', 'sequence_generated', 'active'];
 
-function parseBudget(str) {
-    if (!str) return 0;
-    const m = String(str).replace(/[£€$,\s]/g, '').toLowerCase().match(/(\d+(?:\.\d+)?)([km]?)/);
-    if (!m) return 0;
-    return Math.round(parseFloat(m[1]) * (m[2] === 'k' ? 1e3 : m[2] === 'm' ? 1e6 : 1));
-}
-
-// Currency of a stated budget ('£' when none is given)
-function budgetCurrency(str) {
-    const m = String(str || '').match(/[£$€]|\b(usd|eur|gbp)\b/i);
-    return m ? ({ usd: '$', eur: '€', gbp: '£' })[m[0].toLowerCase()] || m[0] : '£';
-}
-
 function periodStats(leads, starts, sent, from, to) {
     const inP = (ts) => ts >= from && ts < to;
     const ls = leads.filter(l => inP(l.timestamp));
@@ -3966,14 +3954,14 @@ function periodStats(leads, starts, sent, from, to) {
     const qualified = ls.filter(l => QUALIFIED_STAGES.includes(l.pipeline_stage)).length;
     // Never add £ and $ together: the headline is £, anything else is listed alongside
     const byCur = {};
-    ls.forEach(l => { const v = parseBudget(l.budget); if (v) { const k = budgetCurrency(l.budget); byCur[k] = (byCur[k] || 0) + v; } });
+    ls.forEach(l => { const v = budgetAmount(l.budget); if (v) { const k = budgetCurrency(l.budget); byCur[k] = (byCur[k] || 0) + v; } });
     const pipelineValue = byCur['£'] || 0;
     delete byCur['£'];
     // Sales results for leads captured in this period
     const verifiedLeads = ls.filter(l => l.is_verified);
     const won = ls.filter(l => l.outcome === 'won'), lost = ls.filter(l => l.outcome === 'lost');
     const wonByCur = {};
-    won.forEach(l => { const v = parseBudget(l.deal_value); if (v) { const k = budgetCurrency(l.deal_value); wonByCur[k] = (wonByCur[k] || 0) + v; } });
+    won.forEach(l => { const v = budgetAmount(l.deal_value); if (v) { const k = budgetCurrency(l.deal_value); wonByCur[k] = (wonByCur[k] || 0) + v; } });
     const closeDays = [...won, ...lost].filter(l => l.closed_at > l.timestamp).map(l => (l.closed_at - l.timestamp) / 86400000);
     const sales = {
         replied: verifiedLeads.filter(l => l.replied_at).length,
@@ -3993,7 +3981,7 @@ function periodStats(leads, starts, sent, from, to) {
         qualified,
         campaigns: ls.filter(l => CAMPAIGN_STAGES.includes(l.pipeline_stage)).length,
         pipelineValue,
-        withBudget: ls.filter(l => parseBudget(l.budget) > 0).length,
+        withBudget: ls.filter(l => budgetAmount(l.budget) > 0).length,
         emailsSent: sent.filter(inP).length,
         chatToLead: conversations ? ls.length / conversations : null,
         verifiedRate: ls.length ? verified / ls.length : null,
