@@ -18,6 +18,7 @@ cpSync(join(here, '..', 'src'), join(build, 'src'), { recursive: true });
 const plans = pathToFileURL(join(here, '..', '..', 'public', 'plans.json')).href;
 const idx = join(build, 'src', 'index.js');
 writeFileSync(idx, readFileSync(idx, 'utf8').replace("from '../../public/plans.json';", `from '${plans}' with { type: 'json' };`)
+    .replace("from '../../public/dashboard/budget.js';", `from '${pathToFileURL(join(here, '..', '..', 'public', 'dashboard', 'budget.js')).href}';`)
     + '\nexport { signJWT, app as __app, generateOAuthState };\n'
     // `typeof` on a name the build does not have is safe, so a suite can ask for a helper
     // that only exists in a later commit and report a FAIL rather than crash the module

@@ -1016,17 +1016,11 @@ const LD_COLS = [...LD_STAGES, 'closed'];
 const LD_SUB = { drafting: 'Drafting', sequence_generated: 'Sequence ready', active: 'Campaign live', campaign: 'Sequence drafted' };
 const ldCol = (stage) => (['won', 'lost'].includes(stage) ? 'closed' : ['drafting', 'active', 'sequence_generated', 'campaign'].includes(stage) ? 'campaign' : (LD_STAGES.includes(stage) ? stage : 'lead'));
 
-function ldBudget(str) {
-    if (!str) return 0;
-    const m = String(str).replace(/[£€$,\s]/g, '').toLowerCase().match(/(\d+(?:\.\d+)?)([km]?)/);
-    return m ? Math.round(parseFloat(m[1]) * (m[2] === 'k' ? 1e3 : m[2] === 'm' ? 1e6 : 1)) : 0;
-}
-const ldCur = (str) => { const m = String(str || '').match(/[£$€]|\b(usd|eur|gbp)\b/i); return m ? ({ usd: '$', eur: '€', gbp: '£' })[m[0].toLowerCase()] || m[0] : '£'; };
 const ldMoney = (n, cur = '£') => (n >= 1e6 ? `${cur}${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${cur}${Math.round(n / 1e3)}K` : `${cur}${n.toLocaleString('en-GB')}`);
 // Budgets in different currencies are never added together: "£41K + $20K"
 function ldMoneyMix(list) {
     const by = {};
-    list.forEach(l => { const v = ldBudget(l.budget); if (v) { const c = ldCur(l.budget); by[c] = (by[c] || 0) + v; } });
+    list.forEach(l => { const v = budgetAmount(l.budget); if (v) { const c = budgetCurrency(l.budget); by[c] = (by[c] || 0) + v; } });
     return Object.entries(by).sort((a, b) => (b[0] === '£') - (a[0] === '£') || b[1] - a[1]).map(([c, v]) => ldMoney(v, c)).join(' + ');
 }
 
@@ -1109,9 +1103,9 @@ function ldFiltered(leads) {
         (!q || [l.name, l.email, l.service, l.summary, l.budget].some(v => String(v || '').toLowerCase().includes(q))) &&
         (!from || l.timestamp >= from) &&
         (ver === '' || (ver === '1' ? l.is_verified === 1 : l.is_verified !== 1)) &&
-        (!budget || (budget === 'with') === (ldBudget(l.budget) > 0)) &&
+        (!budget || (budget === 'with') === (budgetAmount(l.budget) > 0)) &&
         (!client || l.client_id === client));
-    out.sort((a, b) => sort === 'old' ? a.timestamp - b.timestamp : sort === 'budget' ? ldBudget(b.budget) - ldBudget(a.budget) || b.timestamp - a.timestamp : b.timestamp - a.timestamp);
+    out.sort((a, b) => sort === 'old' ? a.timestamp - b.timestamp : sort === 'budget' ? budgetAmount(b.budget) - budgetAmount(a.budget) || b.timestamp - a.timestamp : b.timestamp - a.timestamp);
     document.getElementById('ld-clear').hidden = !(q || days || ver !== '' || budget || client);
     return out;
 }
@@ -1200,13 +1194,13 @@ function renderLeads(leads) {
             const won = values.closed.filter(l => l.outcome === 'won'), lost = values.closed.length - won.length;
             const meta = document.getElementById('value-closed');
             meta.title = '';
-            meta.textContent = values.closed.length ? `${won.length} won · ${lost} lost${won.some(l => ldBudget(l.deal_value)) ? ` · ${ldMoneyMix(won.map(l => ({ budget: l.deal_value })))} won` : ''}` : 'Won and lost deals';
+            meta.textContent = values.closed.length ? `${won.length} won · ${lost} lost${won.some(l => budgetAmount(l.deal_value)) ? ` · ${ldMoneyMix(won.map(l => ({ budget: l.deal_value })))} won` : ''}` : 'Won and lost deals';
             if (!counts.closed) cols.closed.innerHTML = `<div class="ld-empty">${window.allLeads.length && filtered ? 'No leads match the filters.' : 'Mark a lead won or lost from its details.'}</div>`;
             return;
         }
         const mix = ldMoneyMix(values[st]);
         // Say whose budgets make up the total, so it can't read as a figure from nowhere
-        const withBudget = values[st].filter(l => ldBudget(l.budget) > 0);
+        const withBudget = values[st].filter(l => budgetAmount(l.budget) > 0);
         const valueEl = document.getElementById(`value-${st}`);
         const onlyBudgets = document.getElementById('ld-budget').value === 'with';
         if (mix) {

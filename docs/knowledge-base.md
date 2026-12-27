@@ -812,9 +812,10 @@ so anything that waits for the address to change will not run after a tap on one
   - The bot and the reader see the last 6 hours of a chat. When a chat began before that, a read does not replace the
     summary: the visitor's words are added to it. An email given before that is not seen either: until it is typed again,
     what is said does not reach the lead.
-  - A budget of 1,000 or more puts a new lead in Priority (`highBudget`), in any currency and on every plan. `budgetAmount`
-    reads the highest amount in the text: "£800 to £1,500", "5k" and "1.500 €" count, "under £1,000" does not, and a phone
-    number or a year is no amount. A budget that comes later does the same for a lead that is still in the Inbox, unless the
+  - A budget of 1,000 or more puts a new lead in Priority (`highBudget`), in any currency and on every plan. Budgets are read
+    in one place, `public/dashboard/budget.js`, also for the totals and sorting on the Leads board and in Analytics
+    (`budgetAmount`): the highest amount in the text counts ("£800 to £1,500", "5k", "1.500 €"), an amount that was changed
+    since does not ("changed from £500"), and a phone number or a year is no amount. "Under £1,000" is not high. A budget that comes later does the same for a lead that is still in the Inbox, unless the
     budget before it was high already, so a lead that was moved back stays there. Leads who confirm their email or reply to
     one also go from the Inbox to Priority, whatever their budget.
   - When no AI model answers, the visitor is told so and asked for a name and email. The message is still logged, and the

@@ -70,6 +70,10 @@ ok('won recorded, automation cancelled', st === 200 && lead.outcome === 'won' &&
 const atok = await mod.signJWT({ role: 'admin' }, 'x');
 const ar = await mod.__app.fetch(new Request('http://x/api/analytics?days=30', { headers: { Authorization: 'Bearer ' + atok } }), env, ctx); const aj = await ar.json();
 ok('analytics sales stats', aj.current.won === 1 && aj.current.revenueWon === 4500 && aj.current.replyRate === 1 && aj.current.avgDaysToClose >= 0, JSON.stringify({ w: aj.current.won, rev: aj.current.revenueWon, rr: aj.current.replyRate, wr: aj.current.winRate }));
+// Odd budgets do not run away with the totals: each counts as what was meant
+{ const add = db.prepare("INSERT INTO leads (client_id, name, email, budget, timestamp) VALUES ('budgets', 'B', ?, ?, ?)"); ['£500 max', '£700 monthly', '£800 to £1,500', '2-3k', '1000 euros', 'Not yet specified'].forEach((b, i) => add.run(`b${i}@x.com`, b, Date.now() - 1000));
+  const r = await (await mod.__app.fetch(new Request('http://x/api/analytics?days=30&clientId=budgets', { headers: { Authorization: 'Bearer ' + atok } }), env, ctx)).json(), t = r.current; db.exec("DELETE FROM leads WHERE client_id = 'budgets'");
+  ok('budgets are added up as what was meant', t.leads === 6 && t.pipelineValue === 500 + 700 + 1500 + 3000 && t.pipelineOther['€'] === 1000 && t.withBudget === 5, JSON.stringify([t.leads, t.pipelineValue, t.pipelineOther, t.withBudget])); }
 // unsubscribe
 const r2 = await mod.__app.fetch(new Request('http://x/api/unsubscribe', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 't=' + lead.thread_token }), env, ctx);
 ok('unsubscribe', r2.status === 200 && db.prepare('select unsubscribed u from leads where id=1').get().u === 1);
