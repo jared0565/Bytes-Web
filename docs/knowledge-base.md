@@ -818,6 +818,8 @@ so anything that waits for the address to change will not run after a tap on one
   - Nothing a visitor can see depends on the `leads` table. Every visitor who gives an email gets the same confirmation
     sentence, and the lead is saved after the reply has gone (`keepLead`, in `ctx.waitUntil`). Otherwise a reply would
     reveal whether an address is already a lead for that business.
+  - A visitor may close the page before the reply. The whole request is given to `ctx.waitUntil` from its start (`fetch`
+    around `site.answer`), so it gets up to 30 more seconds: the message and the lead are still saved.
 - **Prompts.**
   - The Bytes prompt (`HOUSE_ABOUT`, `HOUSE_STEPS`, `HOUSE_FACTS`, `HOUSE_RULES`) is used only for `default`, and only
     while no usable prompt is saved for it: any saved prompt with text left, once lines with unfilled `[blanks]` are

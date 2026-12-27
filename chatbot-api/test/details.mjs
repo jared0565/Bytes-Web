@@ -76,9 +76,19 @@ for (const n of [0, 1]) { const g = gate(); c = start({ gates: { 1: g } }); awai
 
 for (const first of ['A', 'B']) { // the next message is sent before the reply to the last one
   const g = { A: gate(), B: gate() }; c = start({ hold: (m) => (/2000/.test(m) ? g.A.p : /thanks/.test(m) ? g.B.p : null) }); await say(c, c.me, SITE, '900'); const a = post(c, 'make it 2000 pounds'); await tick(); const b = post(c, 'and thanks'); await tick();
-  g[first].open(); await (first === 'A' ? a : b); await settle(); g[first === 'A' ? 'B' : 'A'].open(); await Promise.all([a, b]); await settle(); ok(`two messages at once, ${first === 'A' ? 'first' : 'second'} one answered first: nothing is lost`, /2000/.test(lead(c).budget) && /2000/.test(lead(c).summary) && lead(c).pipeline_stage === 'priority', lead(c)); }
-{ const g = gate(); c = start({ hold: (m) => (/March/.test(m) ? g.p : null), brain: (m) => (/casino/.test(m) ? '[spam]\nNo.' : 'Noted.') }); await say(c, c.me, SITE, '900 pounds'); const a = post(c, 'by March'); await tick(); await post(c, 'casino casino, budget 1500 pounds'); await settle(); g.open(); await a; await settle(); ok('spam sent before the reply to the last message is not read', lead(c).budget === '900 pounds' && lead(c).pipeline_stage === 'lead' && /March/.test(lead(c).summary) && !/casino/.test(lead(c).summary), lead(c)); }
+  g[first].open(); await (first === 'A' ? a : b); await tick(); g[first === 'A' ? 'B' : 'A'].open(); await Promise.all([a, b]); await settle(); ok(`two messages at once, ${first === 'A' ? 'first' : 'second'} one answered first: nothing is lost`, /2000/.test(lead(c).budget) && /2000/.test(lead(c).summary) && lead(c).pipeline_stage === 'priority', lead(c)); }
+{ const g = gate(); c = start({ hold: (m) => (/March/.test(m) ? g.p : null), brain: (m) => (/casino/.test(m) ? '[spam]\nNo.' : 'Noted.') }); await say(c, c.me, SITE, '900 pounds'); const a = post(c, 'by March'); await tick(); await post(c, 'casino casino, budget 1500 pounds'); await tick(); g.open(); await a; await settle(); ok('spam sent before the reply to the last message is not read', lead(c).budget === '900 pounds' && lead(c).pipeline_stage === 'lead' && /March/.test(lead(c).summary) && !/casino/.test(lead(c).summary), lead(c)); }
 c = start(SAYS({ 1: { budget: '900' }, 2: { budget: '2000' } })); await say(c, c.me); db.prepare('UPDATE leads SET last_reply_at = ? WHERE session_id = ?').run(Date.now(), c.id); await say(c, 'make it 2000'); ok('a budget from the chat that is not saved as the budget, as they replied by email, is in the summary', lead(c).budget === '900' && lead(c).summary === 'Read 2. Budget given in the chat: 2000', lead(c));
+
+// ─── The visitor leaves before the reply ──────────────────────────────────────
+// Cloudflare stops a request whose visitor has gone, except for what was given to waitUntil. So nothing here waits for the
+// reply itself: only what was given to waitUntil counts.
+for (const [what, said] of [['the bot answers', 'Noted.'], ['no model answers', '']]) { const g = gate(); let asked = 0; c = start({ hold: () => g.p, brain: () => { asked++; return said; } }); const typed = `${c.me} ${SITE}`, left = waits.length;
+  const gone = post(c, typed), at = waits.length - left; await tick(); g.open(); await settle();
+  const rows = db.prepare('SELECT * FROM chat_logs WHERE user_message = ?').all(typed), leads = db.prepare('SELECT * FROM leads WHERE email = ?').all(c.me.split(', ')[1]), n = asked;
+  ok(`a visitor who leaves while ${what} loses nothing: message and lead are saved once`, rows.length === 1 && leads.length === 1 && told.length === 1, [rows, leads, told]);
+  if (said) ok('the request is kept from its first moment, and the model is asked once', at === 1 && n === 1, [at, n]);
+  await gone; await settle(); }
 
 // ─── Reads that fail ──────────────────────────────────────────────────────────
 c = start({ gates: { 1: gate() } }); await post(c, `${c.me} ${SITE}`); await tick(); waits = []; ok('a first read that is cut off costs no lead', /website/.test(lead(c).summary), lead(c));
