@@ -41,7 +41,7 @@ export function lostLines(lost, data) {
     if (lost.branding) out.push('Your own bot name, colour and picture are removed');
     if (lost.leads) {
         const { perDay, contacts, have } = lost.leads;
-        out.push(`New leads stop at ${num(perDay)} a day and ${num(contacts)} in total${have >= contacts ? `. You have ${num(have)} leads, so no new leads are saved` : ''}`);
+        out.push(`Up to ${num(perDay)} new leads a day and ${num(contacts)} in total. Any more are kept locked for 90 days${have >= contacts ? `. You have ${num(have)} leads, so every new one is locked` : ''}`);
     }
     return out;
 }

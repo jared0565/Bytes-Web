@@ -22,6 +22,7 @@ import { keepChatLink, linkedMessage, loadLinkedChat, forgetShared } from './cha
 import { makeBillingPage, keepBillingReturn } from './billing-page.js';
 import { budgetAmount, budgetCurrency } from './budget.js';
 import { makeClientDelete, mcUnfinishedChip } from './client-delete.js';
+import { makeLockedNote } from './locked-leads.js';
 
 Object.assign(window, {
     formatPrice, modelPriceNotes, modelMoveNote, fillModelSelect, fillFallbackSelect,
@@ -30,5 +31,5 @@ Object.assign(window, {
     makeResetRequest, makeResetDecision, wireLimitNotes, clearLimitNotes, wireCodeBoxes,
     makeCampaignWindow, makeDomainList, makeProposalEdits, upgradeTarget, makeBillingPage, keepBillingReturn, makeAiCosts, makeFindPerson,
     keepChatLink, linkedMessage, loadLinkedChat, forgetShared, budgetAmount, budgetCurrency,
-    makeClientDelete, mcUnfinishedChip,
+    makeClientDelete, mcUnfinishedChip, makeLockedNote,
 });

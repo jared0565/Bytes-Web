@@ -33,8 +33,9 @@ writeFileSync(noNetwork, "globalThis.fetch = async (u) => { throw new Error('no 
 
 const all = readdirSync(here).filter(f => f.endsWith('.mjs') && f !== 'run.mjs').map(f => f.slice(0, -4));
 const want = process.argv.slice(2).length ? process.argv.slice(2) : all;
-// leaddel runs the chat worker too, bundled the way its own tests do it (chatbot-api needs its packages installed)
-if (want.includes('leaddel')) {
+// leaddel and locked run the chat worker too (shared/world.mjs), bundled the way its own tests do it (chatbot-api needs its packages installed)
+if (want.includes('leaddel') || want.includes('locked')) {
+    cpSync(join(here, 'shared', 'world.mjs'), join(build, 'world.mjs'));
     const chat = join(here, '..', '..', '..', 'chatbot-api'), out = join(build, 'chat-bundle.mjs');
     execFileSync('npx', ['esbuild', 'src/index.ts', '--bundle', '--format=esm', '--platform=node', '--external:cloudflare:workers', '--outfile=../bytes-website/crm-api-worker/test/.build/chat-bundle.mjs', '--log-level=error'], { cwd: chat, stdio: 'inherit', shell: process.platform === 'win32' });
     writeFileSync(out, readFileSync(out, 'utf8').replace(/from "cloudflare:workers"/g, 'from "./cfw.mjs"'));

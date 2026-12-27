@@ -52,7 +52,7 @@ test('the list marks a deletion that did not finish, and nobody else', () => {
   const chip = mcUnfinishedChip;
   assert.match(chip({ unfinished: true }), /Deletion not finished/);
   assert.equal(chip({ unfinished: false }), ''); assert.equal(chip({}), '');
-  assert.match(read('modules.js'), /makeClientDelete, mcUnfinishedChip,\n/);
+  assert.match(read('modules.js'), /makeClientDelete, mcUnfinishedChip,/);
   assert.match(js, /= makeClientDelete\(\{/);
   assert.match(js, /\$\{mcPlanBadge\(c\)\}\$\{mcUnfinishedChip\(c\)\}/);
 });
