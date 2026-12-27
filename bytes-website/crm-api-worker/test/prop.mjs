@@ -70,3 +70,40 @@ const t2 = db.prepare('select thread_token from leads where id=2').get().thread_
 await mod.default.email({ to: `reply+${t2}@reply.bytesfx.com`, from: 'tom@x.com', raw: new Response('From: tom@x.com\r\nSubject: Re\r\n\r\nA logo. Can we jump on a call?\r\n').body, setReject: () => {} }, env, ctx);
 ok('call-preferring lead: asked for missing details first (no closing emails)', !db.prepare('select proposal from leads where id=2').get().proposal && db.prepare('select count(*) n from email_sequences where lead_id=2').get().n === 0 && db.prepare("select count(*) n from lead_messages where lead_id=2 and kind='details'").get().n === 1);
 ok('a proposal is counted for its own client', llmCalls.some(c => /proposal/i.test(c.system)) && llmCalls.every(c => c.clientId === 'acme'), llmCalls.map(c => c.clientId).join());
+// ── AI writes proposals on a trial and on paid plans. On the Free plan a draft is the saved template, with no AI asked ──
+LLM.complete = async (a) => /proposal/i.test(a.system) ? (llmCalls.push(a), { text: PROPOSAL_AI }) : llm0(a);
+const soon = Date.now() + 864e5, past = Date.now() - 864e5;
+db.exec(`INSERT INTO crm_settings (client_id, default_campaign_mode, auto_approve_campaigns, plan, trial_started_at, trial_ends_at) VALUES ('free','ai',1,'free',0,0), ('trial','ai',1,'free',${past},${soon}), ('ended','ai',1,'free',${past - 1},${past}), ('start','ai',1,'starter',0,0), ('default','ai',1,'free',0,0)`);
+const COMPANIES = { free: 'Free Co', trial: 'Trial Co', ended: 'Ended Co', start: 'Start Co', default: 'BytesFX' };
+Object.entries(COMPANIES).forEach(([id, companyName], i) => {
+  kv.set(`client:${id}`, JSON.stringify({ companyName, alertEmail: `owner@${id}.com`, bookingUrl: 'https://cal.com/x', howWeWork: 'Weekly updates.' })); kv.set(`mail:${id}`, kv.get('mail:acme'));
+  db.prepare("INSERT INTO leads (id, client_id, name, email, service, is_verified, pipeline_stage, timestamp) VALUES (?, ?, 'Sam Hill', ?, 'Logo', 1, 'lead', ?)").run(10 + i, id, `sam@${id}.org`, Date.now());
+});
+const idOf = (client) => 10 + Object.keys(COMPANIES).indexOf(client), asked = () => llmCalls.filter(c => /proposal/i.test(c.system)).length;
+const draftAs = async (client, who = { role: 'client', clientId: client }) => {
+  const before = asked(), res = await mod.__app.fetch(new Request(`http://x/api/leads/${idOf(client)}/proposal`, { method: 'POST', headers: { Authorization: `Bearer ${await mod.signJWT(who, 'x')}`, 'Content-Type': 'application/json' }, body: '{"action":"draft"}' }), env, ctx);
+  return { st: res.status, p: (await res.json()).proposal || {}, asked: asked() - before };
+};
+for (const client of ['free', 'ended']) {
+  const d = await draftAs(client);
+  ok(`${client}: the template, and no AI is asked`, d.st === 200 && d.asked === 0 && d.p.ai === false && d.p.status === 'draft' && d.p.body.startsWith('Hi Sam,') && d.p.body.includes('[PRICE]') && d.p.body.includes('Weekly updates.') && d.p.body.includes('https://cal.com/x'), JSON.stringify(d));
+}
+for (const client of ['trial', 'start']) { const d = await draftAs(client); ok(`${client}: AI writes it`, d.asked === 1 && d.p.ai === true, JSON.stringify(d)); }
+{ const admin = { role: 'admin', clientId: 'agency_demo' }, own = await draftAs('default', admin), theirs = await draftAs('free', admin);
+  ok("BytesFX's own leads are on no plan", own.asked === 1 && own.p.ai === true, JSON.stringify(own));
+  ok("a Free client's lead gets the template from BytesFX too", theirs.asked === 0 && theirs.p.ai === false, JSON.stringify(theirs)); }
+{ const real = env.DB.prepare; env.DB.prepare = (sql) => { if (/SELECT plan, trial_started_at/.test(sql) && new Error().stack.includes('aiProposals')) throw new Error('down'); return real(sql); };
+  const d = await draftAs('start'); env.DB.prepare = real; ok('a plan that cannot be read costs the AI, not the draft', d.st === 200 && d.asked === 0 && d.p.status === 'draft', JSON.stringify(d)); }
+// The two drafts nobody presses a button for
+for (const [client, ai] of [['free', false], ['start', true]]) {
+  const id = idOf(client); const thread = client.repeat(5).slice(0, 15); db.prepare('UPDATE leads SET proposal = NULL, thread_token = ? WHERE id = ?').run(thread, id); LLM.complete = async (a) => /proposal/i.test(a.system) ? (llmCalls.push(a), { text: PROPOSAL_AI }) : llm0(a);
+  let before = asked(); sent.length = 0;
+  await mod.default.email({ to: `reply+${thread}@reply.bytesfx.com`, from: `sam@${client}.org`, raw: new Response(`From: sam@${client}.org\r\nSubject: Re\r\n\r\nA clinic site, more bookings, £4,000, by March. By email please.\r\n`).body, setReject: () => {} }, env, ctx); await settle();
+  let q2 = JSON.parse(db.prepare('SELECT proposal FROM leads WHERE id = ?').get(id).proposal || '{}');
+  ok(`${client}, after a reply: ${ai ? 'AI' : 'the template'}, and the owner is told`, q2.status === 'draft' && q2.ai === ai && asked() - before === (ai ? 1 : 0) && sent.some(e => e.to[0] === `owner@${client}.com`), JSON.stringify(q2));
+  db.prepare('UPDATE leads SET proposal = NULL, replied_at = NULL, last_reply_at = NULL WHERE id = ?').run(id); db.prepare("DELETE FROM lead_messages WHERE lead_id = ?").run(id);
+  db.prepare("INSERT INTO lead_messages (lead_id, client_id, direction, kind, status, scheduled_for, ts) VALUES (?, ?, 'task', 'details_timeout', 'scheduled', 1, 1)").run(id, client);
+  before = asked(); await mod.default.scheduled({ scheduledTime: Date.parse('2026-12-25T10:08:00Z') }, env, ctx); await settle();
+  q2 = JSON.parse(db.prepare('SELECT proposal FROM leads WHERE id = ?').get(id).proposal || '{}');
+  ok(`${client}, when they don't answer: ${ai ? 'AI' : 'the template'}`, q2.status === 'draft' && q2.ai === ai && asked() - before === (ai ? 1 : 0), JSON.stringify(q2));
+}

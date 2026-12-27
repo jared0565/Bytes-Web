@@ -3833,7 +3833,7 @@ function ldBriefHtml(l) {
 }
 
 function ldProposalHtml(l) {
-    const p = ldProposal(l);
+    const p = ldProposal(l), words = proposalWords(isFreeLocked(), userRole === 'admin');
     const fmtDay = (ts) => new Date(ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
     if (p?.status === 'sent') {
         return `<h4>Proposal</h4><div class="ld-outcome${p.acceptedAt ? ' ld-outcome-won' : ''}">
@@ -3849,13 +3849,13 @@ function ldProposalHtml(l) {
             <div class="ld-row-inline">
                 <button type="button" class="cl-btn ld-primary" data-prop="send">Send proposal</button>
                 <button type="button" class="cl-btn" data-prop="save">Save draft</button>
-                <button type="button" class="cl-btn" data-prop="draft">Redraft with AI</button>
+                <button type="button" class="cl-btn" data-prop="draft">${words.redraft}</button>
                 <button type="button" class="cl-btn" data-prop-discard hidden>Discard my changes</button>
                 <span class="cb-hint" id="ld-prop-status" role="status"></span>
             </div>`;
     }
     if (!l.email || l.unsubscribed || l.outcome) return '';
-    return `<h4>Proposal</h4><div class="ld-row-inline"><button type="button" class="cl-btn" data-prop="draft">Draft a proposal</button><span class="cb-hint" id="ld-prop-status" role="status">Writes one from what they've told you, for you to review before anything is sent.</span></div>`;
+    return `<h4>Proposal</h4><div class="ld-row-inline"><button type="button" class="cl-btn" data-prop="draft">Draft a proposal</button><span class="cb-hint" id="ld-prop-status" role="status">${words.hint}</span></div>`;
 }
 
 // Edits to a draft that are not saved yet: kept while the page is open (proposal-edits.js)
@@ -3894,7 +3894,7 @@ function ldWireProposal(l, body) {
             if (b.length) { st().textContent = `Fill in ${b[0]} first.`; ta.focus(); return; }
             if (!confirm(`Send this proposal to ${l.name || l.email}?`)) return;
         }
-        if (action === 'draft' && ta && ta.value.trim() && !confirm('Replace this draft with a new AI draft? Your edits will be lost.')) return;
+        if (action === 'draft' && ta && ta.value.trim() && !confirm(proposalWords(isFreeLocked(), userRole === 'admin').replace)) return;
         btn.disabled = true;
         if (st()) st().textContent = action === 'draft' ? 'Drafting… (up to a minute)' : action === 'send' ? 'Sending…' : 'Saving…';
         try {

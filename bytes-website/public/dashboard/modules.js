@@ -14,7 +14,7 @@ import { makeResetRequest, makeResetDecision } from './twofa-reset.js';
 import { wireLimitNotes, clearLimitNotes } from './limit-notes.js';
 import { makeCampaignWindow } from './campaign-window.js';
 import { makeDomainList } from './domain-list.js';
-import { makeProposalEdits } from './proposal-edits.js';
+import { makeProposalEdits, proposalWords } from './proposal-edits.js';
 import { upgradeTarget } from './upgrade-links.js';
 import { makeAiCosts } from './ai-costs.js';
 import { makeFindPerson } from './find-person.js';
@@ -29,7 +29,7 @@ Object.assign(window, {
     CB_MODE_NOTES, CB_MODE_NOTES_MODEL_HIDDEN, cbModeNote, makeSigninLink, makeSiteForm, makeClientForms,
     makeClientEditor, makeDeviceForget, makeAccountPage, makeCodesPanel, wireAvatarMenu, setRecoveryInput, takeAfterSigninView,
     makeResetRequest, makeResetDecision, wireLimitNotes, clearLimitNotes, wireCodeBoxes,
-    makeCampaignWindow, makeDomainList, makeProposalEdits, upgradeTarget, makeBillingPage, keepBillingReturn, makeAiCosts, makeFindPerson,
+    makeCampaignWindow, makeDomainList, makeProposalEdits, proposalWords, upgradeTarget, makeBillingPage, keepBillingReturn, makeAiCosts, makeFindPerson,
     keepChatLink, linkedMessage, loadLinkedChat, forgetShared, budgetAmount, budgetCurrency,
     makeClientDelete, mcUnfinishedChip, emailStatus, makeLockedNote,
 });

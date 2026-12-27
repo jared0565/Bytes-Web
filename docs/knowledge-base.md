@@ -917,7 +917,8 @@ filters, CSV export and a lead drawer.
    Dropbox link.
 3. **Brief.** An AI reads the reply for need, goals, budget, timeline, references and links. Anything missing is asked for
    **once**. If there is no answer after 3 days, the proposal is drafted with `[blanks]` in it.
-4. **Proposal.** Drafted by AI for every lead who replies, and **never sent automatically**. The owner edits it in the
+4. **Proposal.** Drafted for every lead who replies, and **never sent automatically**: by AI on a trial, on a paid plan and
+   for BytesFX's own leads, else from the template (`aiProposals`, since 27 Dec 2026). The owner edits it in the
    drawer. Send is blocked while any `[blanks]` remain. Once sent, the lead moves to Opportunity, gets up to three
    follow-ups if they stay quiet (days 3, 7 and 12, see "Framework campaigns" below), and a "yes" reply is flagged.
 5. **Won or Lost** records an amount or a reason. Analytics shows reply rate, win rate, revenue won and time to close.
@@ -933,7 +934,7 @@ flowchart TD
   replied -- yes --> store["Reply stored as evidence<br/>attachments to R2"]
   store --> brief["AI brief: need, goals, budget,<br/>timeline, references, links"]
   brief --> missing{"Anything missing?"}
-  missing -- no --> draft["AI drafts the proposal"]
+  missing -- no --> draft["Proposal drafted: by AI,<br/>or from the template on Free"]
   missing -- yes --> ask["Missing items asked for once"]
   ask -- "lead answers" --> draft
   ask -- "no answer after 3 days" --> blanks["Proposal drafted with [blanks]"]
@@ -1263,8 +1264,8 @@ The owner's full list, with the detail, is in `HANDOVER.md` section 11. The main
 - **Plan change and websites.** Fixed on 27 Oct 2026: a downgrade now cuts the saved website list to the new plan's
   limit at once (and an hourly pass repairs a list left over from an earlier downgrade). Before that, a downgrade kept
   the list until the client next saved it, so the widget kept working on websites the new plan did not include.
-- **Free plan after the trial.** AI email work (the questions email, reply reading and proposal drafts) has no plan check.
-  Only campaigns are held back.
+- **Free plan after the trial.** AI wording the questions email and AI reading a lead's replies have no plan check.
+  Campaigns and AI proposals are held back.
 - **Pricing copy against the code.** Some claims on the Pricing section are not enforced by code (for example, premium
   models on Business and Enterprise). `HANDOVER.md` section 11, item 11, lists them.
 - **Chat limits are starting points.** The 10-message limit is a judgement, not a research figure. Review it after about
