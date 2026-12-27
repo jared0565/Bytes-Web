@@ -571,8 +571,8 @@ THIS TURN
 - This is your last reply. Do not ask a question: ${o.close}` : ''}`;
 }
 
-export default {
-	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+const site = {
+	async answer(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const arrived = Date.now();
 		const origin = request.headers.get('Origin');
 		const url = new URL(request.url);
@@ -954,6 +954,17 @@ export default {
 			console.error('Worker Error:', error);
 			return noAnswer();
 		}
+	},
+};
+
+export default {
+	// When a visitor closes the page before the reply, Cloudflare may stop the request, and with it the saving of their
+	// message and lead. waitUntil gives it up to 30 seconds more, from its first moment on. It is one piece of work,
+	// waited for twice: nothing runs twice.
+	fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+		const answer = site.answer(request, env, ctx);
+		if (request.method === 'POST') ctx.waitUntil(answer.catch((e) => console.error('Worker Error:', e)));
+		return answer;
 	},
 
 	// Hourly: a model a supplier has newly listed is proven with one test call before the picker offers
