@@ -314,6 +314,8 @@ run.
   to the deleted client. A deletion that never finished, a client made again, and an address with another chatbot are not touched.
 - **Clients' own leads and chats have no limit:** they are the client's to delete. Mailbox copies are deleted by hand.
 - Analytics for the Bytes website therefore counts chats for the last 12 months at most.
+- **Told to the public:** the Data Deletion page and section 5 of the privacy policy name these periods. `check-wording.mjs`
+  checks the sentences, so change the jobs, both pages and that check together. Invoices have no period there yet.
 
 **Sign-up claims (since December 2026).** `/api/register` used to check the mailbox and the client ID in KV and then
 write, so two requests racing with one proof both passed. Now each is one row of `signup_claims`, whose key
