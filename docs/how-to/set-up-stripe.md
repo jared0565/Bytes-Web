@@ -89,9 +89,11 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 - a cancellation with other work waiting for a bill: what is on the last bill, and that no refund email comes
 - cancelling with only a move up unpaid: the plan stays until the month ends. Stripe refuses a move up whose card fails, unless
   it is told to allow an unpaid bill, so this is rare
-- cancelling with a payment overdue while other monthly work is on the same subscription: the page asks the client to contact
-  BytesFX, and nothing is cancelled
-- cancelling with two plans at once, one of them overdue: the same. (Tests only.)
+- cancelling with a smaller plan booked, also with a payment overdue: the booking goes, and renewing brings back the current plan
+- cancelling while other monthly work is on the same subscription: the page says first that its payment stops too, and BytesFX
+  gets an email. Try it with the month paid and with a payment overdue
+- cancelling with two plans at once: "See my plans" opens Stripe's page with both. Cancel each of them once, also with a payment
+  overdue
 - a refund with no cancellation, and what it does to the plan
 - deleting the client, also with a payment overdue
 - deleting a client whose customer was already deleted in Stripe. It works like any other delete
@@ -120,6 +122,10 @@ Add the new price to the customer portal. Then change `plans.json`
 
 - Work that isn't a plan can be billed to the same customer in Stripe. Don't put `plan` in its price's metadata. Deleting
   the client cancels every subscription of that customer, including those.
+- Put other monthly work on a subscription of its own, never on the plan's. On the plan's subscription its payment stops when the
+  client cancels the plan. If that happens, the email says so: make a new subscription for the work that starts on that day.
+- To take a plan away by hand, end its subscription. Don't take the plan off a subscription and leave other work on it: the client
+  then keeps the plan here without paying, and can't cancel it.
 - Refund in Stripe. Refunding and cancelling are separate choices there.
 - Don't delete a customer in Stripe while their client exists: their subscription ends and they move to Free. They can
   buy again, as a new customer (checked in automated tests only).
