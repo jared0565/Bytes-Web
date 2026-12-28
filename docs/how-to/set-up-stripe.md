@@ -82,8 +82,11 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 - signing out while on Stripe's page, then coming back
 - a failed payment, then a paid one
 - a failed payment that is never paid: the plan goes to Free, and "See past invoices" has nothing left to pay
-- cancelling, also with a payment overdue, and renewing before the month ends. With a payment overdue, the plan ends when
-  Stripe's retries run out, even if that is before the date on the cancellation
+- cancelling, and renewing before the month ends
+- cancelling with a payment overdue, on "Plan & billing": the plan ends at once, the bill is void, and Stripe doesn't try the
+  card again. Try it with a smaller plan booked too, and once with the bill of the renewal on which that plan starts
+- the same with US$10 of other work on the overdue bill: the plan ends, the bill stays open, and BytesFX gets an email
+- a cancellation with other work waiting for a bill: what is on the last bill, and that no refund email comes
 - a refund with no cancellation, and what it does to the plan
 - deleting the client
 - deleting a client whose customer was already deleted in Stripe. It works like any other delete
@@ -93,6 +96,9 @@ Also confirm what the pretend Stripe could only assume: finding a price by its l
 pages, the `bytesfx_client_id` metadata on a `checkout.session.completed` message, the shape of an error reply, and a message
 that Stripe itself signed. The buttons for one move or a cancellation should open the page that confirms it. If Stripe's
 front page opens instead, the portal's settings don't offer that move, and the log says so.
+
+Check that the live key can read bills before anyone can buy: open one client's bills with it, or look for "could not be read" in the
+log. Without that, an overdue client can only cancel for the end of the month.
 
 Before the live keys are set, cancel each practice subscription in Stripe and check that the client's plan is Free, or delete
 the test client. A practice subscription no longer counts once live keys are set, and the plan would stay on. It can't be set

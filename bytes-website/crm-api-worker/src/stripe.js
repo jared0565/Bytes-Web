@@ -100,11 +100,14 @@ const isOurs = (sub, row, order) => sub.id === row.subscription_id || !!sub.meta
 // Their plan subscriptions that are over
 export const endedPlans = (subs, row, order) => subs.filter(s => ENDED.has(s.status) && isOurs(s, row, order));
 
+// And those that still go on
+export const livePlans = (subs, row, order) => subs.filter(s => LIVE.has(s.status) && isOurs(s, row, order));
+
 // subs: every subscription the customer has. row: what the billing table says now. order: plan ids, smallest
 // first. Returns { sub, plan } to record (plan null = no paid plan), or { sub: null } when there is nothing to
 // record. `problem` is for the log; whatever the reason, it never takes a plan away.
 export function readSubscriptions(subs, row, order) {
-    const live = subs.filter(s => LIVE.has(s.status) && isOurs(s, row, order)).sort((a, b) => b.created - a.created);
+    const live = livePlans(subs, row, order).sort((a, b) => b.created - a.created);
     const sub = live.find(s => PAID_FOR.has(s.status)) || live[0];
     if (!sub) {
         // The plan goes only when the subscription it came from is seen to have ended
@@ -129,6 +132,31 @@ export async function bookedMove(env, sub, order) {
     const plan = planOf(next.items?.find(i => order.includes(planOf(i)))) || '';
     return plan && plan === planOf(planItem(sub, order)) ? null : { plan, at: next.start_date * 1000 };
 }
+// ── A subscription's bills ───────────────────────────────────────────────────
+// A bill can hold more than the plan: work that BytesFX billed to the same customer is put on their next bill.
+// The list of bills may carry only the first lines of each, so a bill that isn't whole is read again
+export async function billLines(env, bill) {
+    const { data = [], has_more: more, total_count: all = data.length } = bill.lines || {};
+    return data.length && !more && all === data.length ? data : (await stripe(env, 'GET', `/invoices/${bill.id}/lines`, { limit: '100' })).data || [];
+}
+const isMove = (l) => !!l.parent?.[l.parent.type]?.proration; // the difference after a move to another plan
+const isPlan = (l) => l.parent?.type === 'subscription_item_details' || isMove(l);
+// Nothing on it but the plan. With two things on one subscription, its lines don't say which is which
+export const planOnly = (lines, sub) => lines.length > 0 && lines.every(isPlan) && sub.items?.data?.length === 1;
+export const hasPlan = (lines) => lines.some(isPlan);
+// Paid as its subscription ended, or later: from 5 minutes before, for a payment that was on its way. Not longer ago than
+// 30 days, because what BytesFX was told is forgotten after 60 (reconcileBilling), and would be told again
+export const paidTooLate = (bill, sub) => {
+    const paid = bill.status === 'paid' && bill.amount_paid > 0 && bill.status_transitions?.paid_at;
+    return !!paid && !!sub.ended_at && paid >= sub.ended_at - 5 * 60 && paid * 1000 > Date.now() - 30 * 86400000;
+};
+// Whether one of these bills, newest first, has paid for the month that is running, whatever Stripe says it was made for
+export async function monthPaid(env, bills, sub, order) {
+    const end = planItem(sub, order)?.current_period_end;
+    for (const b of bills.slice(0, 20)) if (b.status === 'paid' && (await billLines(env, b)).some(l => isPlan(l) && !isMove(l) && l.period?.end >= end)) return true;
+    return false;
+}
+
 export function subscriptionDates(sub, order) {
     const end = (planItem(sub, order)?.current_period_end || 0) * 1000;
     return { periodEnd: end, cancelAt: sub.cancel_at ? sub.cancel_at * 1000 : sub.cancel_at_period_end ? end : 0 };
