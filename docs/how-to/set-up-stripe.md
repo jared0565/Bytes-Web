@@ -3,7 +3,7 @@
 How to switch on payment for Starter, Pro and Business. Do it all in a Stripe **sandbox** (the practice area) first, then
 again in live mode. How it works is in the [knowledge base, section 6](../knowledge-base.md#6-plans-bot-modes-and-limits).
 
-**Status, 24 Dec 2026:** everything under "Practise" was checked in a sandbox, except the one item marked "tests only", and
+**Status, 28 Dec 2026:** everything under "Practise" was checked in a sandbox, except what is marked "tests only", and
 what real Stripe did differently is fixed. The test clients are deleted, so nobody can buy. Live mode is not set up yet.
 
 ## In Stripe
@@ -87,8 +87,13 @@ With a test client, Stripe's test cards and a test clock, check each of these in
   card again. Try it with a smaller plan booked too, and once with the bill of the renewal on which that plan starts
 - the same with US$10 of other work on the overdue bill: the plan ends, the bill stays open, and BytesFX gets an email
 - a cancellation with other work waiting for a bill: what is on the last bill, and that no refund email comes
+- cancelling with only a move up unpaid: the plan stays until the month ends. Stripe refuses a move up whose card fails, unless
+  it is told to allow an unpaid bill, so this is rare
+- cancelling with a payment overdue while other monthly work is on the same subscription: the page asks the client to contact
+  BytesFX, and nothing is cancelled
+- cancelling with two plans at once, one of them overdue: the same. (Tests only.)
 - a refund with no cancellation, and what it does to the plan
-- deleting the client
+- deleting the client, also with a payment overdue
 - deleting a client whose customer was already deleted in Stripe. It works like any other delete
 - buying again after the customer was deleted in Stripe. A new customer is made. (Tests only.)
 
