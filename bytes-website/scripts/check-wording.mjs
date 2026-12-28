@@ -52,6 +52,12 @@ says('the Data Deletion page', deletion, 'The 24 months start when your account 
 says('the Privacy Policy', retention, 'for 24 months after your account is deleted, to stop repeat free trials');
 says('the Privacy Policy', retention, 'database backups for up to 30 days');
 
+// Where fonts come from. The pages ask for Google Fonts, but Cloudflare Fonts serves them from our own address. That is a
+// setting in Cloudflare which this build can't see (knowledge base, section 10). crm-api's own pages are not behind it
+const cookies = page('cookie-policy.html');
+says('the Cookie Policy', cookies, 'The fonts on this website come from our own web address.');
+says('the Cookie Policy', cookies, 'when you confirm an inquiry by email or unsubscribe, your browser fetches the fonts from Google Fonts');
+
 // Prices. If BytesFX registers for VAT, this sentence changes on the same day, in both places and here
 const PRICES = "Chatbot plan prices are in US dollars. The price shown is the total you pay us. We don't add VAT at the moment.";
 says('the pricing section', page('ai-chatbot/index.html'), PRICES);
