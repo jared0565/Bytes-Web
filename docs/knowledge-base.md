@@ -1255,6 +1255,10 @@ model-catalogue requests mocked. Never point a UI check at production.
 - **No inline scripts.** The Content Security Policy in `public/_headers` allows only the site's own scripts
   (`script-src 'self'`). Styles and fonts may also come from Google Fonts, and pages may call only crm-api and
   chatbot-api (`connect-src`).
+- **Fonts and the cookie policy.** The pages link Google Fonts, but on `web.bytesfx.com` Cloudflare replaces the links and
+  serves the fonts from `/cf-fonts/` (seen on every public page on 28 Dec 2026). crm-api's own pages (confirm an inquiry,
+  unsubscribe) are on another address and still load them from Google. The cookie policy (section 6) says both, so change it
+  if that Cloudflare setting or those pages change.
 - **Design follows `CLAUDE.md`:** a custom palette, layered shadows, no `transition-all`, and hover, focus and active
   states on every clickable element.
 - **No em-dashes in what a customer reads.** The owner's rule, from 27 Oct 2026: the em-dash (—) is not used in the
