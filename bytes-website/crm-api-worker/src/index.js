@@ -2325,10 +2325,18 @@ async function cancelOverdue(env, { client_id: clientId, live }) {
     const over = async () => {
         let bill = '';
         try {
-            const sub = await stripe(env, 'GET', `/subscriptions/${id}`), [month] = await monthBills(env, await billsOf(env, id), sub, SOLD_ORDER);
+            const sub = await stripe(env, 'GET', `/subscriptions/${id}`);
+            let [month] = await monthBills(env, await billsOf(env, id), sub, SOLD_ORDER);
+            const mixed = month?.status === 'open' && !await planOnly(env, await billLines(env, month), sub, SOLD_ORDER);
+            // Stripe's own message about the end may have come first, and still be cancelling the bill. It is only looked at
+            // here: a second one cancelling it could tell BytesFX of a fault that isn't there
+            for (let i = 0; i < 8 && month?.status === 'open' && !mixed; i++) {
+                await new Promise(r => setTimeout(r, 500));
+                month = await stripe(env, 'GET', `/invoices/${month.id}`);
+            }
             if (month && paidTooLate(month, sub)) bill = 'paid';
             else if (month?.status === 'void') bill = 'void';
-            else if (month?.status === 'open' && !await planOnly(env, await billLines(env, month), sub, SOLD_ORDER)) bill = 'mixed';
+            else if (mixed) bill = 'mixed';
         } catch (err) { console.error('[Billing] The bill of a plan that was cancelled could not be read:', clientId, err); }
         return [{ ended: true, bill }];
     };

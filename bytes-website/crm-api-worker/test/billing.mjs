@@ -1701,6 +1701,21 @@ await part('cancelling while a payment is overdue', async () => {
     c = await overdue('odg'); S.gate = async x => { if (x.path === '/subscriptions') { S.gate = null; gotPaid('in_odg'); subOf('odg').status = 'active'; } }; [st, j] = await cancel('odg'); S.gate = null;
     ok('paid before we look: the plan stays', st === 409 && subOf('odg').status === 'active' && planOf('odg') === 'pro', st + JSON.stringify(j));
 
+    // Stripe's own message about the end comes first, and is still busy with the bill when the client is answered
+    const messageFirst = async (id, meanwhile) => {
+        const c = await overdue(id); let message, atBill; const busy = new Promise(r => { atBill = r; }), from = S.calls.length;
+        S.gate = async x => {
+            if (x.path === '/subscriptions' && subOf(id).status === 'canceled' && !message) { message = changed(c); await busy; }
+            if (x.path === `/invoices/in_${id}/void`) { atBill(); await new Promise(r => setTimeout(r, 1000)); meanwhile?.(); }
+        };
+        const [st, j] = await cancel(id); await message; S.gate = null;
+        return { st, j, m: await mailed(id), voids: S.calls.slice(from).filter(x => x.path === `/invoices/in_${id}/void`).length };
+    };
+    let mf = await messageFirst('omf1');
+    ok('Stripe\'s message is first: the answer still says that the bill is cancelled, and it is cancelled once', mf.st === 200 && mf.j.ended && mf.j.bill === 'void' && mf.voids === 1 && mf.m.length === 1, JSON.stringify(mf.j) + mf.voids + list(mf.m));
+    mf = await messageFirst('omf2', () => gotPaid('in_omf2'));
+    ok('and so if it was paid meanwhile', mf.st === 200 && mf.j.bill === 'paid' && has(mf.m, /refund the plan part/i) === 1, JSON.stringify(mf.j) + list(mf.m));
+
     // Stripe fails
     await overdue('odh'); S.fail = x => x.path === '/invoices'; b = await bill('odh'); [st, j] = await cancel('odh'); const [ph, , fh] = await portalFor('odh', { plan: 'free' }); S.fail = null; m = await mailed('odh');
     ok('bills that can\'t be read: nothing is ended, and Stripe\'s own page can still cancel. The key is told of, a moment without an answer is not', b.show && b.cancel === '' && st === 502 && /Nothing has been cancelled/.test(j.error) && subOf('odh').status === 'past_due' && ph === 200 && fh[0]?.['flow_data[type]'] === 'subscription_cancel' && m.length === 0, JSON.stringify([b.cancel, st, j, ph]) + list(m));
