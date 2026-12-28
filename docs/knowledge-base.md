@@ -538,9 +538,10 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
 
 | Route | What it does |
 |---|---|
-| `GET /api/billing` | How the client's plan is paid for, what they can do, and what each smaller plan would take away. `?check=1` asks Stripe first |
+| `GET /api/billing` | How the client's plan is paid for, what they can do, and what each smaller plan would take away. `?check=1` asks Stripe first. With a payment overdue, `cancel` says what cancelling does |
 | `POST /api/billing/checkout` | `{ plan }`: the address of a Stripe page to pay on |
 | `POST /api/billing/portal` | The address of Stripe's page for card, plan, invoices and cancelling. With `{ plan }`, the page that confirms that move (`free` = cancel) |
+| `POST /api/billing/cancel` | Only with a payment overdue: ends the plan now and gives up the unpaid bill |
 | `POST /api/webhooks/stripe` | Signed messages from Stripe |
 
 - **The page.** Clients see "Plan & billing" in the dashboard's menu (`billing-page.js`) once `show` in `GET /api/billing` is
@@ -575,6 +576,19 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
   mode is only fitted again if an earlier change of plan didn't reach the settings.
 - A failed payment keeps the plan while Stripe retries. The plan goes to Free only when the subscription is seen to have
   ended, or is unpaid or paused. A fault or an odd answer changes nothing and logs an error.
+- **Cancelling with a payment overdue** happens on our own page, and ends the plan at once (`cancelOverdue`). Only the
+  client's own press does that. A cancellation made in Stripe keeps its date. The subscription is ended first and its bill voided
+  after, so a fault in between can't lead to another charge. `overdueCancel` decides which way it goes: `now`, or `later` if the
+  running month is paid and something else is overdue, such as an upgrade (Stripe's page, at the end of the month). It is `other`
+  if they have two plans, and `shared` if other monthly work is on the same subscription and would end too: they contact us. If
+  the bills can't be read it is empty, and Stripe's page is used. BytesFX gets an email if the key is what was refused.
+  Stripe's front page doesn't offer cancelling while a payment is overdue.
+- **A bill with other work on it** is never voided by the code. Stripe puts work billed to the same customer on their next plan
+  bill. When the plan ends, such an unpaid bill stays open and BytesFX gets an email each week until it is settled in Stripe. If the client is deleted
+  here, there is one last email.
+- **A bill paid as its plan ended, or later,** gives BytesFX one email to look at a refund (`paidTooLate`). When a plan is
+  ended at once, work that was waiting for a bill goes on the next bill of another subscription of theirs, or on none. When a
+  cancelled plan runs out, Stripe puts it on a last bill. So the email about the end says to look before billing it.
 - When a subscription has ended, the bills it left unpaid are voided in Stripe (`voidUnpaid`). So BytesFX gives up the last
   bill. The client would otherwise still be asked to pay for a plan that is over. Bills made by hand stay. If it fails, the
   plan still goes to Free, BytesFX gets an email, and the daily check tries again. The key needs "Write" for Invoices.

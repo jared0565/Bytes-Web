@@ -3,7 +3,7 @@
 //
 // The server decides what a client may do (GET /api/billing). Two rules here: the page says that a plan is on
 // only after the server has said so, and what a smaller plan takes away is shown before Stripe's page is opened,
-// because Stripe's page can't show it.
+// because Stripe's page can't show it. One change is made here and not at Stripe: ending a plan whose payment is overdue.
 // A module, so the tests import it. main.js calls makeBillingPage (handed over by modules.js).
 import { keepAfterSignin } from './account.js';
 
@@ -129,13 +129,36 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
     const changes = (x) => { const lines = lostLines(x.lost, data); return lines.length ? list(lines) : '<p class="bill-note">Nothing you use now changes.</p>'; };
     // Settings the move removes. Everything else is back with the plan
     const again = ({ websites, badge, branding }) => (websites || badge || branding ? '<p class="bill-note">Websites, badge and bot settings that are removed don\'t come back by themselves if you move up again later.</p>' : '');
-    if (below.length && leaving) {
-        cards.push(`
+    const whatChanges = () => `
         <div class="glass-panel acc-card">
             <h3 class="acc-title">What changes on ${nameOf(leaving)}</h3>
             ${changes(below[0])}
+        </div>`;
+    // Overdue: b.cancel is what cancelling does now, from the server ('now', 'later', 'other', 'shared', or '' when it can't tell)
+    const overdue = b.manage && b.subscribed && b.status === 'past_due';
+    if (overdue && b.cancel === 'now') {
+        const free = b.smaller.find(x => x.plan === 'free'), what = b.plan === 'free' ? 'subscription' : `${name} plan`;
+        if (below.length && leaving && leaving !== 'free') cards.push(whatChanges());
+        cards.push(`
+        <div class="glass-panel acc-card">
+            <h3 class="acc-title">${ends ? 'End your plan now' : 'Cancel'}</h3>
+            <p class="bill-note">Cancelling ends your ${what} now, not at the end of the month.</p>
+            <details class="bill-down">
+                <summary>Cancel and move to Free</summary>
+                <div class="bill-down-body">${free ? changes(free) + again(free.lost) : ''}<p class="bill-note">You won't owe the plan fee for this month. This can't be undone.${b.selling ? ' You can buy a plan again.' : ''}</p>${button('end', 'Cancel my plan now')}</div>
+            </details>
         </div>`);
-    } else if (below.length) {
+    } else if (overdue && b.cancel != null && (['other', 'shared'].includes(b.cancel) || b.next || ends)) {
+        // Stripe's page can't cancel these
+        if (below.length && leaving) cards.push(whatChanges());
+        cards.push(`
+        <div class="glass-panel acc-card">
+            <h3 class="acc-title">Cancel</h3>
+            <p class="bill-note">${{ other: 'You have two plans. Contact us to cancel one of them.', shared: 'Your plan is billed together with other work. Contact us to cancel it.' }[b.cancel] || (ends ? 'To end it sooner, contact us.' : 'To cancel, contact us.')}</p>
+            <div class="bill-act">${contact('Contact us')}</div>
+        </div>`);
+    } else if (below.length && leaving) cards.push(whatChanges());
+    else if (below.length) {
         cards.push(`
         <div class="glass-panel acc-card">
             <h3 class="acc-title">${below.length > 1 ? 'Move to a smaller plan, or cancel' : 'Cancel'}</h3>
@@ -235,7 +258,7 @@ export function makeBillingPage(page) {
         fault(''); say('');
         all.forEach(x => { x.disabled = true; });
         btn.textContent = 'Opening Stripe…';
-        let wrong = '', status = 0;
+        let wrong = '', status = 0, cancel;
         try {
             const res = await apiFetch(`${API_BASE}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(what) });
             const answer = await res.json().catch(() => ({}));
@@ -247,13 +270,48 @@ export function makeBillingPage(page) {
                 return;
             }
             wrong = answer.error || 'That didn\'t work. Please try again in a minute.';
+            cancel = answer.cancel;
         } catch { wrong = 'That didn\'t work. Check your connection and try again.'; }
         busy = false;
         all.forEach(x => { x.disabled = false; });
         btn.textContent = label;
         fault(wrong);
         if (status === 409) await load(true); // something has changed since the page was drawn
+        if (cancel && b.status === 'past_due') b = { ...b, cancel }; // what cancelling does, when the page didn't know
         draw();
+        refocus(btn);
+    }
+    // Ends an overdue plan. Whatever the answer, the server is asked where things stand before anything is said: the answer
+    // can be lost, and the plan can have ended all the same
+    async function end(btn) {
+        if (busy) return;
+        busy = true;
+        const label = btn.textContent, all = [...body.querySelectorAll('button')];
+        fault(''); say('');
+        all.forEach(x => { x.disabled = true; });
+        btn.textContent = 'Cancelling…';
+        let answer = null, refused = '';
+        try {
+            const res = await apiFetch(`${API_BASE}/api/billing/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            answer = await res.json();
+            if (!res.ok) refused = answer.error || '';
+        } catch { answer = null; }
+        let gone = false;
+        for (let look = 0; ; look++) {
+            const fresh = await load(true);
+            gone = fresh && !b.subscribed && !b.settling;
+            if (gone || refused || look === 5) break;
+            await new Promise(r => setTimeout(r, LOOKS[look]));
+        }
+        busy = false;
+        all.forEach(x => { x.disabled = false; });
+        btn.textContent = label;
+        draw(true);
+        const money = { void: ' You don\'t owe the plan fee for this month.', paid: ' Your payment went through at the same moment. We\'ll refund the plan fee.',
+            mixed: ' Your last bill also has other work on it. We\'ll contact you about it.' };
+        if (gone) say(`Your plan has ended.${money[answer?.bill] || ''}`);
+        else if (answer?.ended) say('Your plan has ended. This page shows it soon.');
+        else fault(refused || 'We couldn\'t confirm that your plan was cancelled. Look at this page again in a minute.');
         refocus(btn);
     }
     // A button that was pressed and is gone takes the keyboard's place with it: the page has it then
@@ -262,6 +320,7 @@ export function makeBillingPage(page) {
         const { act: what, plan } = btn.dataset;
         if (what === 'buy') return leave(btn, '/api/billing/checkout', { plan });
         if (what === 'move') return leave(btn, '/api/billing/portal', { plan });
+        if (what === 'end') return end(btn);
         if (what === 'manage') return leave(btn, '/api/billing/portal', {});
         if (what === 'check') {
             const paid = waiting === 'long';

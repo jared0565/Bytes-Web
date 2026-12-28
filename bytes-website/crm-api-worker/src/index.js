@@ -13,7 +13,7 @@ import PLAN_DATA from '../../public/plans.json';
 // Proof and offers settings, and the framework copy built from them
 import { OFFER_FIELDS, cleanOffers, offersOf, campaignPS, ruleCampaignSteps, CAMPAIGN_DAYS, proposalExtras, withExtras, NUDGE_DAYS, nudgeBody } from './frameworks.js';
 // Payment through Stripe (see "Billing")
-import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, endedPlans, bookedMove, subscriptionDates, LIVE, PAID_FOR, ENDED, NO_PLAN } from './stripe.js';
+import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, endedPlans, livePlans, bookedMove, subscriptionDates, billLines, planOnly, hasPlan, paidTooLate, monthBills, shared, LIVE, PAID_FOR, ENDED, NO_PLAN } from './stripe.js';
 
 // ─── Native Web Crypto JWT (no external library — Workers crypto.subtle) ─────
 async function signJWT(payload, secret, expiresIn = 28800) {
@@ -1868,20 +1868,50 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     return outrun(null); // their finishing the step is enough, whenever it was
 }
 
+const billsOf = async (env, id) => (await stripe(env, 'GET', '/invoices', { subscription: id, limit: '100' })).data || [];
 // The bills a plan left unpaid when it ended. Stripe keeps offering them to the client, and paying one would not bring
-// the plan back, so they are given up. Bills that BytesFX made by hand stay.
-async function voidBills(env, ended) {
-    const unpaid = (i) => ['open', 'uncollectible'].includes(i.status), bills = [];
-    for (const s of ended) bills.push(...(await stripe(env, 'GET', '/invoices', { subscription: s.id, limit: '100' })).data || []);
-    for (const i of bills.filter(i => unpaid(i) && i.billing_reason !== 'manual')) {
-        // Another message may have done it already, or the client may have just paid it
-        try { await stripe(env, 'POST', `/invoices/${i.id}/void`); }
-        catch (err) { if (unpaid(await stripe(env, 'GET', `/invoices/${i.id}`))) throw err; }
+// the plan back, so they are given up. Bills that BytesFX made by hand stay, and so does one with other work on it: that
+// money may still be owed, so BytesFX is told each week for as long as the bill is open. It is also told of a bill that was
+// paid as the plan ended, or later. gone: the client is being deleted, so nobody looks at their bills after this.
+// Returns whether all of that could be written down
+async function voidBills(env, { client_id: clientId, live }, ended, gone = false) {
+    const unpaid = (i) => ['open', 'uncollectible'].includes(i.status), tell = [];
+    let fault = null;
+    const settle = async (bill, sub) => {
+        let now = bill;
+        if (unpaid(bill)) {
+            if (!await planOnly(env, await billLines(env, bill), sub, SOLD_ORDER)) {
+                const notice = problemNotice(live, clientId, `other-work-${bill.id}`, ['A plan of theirs has ended. Its unpaid bill has, or may have, other work on it, so it was not cancelled.',
+                    bill.auto_advance === false ? 'Stripe no longer collects it by itself, but they can still pay it.' : 'Stripe may still try to collect it.',
+                    'Void it in Stripe first. Then, if the other work is still owed, make a new bill for that.', ...(gone ? ['The client is deleted here. Do it now: nobody will remind you, or tell you if the bill is paid.'] : [])], `invoices/${bill.id}`);
+                tell.push(gone ? { ...notice, key: `deleted-bill:${bill.id}` } : notice);
+                return;
+            }
+            // Another message may have done it already, or the client may have just paid it
+            try { await stripe(env, 'POST', `/invoices/${bill.id}/void`); }
+            catch (err) { now = await stripe(env, 'GET', `/invoices/${bill.id}`); if (unpaid(now)) throw err; }
+        }
+        if (paidTooLate(now, sub) && await hasPlan(env, await billLines(env, bill), sub, SOLD_ORDER)) {
+            tell.push({ key: `refund:${bill.id}`, subject: 'Check for a refund: {who}', link: stripePage(live, `invoices/${bill.id}`),
+                lines: ['A bill was paid as their plan ended, or after that. That plan has ended.', 'Look at the bill in Stripe, and refund the plan part of it if you haven\'t yet.'] });
+        }
+    };
+    // One that fails doesn't hide the others
+    for (const sub of ended) {
+        try {
+            for (const bill of (await billsOf(env, sub.id)).filter(i => i.billing_reason !== 'manual')) {
+                try { await settle(bill, sub); } catch (err) { fault ||= err; }
+            }
+        } catch (err) { fault ||= err; }
     }
+    const kept = await keepNotices(env, clientId, live, tell);
+    if (fault) throw fault;
+    return kept;
 }
 // The plan never waits for this: what fails is told to BytesFX, and tried again by the daily check
-async function voidUnpaid(env, { client_id: clientId, live, customer_id: customer }, ended) {
-    try { await voidBills(env, ended); }
+async function voidUnpaid(env, row, ended) {
+    const { client_id: clientId, live, customer_id: customer } = row;
+    try { await voidBills(env, row, ended); }
     catch (err) {
         console.error('[Billing] The unpaid bill of a plan that ended could not be cancelled:', clientId, err);
         await keepNotices(env, clientId, live, [problemNotice(live, clientId, 'unpaid-bill', ['A plan of theirs has ended, but Stripe did not let us check for an unpaid bill and cancel it. They may still be asked to pay it, and paying would not bring that plan back.',
@@ -1936,11 +1966,11 @@ async function tellNews(env, saved, sub, sure) {
     const planName = (id) => PLAN_BY_ID[id]?.name || id, plan = planName(now.plan), on = now.plan ? `They are on ${plan}.` : 'It gives them no plan yet.', paid = PAID_FOR.has(sub.status), link = stripePage(saved.live, `subscriptions/${sub.id}`);
     const add = (key, subject, ...lines) => news.push({ key: `${key}:${sub.id}`, subject, lines, link }), again = (kind) => `${kind}:${saved.claim}`;
     if (!LIVE.has(sub.status)) {
-        const why = { payment_failed: 'The payment kept failing.', payment_disputed: 'A payment was disputed with their bank.' }[sub.cancellation_details?.reason] || 'It was cancelled.';
-        if (was.status !== sub.status) add('ended', 'Subscription ended: {who}', why, 'It no longer gives them a plan, so they are on Free.', 'An unpaid bill for it is cancelled too. If that can\'t be done, you get another email.');
+        const why = { payment_failed: 'The payment kept failing.', payment_disputed: 'A payment was disputed with their bank.' }[sub.cancellation_details?.reason] || (was.status === 'past_due' ? 'It was cancelled with a payment overdue.' : 'It was cancelled.');
+        if (was.status !== sub.status) add('ended', 'Subscription ended: {who}', why, 'It no longer gives them a plan, so they are on Free.', 'Any unpaid bill for it is cancelled too, unless it has other work on it. If one is left, you get another email.', ...(shared(sub) ? ['Their subscription also had other work on it, and that has ended too.'] : []), 'If other work of theirs was waiting for a bill, look in Stripe whether it has been billed before you bill it.');
     } else {
         if (now.plan && !was.plan) add('sale', `New subscription: {who} is on ${plan}`, `They bought ${plan} and it is switched on.`);
-        else if (sub.status !== 'past_due' && paid && ['past_due', 'unpaid'].includes(was.status)) add(again('paid'), 'Paid after all: {who}', `The overdue payment went through. ${on}`);
+        else if (sub.status !== 'past_due' && paid && ['past_due', 'unpaid'].includes(was.status)) add(again('paid'), 'Paid after all: {who}', `The overdue payment went through. ${on}`, ...(now.cancel ? ['They had cancelled. If it was taken after that, look at whether to refund it.'] : []));
         else if (paid && was.status === 'paused') add(again('resumed'), 'Subscription on again: {who}', `Their subscription was paused and is running again. ${on}`);
         if (was.plan && was.plan !== now.plan) add(again('move'), `Plan changed: {who} is on ${plan}`, `They moved from ${planName(was.plan)} to ${plan}.`);
         else if (was.plan && paid && told[0].id !== sub.id) add(again('back'), `Plan changed: {who} is on ${plan}`, `They had two subscriptions, and the newer one no longer counts. ${on}`);
@@ -1948,7 +1978,7 @@ async function tellNews(env, saved, sub, sure) {
             if (sub.status === 'past_due') add(again('failed'), 'Payment failed: {who}', saved.plan ? `They keep ${plan} while Stripe tries again.` : 'They get no plan until it is paid.', 'Their dashboard asks them to update their card.');
             if (!paid) add(again('stopped'), 'Plan switched off: {who}', sub.status === 'paused' ? 'Their subscription is paused.' : 'Their payment failed and Stripe has stopped trying.', 'They are on the Free plan until it is paid.');
         }
-        if (now.cancel && now.cancel !== was.cancel) add(again('cancel'), 'Subscription cancelled: {who}', `It ends on ${dayOf(now.cancel)}${sub.status === 'past_due' ? ', or sooner if the overdue payment keeps failing' : ''}. They move to Free then, unless they renew before.`);
+        if (now.cancel && now.cancel !== was.cancel) add(again('cancel'), 'Subscription cancelled: {who}', `It ends on ${dayOf(now.cancel)}${sub.status === 'past_due' ? ', or sooner if the overdue payment keeps failing' : ''}. They move to Free then, unless they renew before.`, ...(sub.status === 'past_due' ? ['If a bill for a change of plan is open, settle or void it in Stripe.'] : []));
         if (was.cancel && !now.cancel) add(again('stays'), 'Staying after all: {who}', 'They took back their cancellation.');
     }
     try {
@@ -2053,13 +2083,16 @@ async function stopBilling(env, clientId, mode) {
         }
         await endCustomer(env, row);
         // And no plan bill to pay. Asked again, so that the subscriptions just cancelled are among them
-        try { await voidBills(env, endedPlans(await allSubscriptions(env, row.customer_id), row, SOLD_ORDER)); }
+        let told = true;
+        try { told = await voidBills(env, row, endedPlans(await allSubscriptions(env, row.customer_id), row, SOLD_ORDER), true); }
         catch (err) {
             // For a customer who was deleted in Stripe it may refuse every time. That must not keep the client here for good
             if (!(await stripe(env, 'GET', `/customers/${row.customer_id}`)).deleted) throw err;
             console.error('[Billing] An unpaid bill of a customer deleted in Stripe was not cancelled:', clientId, err);
             await keepNotices(env, '', row.live, [problemNotice(row.live, '', `bill-${row.customer_id}`, ['A client was deleted here. Their customer was deleted in Stripe before, and Stripe did not let us check for an unpaid bill and cancel it.', 'Look for an open bill of theirs in Stripe, and void it.'], `customers/${row.customer_id}`)]);
         }
+        // Nobody looks at this client again, so what BytesFX has to know is written down first
+        if (!told) throw new Error('Billing: a notice about their bills was not kept');
     }
 }
 
@@ -2141,8 +2174,11 @@ app.get('/api/billing', requireAuth, async (c) => {
     const user = payingClient(c);
     if (!user) return c.json({ error: 'Clients only' }, 403);
     const { clientId } = user, env = c.env, key = paymentsMode(env) !== null;
+    let asked = null;
+    // The dashboard can ask twice in one second, and the store takes one write a second for each key
+    const mayAsk = () => (asked ??= overIpLimit(c, `billing-check:${clientId}`, 30, 600).then(over => !over, () => true));
     const known = key && c.req.query('check') ? await billingRow(env, clientId) : null;
-    if (known?.customer_id && !(await overIpLimit(c, `billing-check:${clientId}`, 30, 600))) {
+    if (known?.customer_id && await mayAsk()) {
         try { await syncBilling(env, known); }
         catch (err) { console.error('[Billing] Stripe not checked:', clientId, err); }
     }
@@ -2151,6 +2187,16 @@ app.get('/api/billing', requireAuth, async (c) => {
     const { plan, inTrial } = await getPlanStatus(env, clientId), row = await billingRow(env, clientId);
     const selling = sellingTo(env, clientId), subscribed = LIVE.has(row?.status);
     const settling = !!row?.pending || (key && !!row?.plan && row.plan !== plan);
+    // Overdue: what a cancellation would do. It never holds the rest up for long
+    let cancel;
+    if (key && row?.status === 'past_due') {
+        cancel = '';
+        if (await mayAsk()) {
+            const look = overdueCancel(env, row);
+            c.executionCtx.waitUntil(look);
+            cancel = await Promise.race([look, new Promise(r => setTimeout(r, 3000, ''))]);
+        }
+    }
     return c.json({
         // Nobody sees the page before payments are on, apart from those who have been to pay already
         show: selling || !!row?.customer_id, selling, plan, inTrial, subscribed, status: row?.status || '', settling,
@@ -2161,6 +2207,7 @@ app.get('/api/billing', requireAuth, async (c) => {
         periodEnd: row?.period_end || 0, cancelAt: row?.cancel_at || 0,
         next: subscribed && row.next_plan != null ? { plan: row.next_plan, at: row.next_at || 0 } : null,
         smaller: subscribed && row.plan ? await lostOnSmaller(env, clientId, row.plan) : [],
+        cancel, // left out when undefined
     });
 });
 
@@ -2230,8 +2277,85 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
     } catch (err) { return stripeDown(c, err); }
 });
 
+// What cancelling does for a client whose payment is overdue. Never throws
+//   'now'    the month that is running isn't paid: the plan ends at once, and they don't owe it (POST /api/billing/cancel)
+//   'later'  that month is paid, and something else is overdue, such as an upgrade: it ends when the month does, on Stripe's page
+//   'other'  they have two plans, and we don't guess which one they mean: BytesFX does it
+//   'shared' other monthly work is on the same subscription, and would end with it: BytesFX does it
+//   ''       it can't be told right now
+async function overdueCancel(env, row) {
+    try {
+        const [subs, bills] = await Promise.all([allSubscriptions(env, row.customer_id), billsOf(env, row.subscription_id)]);
+        const sub = subs.find(s => s.id === row.subscription_id);
+        if (sub?.status !== 'past_due') return 'later'; // the row is behind
+        if (livePlans(subs, row, SOLD_ORDER).length > 1) return 'other';
+        if (shared(sub)) return 'shared';
+        return (await monthBills(env, bills.filter(b => b.status === 'paid'), sub, SOLD_ORDER)).length ? 'later' : 'now';
+    } catch (err) {
+        console.error('[Billing] What a cancellation would do could not be read:', row.client_id, err);
+        // A moment without an answer is no news
+        if ([401, 403].includes(err.status)) await keepNotices(env, row.client_id, row.live, [problemNotice(row.live, row.client_id, 'cancel', ['Their payment is overdue, and their bills could not be read in Stripe. If they cancel now, it is on Stripe\'s page, for the end of the month, and Stripe goes on trying their card until then.',
+            'The Stripe key may not be allowed to read bills: it needs "Write" for Invoices.'], `customers/${row.customer_id}`)]);
+        return '';
+    }
+}
+const ASK_US = { other: 'You have two plans. Contact us to cancel one of them.', shared: 'Your plan is billed together with other work. Contact us to cancel it.' };
+
+// POST /api/billing/cancel — for a client whose payment is overdue: ends their plan now, and gives up the unpaid bill.
+// The subscription is ended first. From then on Stripe doesn't try their card again, whatever fails afterwards, and
+// syncBilling does the rest, here or when Stripe's own message about it comes.
+app.post('/api/billing/cancel', requireAuth, async (c) => {
+    const user = payingClient(c);
+    if (!user) return c.json({ error: 'Clients only' }, 403);
+    const { clientId } = user, env = c.env;
+    const row = paymentsMode(env) === null ? null : await billingRow(env, clientId);
+    if (!row?.customer_id || !row.subscription_id) return c.json({ error: 'You have no billing to manage yet.' }, 409);
+    if (await overIpLimit(c, `cancel:${clientId}`, 20, 600)) return c.json({ error: 'Too many tries. Wait 10 minutes and try again.' }, 429);
+    const work = cancelOverdue(env, row);
+    c.executionCtx.waitUntil(work.catch(() => {})); // it goes on if they close the page
+    try { return c.json(...await work); } catch (err) { return stripeDown(c, err); }
+});
+async function cancelOverdue(env, { client_id: clientId, live }) {
+    const changed = [{ error: 'Your billing has changed. Look at it again.' }, 409];
+    const row = await syncBilling(env, { client_id: clientId, live });
+    if (!row) return changed;
+    const id = row.subscription_id;
+    // What became of the month's bill, if that is known: 'void', 'paid' as the plan ended, or 'mixed' when it stays because of
+    // other work on it. The page says nothing about money without it
+    const over = async () => {
+        let bill = '';
+        try {
+            const sub = await stripe(env, 'GET', `/subscriptions/${id}`), [month] = await monthBills(env, await billsOf(env, id), sub, SOLD_ORDER);
+            if (month && paidTooLate(month, sub)) bill = 'paid';
+            else if (month?.status === 'void') bill = 'void';
+            else if (month?.status === 'open' && !await planOnly(env, await billLines(env, month), sub, SOLD_ORDER)) bill = 'mixed';
+        } catch (err) { console.error('[Billing] The bill of a plan that was cancelled could not be read:', clientId, err); }
+        return [{ ended: true, bill }];
+    };
+    if (ENDED.has(row.status)) return over(); // pressed twice, or Stripe's retries ran out meanwhile
+    if (row.status !== 'past_due') return changed;
+    const how = await overdueCancel(env, row);
+    if (ASK_US[how]) return [{ error: ASK_US[how] }, 409];
+    if (how === '') return [{ error: 'We couldn\'t reach the payment service. Nothing has been cancelled. Please try again in a minute.' }, 502];
+    if (how !== 'now') return changed;
+    try { await stripe(env, 'DELETE', `/subscriptions/${id}`); }
+    catch (err) {
+        // It may have ended all the same: the answer was lost, or they pressed in two tabs
+        const is = await stripe(env, 'GET', `/subscriptions/${id}`).then(s => s.status, () => '');
+        if (!ENDED.has(is)) {
+            console.error('[Billing] A plan could not be cancelled:', clientId, err);
+            if (!is || !(err.status >= 400 && err.status < 500) || [408, 409, 429].includes(err.status)) return [{ error: 'We couldn\'t confirm that your plan was cancelled. Look at this page again in a minute.' }, 502];
+            await keepNotices(env, clientId, live, [problemNotice(live, clientId, 'not-cancelled', ['They tried to cancel with a payment overdue, and Stripe refused it. They were told to contact you.', 'Cancel their subscription in Stripe, at once.'], `subscriptions/${id}`)]);
+            return [{ error: 'Nothing has been cancelled. Please contact us.' }, 502];
+        }
+    }
+    try { await syncBilling(env, row); } catch (err) { console.error('[Billing] A cancelled plan is not finished yet. Stripe\'s message does it:', clientId, err); }
+    return over();
+}
+
 // What to open Stripe's page on, for a client who has chosen a plan (Free = cancel). null = its front page, where
-// they can do the same by hand: for what Stripe does not allow this way, and whenever something is not as expected
+// they can do the same by hand: for what Stripe does not allow this way, and whenever something is not as expected.
+// Not while a payment is overdue: its front page then offers no cancelling or change until that is paid
 async function portalFlow(env, row, planId) {
     if (!row.subscription_id || !LIVE.has(row.status) || row.cancel_at || row.next_plan != null || planId === row.plan) return null;
     const flow = (type, what) => ({
@@ -2260,6 +2384,11 @@ app.post('/api/billing/portal', requireAuth, async (c) => {
     if (plan !== undefined && plan !== 'free' && !SOLD_ORDER.includes(plan)) return c.json({ error: 'Choose a plan.' }, 400);
     if (await overIpLimit(c, `portal:${clientId}`, 20, 600)) return c.json({ error: 'Too many tries. Wait 10 minutes and try again.' }, 429);
     const open = async (flow) => (await stripe(env, 'POST', '/billing_portal/sessions', { customer: row.customer_id, return_url: backToDashboard(env, 'back'), ...flow })).url;
+    // Stripe's page would name the end of the month, and go on trying their card until then
+    const how = plan === 'free' && row.status === 'past_due' ? await overdueCancel(env, row) : '';
+    // The page may not have known: Stripe was slow, or it had looked too often. It offers what it is told here
+    if (how === 'now') return c.json({ error: 'Cancelling ends your plan now, not at the end of the month. Read below what changes, then press "Cancel my plan now".', cancel: how }, 409);
+    if (ASK_US[how]) return c.json({ error: ASK_US[how], cancel: how }, 409);
     try {
         const flow = plan ? await portalFlow(env, row, plan).catch(err => {
             if (!(err instanceof StripeError)) throw err;

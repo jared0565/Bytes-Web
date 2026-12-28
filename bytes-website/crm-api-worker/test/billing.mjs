@@ -43,6 +43,8 @@ const answer = async (url, init) => {
     const form = Object.fromEntries(new URLSearchParams(init.body ? String(init.body) : ''));
     const call = { method, path, query: Object.fromEntries(u.searchParams), form, headers: new Headers(init.headers) };
     S.calls.push(call);
+    const no = S.refuse?.(call);
+    if (no) return J({ error: { type: 'invalid_request_error', code: 'more_permissions_required' } }, no === true ? 403 : no);
     if (S.fail && S.fail(call)) return J({ error: { type: 'api_error', message: 'secret detail someone@example.com' } }, 500);
     if (S.gate) await S.gate(call);
     let m;
@@ -50,6 +52,7 @@ const answer = async (url, init) => {
         const keys = u.searchParams.getAll('lookup_keys[]');
         return J({ object: 'list', data: Object.values(S.prices).filter(p => keys.includes(p.lookup_key) && p.active) });
     }
+    if (method === 'GET' && (m = path.match(/^\/prices\/(\w+)$/))) return J(Object.values(S.prices).find(p => p.id === m[1]) || { id: m[1], object: 'price', metadata: {} });
     if (method === 'POST' && path === '/customers') return J({ id: `cus_${++S.customers}`, object: 'customer' });
     if (method === 'GET' && (m = path.match(/^\/customers\/(\w+)$/))) return S.gone.has(m[1]) ? missing('id') : J({ id: m[1], object: 'customer', ...(S.deleted.has(m[1]) && { deleted: true }) });
     // Nothing new can be made for a customer who was deleted
@@ -64,10 +67,12 @@ const answer = async (url, init) => {
     }
     if (method === 'DELETE' && (m = path.match(/^\/subscriptions\/(\w+)$/))) {
         const s = S.subs.get(m[1]);
-        if (!s) return missing('id');
-        s.status = 'canceled';
+        if (!s || s.status === 'canceled') return missing('id'); // one that has ended can't be ended again
+        Object.assign(s, { status: 'canceled', ended_at: Math.floor(Date.now() / 1000), cancellation_details: { reason: 'cancellation_requested' } });
+        if (S.lost?.(call)) throw Object.assign(new Error('timed out'), { name: 'TimeoutError' }); // done, but its answer never came
         return J(s);
     }
+    if (method === 'GET' && (m = path.match(/^\/subscriptions\/(\w+)$/))) return S.subs.has(m[1]) ? J(S.subs.get(m[1])) : missing('id');
     if (method === 'POST' && path === '/checkout/sessions') {
         const unknown = Object.keys(form).map(k => k.split('[')[0]).find(k => !PAGE_TAKES.has(k));
         if (unknown) return J({ error: { type: 'invalid_request_error', message: 'not taken', param: unknown } }, 400);
@@ -94,11 +99,16 @@ const answer = async (url, init) => {
         const data = [...S.invoices.values()].filter(i => is(i, 'subscription') && is(i, 'customer') && is(i, 'status')).slice(0, Number(q('limit') || 10));
         return J({ object: 'list', data: data.map(({ subscription, ...i }) => i), has_more: false }); // it names its subscription elsewhere
     }
+    // The list of bills carries only their first lines
+    if (method === 'GET' && (m = path.match(/^\/invoices\/(\w+)\/lines$/))) {
+        const i = S.invoices.get(m[1]), q = u.searchParams, all = i?.allLines || i?.lines.data || [], from = all.findIndex(l => l.id === q.get('starting_after')) + 1, data = all.slice(from, from + Number(q.get('limit') || 10));
+        return i ? J({ object: 'list', data, has_more: from + data.length < all.length }) : missing('invoice');
+    }
     if ((m = path.match(/^\/invoices\/(\w+)(\/void)?$/)) && method === (m[2] ? 'POST' : 'GET')) {
         const i = S.invoices.get(m[1]);
         if (!i) return missing('invoice');
         if (m[2]) {
-            if (!UNPAID.includes(i.status)) return J({ error: { type: 'invalid_request_error', message: 'only open or uncollectible' } }, 400);
+            if (!UNPAID.includes(i.status) || i.inProgress) return J({ error: { type: 'invalid_request_error', message: 'only open or uncollectible' } }, 400);
             i.status = 'void';
         }
         return J(i);
@@ -115,7 +125,13 @@ const PAGE_TAKES = new Set(['mode', 'customer', 'client_reference_id', 'metadata
     'allowed_payment_method_types', 'consent_collection', 'success_url', 'cancel_url']);
 // The only ones that Stripe can void
 const UNPAID = ['open', 'uncollectible'];
-const bill1 = (id, subscription, status = 'open', billing_reason = 'subscription_cycle') => S.invoices.set(id, { id, object: 'invoice', customer: S.subs.get(subscription).customer, subscription, status, billing_reason });
+const bill1 = (id, subscription, status = 'open', billing_reason = 'subscription_cycle', over = {}) => { const s = S.subs.get(subscription); S.invoices.set(id, { id, object: 'invoice', customer: s.customer, subscription, status, billing_reason,
+    created: Math.floor(Date.now() / 1000) + S.invoices.size, amount_paid: status === 'paid' ? 7900 : 0, status_transitions: { paid_at: null }, lines: { object: 'list', data: [planLine(s.items.data[0].current_period_end, s.items.data[0].price.id, s.items.data[0].id)], has_more: false }, ...over }); };
+// What a bill can hold: a month of the plan, the difference after a move, and work that BytesFX added to it
+const planLine = (end, id = 'price_pro', item) => ({ amount: 7900, period: { end }, pricing: { price_details: { price: id } }, parent: { type: 'subscription_item_details', subscription_item_details: { proration: false, subscription_item: item } } });
+const moveLine = (end, type = 'subscription_item_details', id = 'price_pro', item) => ({ amount: 5000, period: { end }, pricing: { price_details: { price: id } }, parent: { type, [type]: { proration: true, subscription_item: item } } });
+const workLine = () => ({ amount: 50000, description: 'Logo design', period: { end: 1 }, parent: { type: 'invoice_item_details', invoice_item_details: { proration: false } } });
+const gotPaid = (id, at = Date.now()) => Object.assign(S.invoices.get(id), { status: 'paid', amount_paid: 7900, status_transitions: { paid_at: Math.floor(at / 1000) } });
 const made = (method, path) => S.calls.filter(c => c.method === method && c.path === path);
 const states = () => JSON.stringify([...S.sessions.values()].map(s => s.status));
 
@@ -1187,7 +1203,7 @@ await part('going to Stripe to change plan or cancel', async () => {
     [st, , f] = await portalFor('pg8', { plan: 'business' });
     ok('nobody moves up with a payment overdue: the plain page', st === 200 && !f[0][FLOW], JSON.stringify(f));
     [st, , f] = await portalFor('pg8', { plan: 'free' });
-    ok('but they can cancel', f[0]?.[FLOW] === 'subscription_cancel', JSON.stringify(f));
+    ok('and what is overdue decides how they cancel: here on our own page', st === 409 && !f.length, st + JSON.stringify(f));
     s.status = 'active'; s.cancel_at_period_end = true; await changed(c);
     [st, , f] = await portalFor('pg8', { plan: 'free' });
     ok('a subscription already cancelled opens the plain page, where it can be kept', st === 200 && !f[0][FLOW], JSON.stringify(f));
@@ -1534,15 +1550,222 @@ await part('the last bill of a plan that ended', async () => {
 
     const c4 = await joined('last4'); sub('sub_last4', c4, 'pro'); await changed(c4); await mailed('last4');
     bill1('in_last4', 'sub_last4'); S.subs.get('sub_last4').status = 'canceled';
-    S.gate = async x => { if (x.path === '/invoices/in_last4/void') S.invoices.get('in_last4').status = 'paid'; };
+    S.subs.get('sub_last4').ended_at = Math.floor(Date.now() / 1000);
+    S.gate = async x => { if (x.path === '/invoices/in_last4/void') gotPaid('in_last4'); };
     await changed(c4); S.gate = null; m = await mailed('last4');
-    ok('one that is paid at that very moment is left, and is no fault', is('in_last4') === 'paid' && m.length === 1, JSON.stringify(m));
+    ok('one that is paid at that very moment is left, and BytesFX is told to look at a refund', is('in_last4') === 'paid' && m.length === 2 && m.filter(x => /refund/i.test(x.html)).length === 1 && !m.some(x => /needs a look/.test(x.subject)), JSON.stringify(m));
 
     const c5 = await joined('last5'); sub('sub_last5', c5, 'pro'); await changed(c5);
     bill1('in_last5', 'sub_last5'); S.subs.get('sub_last5').status = 'canceled'; S.fail = x => /\/void$/.test(x.path); await changed(c5); S.fail = null;
     sub('sub_again5', c5, 'starter'); await changed(c5); S.subs.get('sub_again5').status = 'past_due'; bill1('in_again5', 'sub_again5'); other('sub_work5', c5, { status: 'canceled' }); bill1('in_work5', 'sub_work5');
     await changed(c5); await check();
     ok('one that is left over when they buy again is still cancelled by the daily check, and only that one', planOf('last5') === 'starter' && row('last5').subscription_id === 'sub_again5' && is('in_last5', 'in_again5', 'in_work5') === 'void,open,open', is('in_last5', 'in_again5', 'in_work5'));
+});
+// Every bill of a plan that ended: what is voided, what is left, and what BytesFX hears of it
+await part('bills of an ended plan', async () => {
+    const is = (id) => S.invoices.get(id).status, has = (l, re) => l.filter(m => re.test(m.subject + m.html)).length, list = (l) => JSON.stringify(l.map(m => m.subject + ' ' + m.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')));
+    const start = async (id) => { const c = await joined(id); sub('sub_' + id, c, 'pro'); await changed(c); await mailed(id); return [c, S.subs.get('sub_' + id)]; };
+    const ends = (s, ago = 0) => Object.assign(s, { status: 'canceled', ended_at: Math.floor((Date.now() - ago) / 1000), cancellation_details: { reason: 'payment_failed' } });
+    let [c, s] = await start('eb1'), m;
+    // Paid from Stripe's own email, before we first look
+    bill1('in_eb1', 'sub_eb1'); ends(s, 60000); gotPaid('in_eb1'); await changed(c); await check(); await changed(c); m = await mailed('eb1');
+    ok('a bill paid after the plan ended, before we look, is told once', planOf('eb1') === 'free' && has(m, /refund/i) === 1, list(m));
+    [c, s] = await start('eb2'); bill1('in_eb2', 'sub_eb2'); ends(s); gotPaid('in_eb2');
+    onRun = async (sql) => { if (/INTO billing_notices/.test(sql)) throw new Error('d1 down'); }; await changed(c); onRun = null;
+    await check(); m = await mailed('eb2');
+    ok('nor is it lost when the note can\'t be written the first time', has(m, /refund/i) === 1, list(m));
+    [c, s] = await start('eb3'); bill1('in_eb3a', 'sub_eb3', 'paid', 'subscription_create'); gotPaid('in_eb3a', Date.now() - 20 * DAY); bill1('in_eb3b', 'sub_eb3', 'paid'); gotPaid('in_eb3b', Date.now() - 10 * 60000);
+    ends(s); await changed(c); await check(); m = await mailed('eb3');
+    ok('bills paid before the plan ended ask for no refund', has(m, /refund/i) === 0, list(m));
+    [c, s] = await start('eb4'); ends(s, 50 * DAY); bill1('in_eb4', 'sub_eb4'); gotPaid('in_eb4', Date.now() - 40 * DAY); await changed(c); await check(); m = await mailed('eb4');
+    ok('nor does one that was paid long ago: its note may have been cleared away', has(m, /refund/i) === 0, list(m));
+    // A plan that was cancelled runs out, and Stripe puts waiting work on a last bill
+    for (const reason of ['subscription_cycle', 'subscription_update', 'manual']) {
+        const id = 'eb5' + reason.length; [c, s] = await start(id); ends(s); bill1('in_' + id, 'sub_' + id, 'paid', reason, { lines: { data: [workLine()], has_more: false } }); gotPaid('in_' + id);
+        await changed(c); await check(); m = await mailed(id);
+        ok(`money for other work is not asked to be refunded (${reason})`, has(m, /refund/i) === 0, list(m));
+    }
+    [c, s] = await start('eb6'); bill1('in_eb6', 'sub_eb6', 'open', 'subscription_cycle', { lines: { data: [planLine(1), workLine()], has_more: false } }); ends(s); gotPaid('in_eb6'); await changed(c); m = await mailed('eb6');
+    ok('a paid bill with both: only the plan\'s part is for refunding', has(m, /refund the plan part/i) === 1, list(m));
+    // Unpaid, with something else on it
+    const mixed = { eb7: [planLine(1), workLine()], eb8: [workLine()] };
+    for (const [id, data] of Object.entries(mixed)) {
+        [c, s] = await start(id); bill1('in_' + id, 'sub_' + id, 'open', 'subscription_cycle', { lines: { data, has_more: false } }); ends(s); await changed(c); await changed(c); await check(); m = await mailed(id);
+        ok('an unpaid bill with other work on it is never cancelled by itself, and BytesFX is told what to do', is('in_' + id) === 'open' && has(m, /other work on it, so it was not cancelled/) === 1 && has(m, /Subscription ended/) === 1, is('in_' + id) + list(m));
+    }
+    const real = Date.now; Date.now = () => real() + 8 * DAY; await check(); m = await mailed('eb7'); const later = has(m, /so it was not cancelled/);
+    S.invoices.get('in_eb7').status = 'void'; Date.now = () => real() + 16 * DAY; await check(); m = await mailed('eb7'); Date.now = real;
+    ok('again each week, until it is settled', later === 1 && has(m, /so it was not cancelled/) === 0, later + list(m));
+    [c, s] = await start('eb9'); s.items.data.push({ id: 'si_seo', current_period_end: 1, price: price('seo', 20000, { id: 'price_seo', metadata: {} }) }); bill1('in_eb9', 'sub_eb9', 'open', 'subscription_cycle', { lines: { data: [planLine(1), planLine(1)], has_more: false } });
+    ends(s); await changed(c); m = await mailed('eb9');
+    ok('nor is one of a subscription that also has other monthly work', is('in_eb9') === 'open' && has(m, /so it was not cancelled/) === 1, is('in_eb9') + list(m));
+    for (const [id, all, want] of [['eba', [planLine(1), workLine()], 'open'], ['ebb', [planLine(1), moveLine(1)], 'void']]) {
+        [c, s] = await start(id); bill1('in_' + id, 'sub_' + id, 'open', 'subscription_cycle', { lines: { data: [planLine(1)], has_more: true }, allLines: all }); ends(s); await changed(c);
+        ok(`a long bill is read to its end before that (${want})`, is('in_' + id) === want, is('in_' + id));
+    }
+    [c, s] = await start('ebc'); bill1('in_ebc', 'sub_ebc', 'open', 'subscription_update', { lines: { data: [moveLine(1), moveLine(1, 'invoice_item_details')], has_more: false } }); ends(s); await changed(c);
+    ok('the difference after a move is the plan\'s own', is('in_ebc') === 'void', is('in_ebc'));
+    [c, s] = await start('ebd'); bill1('in_ebd1', 'sub_ebd', 'open', 'subscription_update', { inProgress: true }); bill1('in_ebd2', 'sub_ebd'); bill1('in_ebd3', 'sub_ebd'); ends(s); gotPaid('in_ebd3'); await changed(c); m = await mailed('ebd');
+    ok('one bill that can\'t be cancelled doesn\'t hide the others', is('in_ebd1') === 'open' && is('in_ebd2') === 'void' && has(m, /refund the plan part/i) === 1 && has(m, /did not let us/) === 1, is('in_ebd2') + list(m));
+    // The client is deleted here
+    [c, s] = await start('ebe'); bill1('in_ebe', 'sub_ebe', 'open', 'subscription_cycle', { lines: { data: [planLine(1), workLine()], has_more: false } });
+    onRun = async (sql) => { if (/INTO billing_notices/.test(sql)) throw new Error('d1 down'); }; const [no] = await remove('ebe'); onRun = null; const [yes] = await remove('ebe'); m = await mailed('ebe');
+    ok('a client is not deleted before BytesFX can be told of a bill that is left', no >= 500 && yes === 200 && is('in_ebe') === 'open' && has(m, /nobody will remind you/) === 1, no + ' ' + yes + ' ' + is('in_ebe') + list(m));
+    [c, s] = await start('ebf'); bill1('in_ebf', 'sub_ebf', 'open', 'subscription_cycle', { lines: { data: [planLine(1), workLine()], has_more: false } }); ends(s); await changed(c); await mailed('ebf'); await remove('ebf'); m = await mailed('ebf');
+    ok('also when this week\'s email about it has gone out already', has(m, /nobody will remind you/) === 1 && is('in_ebf') === 'open', list(m));
+    // More lines than Stripe sends at once
+    [c, s] = await start('ebg'); bill1('in_ebg', 'sub_ebg', 'open', 'subscription_cycle', { lines: { data: [planLine(1)], has_more: true }, allLines: [...Array.from({ length: 120 }, (_, i) => ({ ...planLine(1), id: 'il_' + i })), { ...workLine(), id: 'il_last' }] }); ends(s); await changed(c);
+    ok('a very long bill is read to its end too', is('in_ebg') === 'open', is('in_ebg'));
+    [c, s] = await start('ebo'); bill1('in_ebo', 'sub_ebo', 'open', 'subscription_cycle', { lines: { data: [planLine(1)], has_more: true }, allLines: Array.from({ length: 120 }, () => planLine(1)) }); ends(s); S.calls.length = 0; // no ids: every page is the first
+    S.gate = async () => { if (S.calls.length > 60) throw new Error('it never stops asking'); }; await changed(c); S.gate = null; m = await mailed('ebo');
+    ok('a list that never ends is given up, and the bill is left', is('in_ebo') === 'open' && S.calls.length <= 60 && has(m, /did not let us/) === 1, S.calls.length + list(m));
+    [c, s] = await start('ebh'); bill1('in_ebh', 'sub_ebh', 'open', 'subscription_cycle', { lines: { data: [planLine(1)], has_more: false, total_count: 2 }, allLines: [planLine(1), workLine()] }); ends(s); await changed(c);
+    ok('and one that says it has more lines than it came with', is('in_ebh') === 'open', is('in_ebh'));
+    [c, s] = await start('ebi'); bill1('in_ebi', 'sub_ebi', 'open', 'subscription_cycle', { lines: { data: [planLine(1), planLine(1, 'price_seo')], has_more: false } }); ends(s); await changed(c); m = await mailed('ebi');
+    ok('monthly work that was taken off the subscription since is still other work', is('in_ebi') === 'open' && has(m, /so it was not cancelled/) === 1, is('in_ebi') + list(m));
+    [c, s] = await start('ebp'); bill1('in_ebp', 'sub_ebp', 'open', 'subscription_cycle', { lines: { data: [planLine(1, 'price_starter', 'si_sub_ebp')], has_more: false } }); ends(s); await changed(c);
+    ok('a month of the plan at an earlier price is not other work', is('in_ebp') === 'void', is('in_ebp'));
+    for (const type of ['subscription_item_details', 'invoice_item_details']) {
+        const id = 'ebq' + type.length; [c, s] = await start(id); bill1('in_' + id, 'sub_' + id, 'open', 'subscription_cycle', { lines: { data: [planLine(1), moveLine(1, type, 'price_seo', 'si_gone')], has_more: false } }); ends(s); await changed(c); m = await mailed(id);
+        ok(`part of a month of other work is other work too (${type})`, is('in_' + id) === 'open' && has(m, /so it was not cancelled/) === 1, is('in_' + id) + list(m));
+    }
+    [c, s] = await start('ebr'); bill1('in_ebr', 'sub_ebr', 'open', 'subscription_update', { lines: { data: [moveLine(1, 'subscription_item_details', 'price_starter', 'si_old'), moveLine(1)], has_more: false } }); ends(s); await changed(c);
+    ok('what was left of an earlier plan is not', is('in_ebr') === 'void', is('in_ebr'));
+    [c, s] = await start('ebs'); ends(s); bill1('in_ebs', 'sub_ebs', 'paid', 'subscription_cycle', { lines: { data: [planLine(1, 'price_seo', 'si_gone'), moveLine(1, 'subscription_item_details', 'price_seo', 'si_gone')], has_more: false } }); gotPaid('in_ebs'); await changed(c); await check(); m = await mailed('ebs');
+    ok('money for monthly work is not asked to be refunded', has(m, /refund/i) === 0, list(m));
+    [c, s] = await start('ebt'); ends(s); bill1('in_ebt', 'sub_ebt', 'paid', 'subscription_cycle', { lines: { data: [planLine(1, 'price_starter', 'si_old')], has_more: false } }); gotPaid('in_ebt'); await changed(c); m = await mailed('ebt');
+    ok('money for an earlier plan is', has(m, /refund the plan part/i) === 1, list(m));
+    [c, s] = await start('ebj'); s.items.data.push({ id: 'si_seo', current_period_end: 1, price: price('seo', 20000, { id: 'price_seo', metadata: {} }) }); ends(s); await changed(c); m = await mailed('ebj');
+    ok('monthly work that ended with the plan is told', has(m, /also had other work on it, and that has ended too/) === 1, list(m));
+    for (const [id, auto, right, wrong] of [['ebk', false, /no longer collects it/, /may still try/], ['ebl', true, /may still try/, /no longer collects it/]]) {
+        [c, s] = await start(id); bill1('in_' + id, 'sub_' + id, 'open', 'subscription_cycle', { auto_advance: auto, lines: { data: [workLine()], has_more: false } }); ends(s); await changed(c); m = await mailed(id);
+        ok(`whether Stripe goes on collecting such a bill is said as it is (${auto})`, has(m, right) === 1 && has(m, wrong) === 0 && has(m, /Void it in Stripe first/) === 1, list(m));
+    }
+    [c, s] = await start('ebm'); bill1('in_ebm', 'sub_ebm', 'paid'); gotPaid('in_ebm', Date.now() - 3 * 60000); bill1('in_ebm0', 'sub_ebm', 'paid', 'subscription_cycle', { amount_paid: 0, status_transitions: { paid_at: Math.floor(Date.now() / 1000) } }); ends(s); await changed(c); m = await mailed('ebm');
+    ok('a payment three minutes before the end counts, one of nothing doesn\'t', has(m, /refund the plan part/i) === 1 && /in_ebm"/.test(m.map(x => x.html).join()), list(m));
+    [c, s] = await start('ebn'); bill1('in_ebn', 'sub_ebn', 'open', 'subscription_cycle', { inProgress: true }); ends(s); await changed(c); sub('sub_ebn2', c, 'starter'); S.subs.get('sub_ebn2').created = 2e9; await changed(c); await mailed('ebn'); gotPaid('in_ebn'); await check(); m = await mailed('ebn');
+    ok('an old bill that is paid once they are on a new plan: nothing untrue about that plan', planOf('ebn') === 'starter' && has(m, /refund the plan part/i) === 1 && has(m, /The plan is not on/) === 0, list(m));
+});
+await part('cancelling while a payment is overdue', async () => {
+    const is = (id) => S.invoices.get(id).status, subOf = (id) => S.subs.get('sub_' + id), has = (l, re) => l.filter(m => re.test(m.subject + m.html)).length, list = (l) => JSON.stringify(l.map(m => m.subject + ' ' + m.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')));
+    const cancel = (id) => call(id, 'POST', '/api/billing/cancel', {}), ended = (id) => subOf(id).status === 'canceled' && planOf(id) === 'free';
+    // On Pro. The month before was paid, and this one's bill is open
+    const overdue = async (id, over = {}) => {
+        const c = await joined(id); sub('sub_' + id, c, 'pro'); const end = subOf(id).items.data[0].current_period_end;
+        bill1('in0_' + id, 'sub_' + id, 'paid', 'subscription_create', { lines: { data: [planLine(end - 30 * 86400)], has_more: false } }); gotPaid('in0_' + id, Date.now() - 31 * DAY); await changed(c);
+        subOf(id).status = 'past_due'; bill1('in_' + id, 'sub_' + id, 'open', 'subscription_cycle', over); await changed(c); await mailed(id); return c;
+    };
+    let st, j, m, c, b;
+    await overdue('od1'); b = await bill('od1');
+    ok('the page is told that cancelling ends the plan now', b.cancel === 'now', JSON.stringify(b));
+    [st, j] = await cancel('od1'); m = await mailed('od1');
+    ok('it ends the plan, cancels the bill, and tells BytesFX once', st === 200 && j.ended === true && j.bill === 'void' && ended('od1') && is('in_od1') === 'void' && m.length === 1 && /ended/i.test(m[0].subject) && /with a payment overdue/.test(m[0].html), st + JSON.stringify(j) + list(m));
+    ok('and to look, before billing it again, at other work that was waiting', has(m, /look in Stripe whether it has been billed/) === 1 && has(m, /not billed by itself/) === 0, list(m));
+    b = await bill('od1'); ok('nothing about cancelling is sent once it has ended', !b.subscribed && !('cancel' in b), JSON.stringify(b));
+    [st, j] = await cancel('od1'); ok('pressed again, it says the same', st === 200 && j.ended && j.bill === 'void' && (await mailed('od1')).length === 0, st + JSON.stringify(j));
+
+    // Who may, and when
+    ok('refused: an admin', (await cancel('admin'))[0] === 403); ok('refused: signed out', (await cancel(''))[0] === 401);
+    client('od2'); [st] = await cancel('od2'); ok('refused: a client with no billing', st === 409, st);
+    c = await joined('od3'); sub('sub_od3', c, 'pro'); await changed(c); [st] = await cancel('od3');
+    ok('refused with nothing overdue: the plan stays until the month ends', st === 409 && subOf('od3').status === 'active' && planOf('od3') === 'pro' && !('cancel' in await bill('od3')), st);
+    env = { ...ON, PAYMENTS: 'off' }; [st] = await cancel('od3'); env = ON; ok('refused without payments: nothing is claimed', st === 409, st);
+    await overdue('od4'); env = { ...ON, STRIPE_WEBHOOK_SECRET: '' }; [st, j] = await cancel('od4'); env = ON;
+    ok('a subscriber can cancel while nothing is sold', st === 200 && ended('od4'), st + JSON.stringify(j));
+
+    // The month is paid, and something else is overdue
+    await overdue('od5'); gotPaid('in_od5'); bill1('in_up5', 'sub_od5', 'open', 'subscription_update', { lines: { data: [moveLine(subOf('od5').items.data[0].current_period_end)], has_more: false } });
+    b = await bill('od5'); [st] = await cancel('od5'); const [p5, , f5] = await portalFor('od5', { plan: 'free' });
+    ok('with only an upgrade unpaid, they keep the month: Stripe\'s page cancels it', b.cancel === 'later' && st === 409 && subOf('od5').status === 'past_due' && p5 === 200 && f5[0]?.['flow_data[type]'] === 'subscription_cancel', b.cancel + st + p5 + JSON.stringify(f5));
+    await overdue('od6'); bill1('in_up6', 'sub_od6', 'paid', 'subscription_update', { lines: { data: [moveLine(subOf('od6').items.data[0].current_period_end)], has_more: false } }); ok('a paid upgrade doesn\'t make the month paid', (await bill('od6')).cancel === 'now');
+    // A booked move has started: whatever Stripe calls that bill, the month is not paid
+    await overdue('od7', { billing_reason: 'subscription_update' }); [st] = await cancel('od7'); ok('the month\'s bill is known by the month it is for', st === 200 && ended('od7'), st);
+    c = await overdue('od8'); subOf('od8').schedule = 'sched_od8'; S.schedules.set('sched_od8', { id: 'sched_od8', current_phase: { start_date: 1, end_date: 2 }, phases: [{ start_date: 2, items: [{ price: S.prices.starter }] }] }); await changed(c);
+    b = await bill('od8'); [st] = await cancel('od8'); ok('a booked smaller plan is no obstacle', b.next?.plan === 'starter' && b.cancel === 'now' && st === 200 && ended('od8'), JSON.stringify(b.next) + b.cancel + st);
+    c = await overdue('od9'); subOf('od9').cancel_at_period_end = true; await changed(c); [st] = await cancel('od9'); ok('nor is an end date', st === 200 && ended('od9'), st);
+
+    // Two plans at once, and other work
+    c = await overdue('oda'); sub('sub_oda2', c, 'starter'); await changed(c); b = await bill('oda'); [st, j] = await cancel('oda');
+    const [pa, , fa] = await portalFor('oda', { plan: 'free' });
+    c = await joined('odb'); sub('sub_odb1', c, 'starter'); await changed(c); sub('sub_odb', c, 'pro', 'past_due'); subOf('odb').created = 2e9; bill1('in_odb', 'sub_odb'); await changed(c); b = await bill('odb'); const [sb, jb] = await cancel('odb'), [pb, , fb] = await portalFor('odb', { plan: 'free' });
+    ok('with two plans at once nothing is ended: they ask us', b.cancel === 'other' && sb === 409 && /contact us/i.test(jb.error) && pb === 409 && !fb.length && subOf('odb').status === 'past_due' && S.subs.get('sub_odb1').status === 'active' && subOf('oda').status === 'past_due', JSON.stringify([b.cancel, sb, jb, pb, st, pa]));
+    c = await overdue('odc'); other('sub_work_odc', c); [st, j] = await cancel('odc'); ok('a subscription for other work goes on', st === 200 && ended('odc') && S.subs.get('sub_work_odc').status === 'active', st);
+    await overdue('odd', { lines: { data: [planLine(1), workLine()], has_more: false } }); [st, j] = await cancel('odd'); m = await mailed('odd');
+    ok('other work on the bill: the plan ends and the bill stays', st === 200 && ended('odd') && is('in_odd') === 'open' && j.bill !== 'void' && has(m, /so it was not cancelled/) === 1, JSON.stringify(j) + list(m));
+
+    // A payment at the same moment
+    await overdue('ode'); S.gate = async x => { if (x.method === 'DELETE') { gotPaid('in_ode'); S.gate = null; } }; [st, j] = await cancel('ode'); S.gate = null; const againE = await cancel('ode'); m = await mailed('ode');
+    ok('paid as the plan ends: the client and BytesFX are both told', j.ended && j.bill === 'paid' && againE[1].bill === 'paid' && has(m, /refund the plan part/i) === 1, JSON.stringify([j, againE]) + list(m));
+    await overdue('odf'); S.gate = async x => { if (x.path === '/invoices/in_odf/void') gotPaid('in_odf'); }; [st, j] = await cancel('odf'); S.gate = null; m = await mailed('odf');
+    ok('also when it is paid just before its bill is cancelled', j.ended && j.bill === 'paid' && has(m, /refund the plan part/i) === 1, JSON.stringify(j) + list(m));
+    c = await overdue('odg'); S.gate = async x => { if (x.path === '/subscriptions') { S.gate = null; gotPaid('in_odg'); subOf('odg').status = 'active'; } }; [st, j] = await cancel('odg'); S.gate = null;
+    ok('paid before we look: the plan stays', st === 409 && subOf('odg').status === 'active' && planOf('odg') === 'pro', st + JSON.stringify(j));
+
+    // Stripe fails
+    await overdue('odh'); S.fail = x => x.path === '/invoices'; b = await bill('odh'); [st, j] = await cancel('odh'); const [ph, , fh] = await portalFor('odh', { plan: 'free' }); S.fail = null; m = await mailed('odh');
+    ok('bills that can\'t be read: nothing is ended, and Stripe\'s own page can still cancel. The key is told of, a moment without an answer is not', b.show && b.cancel === '' && st === 502 && /Nothing has been cancelled/.test(j.error) && subOf('odh').status === 'past_due' && ph === 200 && fh[0]?.['flow_data[type]'] === 'subscription_cancel' && m.length === 0, JSON.stringify([b.cancel, st, j, ph]) + list(m));
+    S.refuse = x => x.path === '/invoices'; b = await bill('odh'); await bill('odh'); S.refuse = null; m = await mailed('odh');
+    ok('a key that may not read them is told of once', b.cancel === '' && m.length === 1 && /bills/i.test(m[0].html), b.cancel + list(m));
+    await overdue('odi'); S.lost = x => x.method === 'DELETE'; [st, j] = await cancel('odi'); S.lost = null; m = await mailed('odi');
+    ok('an answer that is lost after the end still counts as ended', st === 200 && j.ended && ended('odi') && is('in_odi') === 'void' && m.length === 1, st + JSON.stringify(j) + list(m));
+    await overdue('odj'); S.fail = x => x.method === 'DELETE'; [st, j] = await cancel('odj'); S.fail = null; m = await mailed('odj');
+    ok('no answer: it never says that nothing was cancelled', st === 502 && /couldn't confirm/.test(j.error) && !/Nothing/.test(j.error) && subOf('odj').status === 'past_due', st + JSON.stringify(j) + list(m));
+    [st] = await cancel('odj'); ok('and they can press again', st === 200 && ended('odj'), st);
+    await overdue('odk'); S.refuse = x => x.method === 'DELETE'; [st, j] = await cancel('odk'); S.refuse = null; m = await mailed('odk');
+    ok('refused by Stripe: that nothing was cancelled, whom to ask, and BytesFX is told', st === 502 && /Nothing has been cancelled/.test(j.error) && /contact us/i.test(j.error) && has(m, /tried to cancel/) === 1, st + JSON.stringify(j) + list(m));
+    await overdue('odl'); S.fail = x => x.path === '/subscriptions' && subOf('odl').status === 'canceled'; [st, j] = await cancel('odl'); S.fail = null;
+    const cl = row('odl').customer_id; await hook('customer.subscription.deleted', { customer: cl });
+    ok('a fault after the end: still ended, and Stripe\'s message finishes it', st === 200 && j.ended && ended('odl') && is('in_odl') === 'void', st + JSON.stringify(j) + is('in_odl'));
+    await overdue('odm'); S.gate = x => x.path === '/invoices' ? new Promise(r => setTimeout(r, 4000)) : undefined; const t0 = Date.now(); b = await bill('odm'); const ms = Date.now() - t0; S.gate = null;
+    ok('slow bills hold the page up for 3 seconds at most', b.show && b.cancel === '' && ms < 3700, ms);
+    await overdue('odn'); S.calls.length = 0; for (let i = 0; i < 45; i++) b = await bill('odn');
+    ok('reloading asks Stripe no more than 30 times in 10 minutes', S.calls.filter(x => x.path === '/invoices').length <= 30 && b.cancel === '', S.calls.length);
+
+    // Two at once
+    c = await overdue('odo'); const all = await Promise.all([cancel('odo'), cancel('odo'), changed(c), bill('odo', '?check=1')]); m = await mailed('odo');
+    ok('two presses, a message and a look at once: ended once, one email', all[0][1].ended && all[1][1].ended && ended('odo') && is('in_odo') === 'void' && m.length === 1, JSON.stringify(all.slice(0, 2)) + list(m));
+    await overdue('odp'); const both = await Promise.all([cancel('odp'), remove('odp')]); ok('pressed as an admin deletes them: nothing is left to pay', both[1][0] === 200 && !row('odp') && is('in_odp') === 'void' && subOf('odp').status === 'canceled', JSON.stringify(both));
+    await overdue('odq'); let kept = 0; const wait = ctx.waitUntil; ctx.waitUntil = (p) => { kept++; return p; }; await cancel('odq'); ctx.waitUntil = wait; ok('a closed tab doesn\'t stop it', kept > 0);
+
+    // An old tab still leads to Stripe's page, which would name the end of the month
+    await overdue('odr'); const [pr, jr, fr] = await portalFor('odr', { plan: 'free' }); ok('a page that didn\'t know it is told what cancelling does, so that it can offer that', pr === 409 && jr.cancel === 'now' && /ends your plan now/.test(jr.error) && !fr.length, pr + JSON.stringify(jr));
+    ok('Manage billing is as it was', (await portalFor('odr'))[0] === 200);
+    // Told to BytesFX
+    c = await overdue('ods'); subOf('ods').cancel_at_period_end = true; await changed(c); m = await mailed('ods'); const first = has(m, /bill for a change of plan/); gotPaid('in_ods'); subOf('ods').status = 'active'; await changed(c); m = await mailed('ods');
+    ok('charged after a cancellation on Stripe\'s page: BytesFX is told that they had cancelled', first === 1 && has(m, /They had cancelled/) === 1, first + list(m));
+
+    // The rule that all of this rests on: a voided bill can switch the subscription on again, so it has to be over by then
+    await overdue('oe1'); S.calls.length = 0; await cancel('oe1');
+    const at = (match) => S.calls.findIndex(match), del = S.calls.filter(x => x.method === 'DELETE');
+    ok('the plan is ended before its bill is cancelled, and nothing is charged or credited for it', at(x => x.method === 'DELETE') >= 0 && at(x => x.method === 'DELETE') < at(x => /\/void$/.test(x.path)) && del.length === 1 && !Object.keys(del[0].query).length && !Object.keys(del[0].form).length, JSON.stringify(S.calls.map(x => x.method + x.path)));
+    await overdue('oe2'); let looks = 0; S.gate = async x => { if (x.path === '/subscriptions' && ++looks === 2) { gotPaid('in_oe2'); subOf('oe2').status = 'active'; } }; [st] = await cancel('oe2'); S.gate = null;
+    ok('paid between our two looks: the plan stays', st === 409 && subOf('oe2').status === 'active' && looks === 2, st + ' ' + looks);
+    // What is said about the money is about this month's bill
+    await overdue('oe3'); const end3 = subOf('oe3').items.data[0].current_period_end; bill1('in_up3', 'sub_oe3', 'paid', 'subscription_update', { lines: { data: [moveLine(end3)], has_more: false } }); gotPaid('in_up3'); [st, j] = await cancel('oe3');
+    ok('an older bill for a move, paid just before: no refund of the month is promised', j.ended && j.bill === 'void', JSON.stringify(j));
+    c = await overdue('oe4'); gotPaid('in_oe4', Date.now() - 3600000); bill1('in_up4', 'sub_oe4', 'void', 'subscription_update', { lines: { data: [moveLine(1)], has_more: false } }); Object.assign(subOf('oe4'), { status: 'canceled', ended_at: Math.floor(Date.now() / 1000) }); [st, j] = await cancel('oe4');
+    ok('the month was paid, and another bill is void: nothing is said about the month', j.ended && j.bill === '', JSON.stringify(j));
+    await overdue('oe5', { lines: { data: [planLine(end3 + 9), workLine()], has_more: false } }); [st, j] = await cancel('oe5');
+    ok('other work on the month\'s bill: the page is told that it stays', j.ended && j.bill === 'mixed' && is('in_oe5') === 'open', JSON.stringify(j));
+    // A plan that shares its subscription with other monthly work
+    c = await overdue('oe6'); subOf('oe6').items.data.push({ id: 'si_seo', current_period_end: 1, price: price('seo', 20000, { id: 'price_seo', metadata: {} }) }); b = await bill('oe6'); [st, j] = await cancel('oe6'); const [p6, j6, f6] = await portalFor('oe6', { plan: 'free' });
+    ok('nor is other monthly work ended with the plan: they ask us', b.cancel === 'shared' && st === 409 && /contact us/i.test(j.error) && p6 === 409 && j6.cancel === 'shared' && !f6.length && subOf('oe6').status === 'past_due', JSON.stringify([b.cancel, st, j, p6, j6]));
+    // Monthly or yearly work that was on the plan's subscription, and was taken off it
+    await overdue('oe9'); bill1('in_work9', 'sub_oe9', 'paid', 'subscription_update', { lines: { data: [planLine(end3 + 300 * 86400, 'price_seo', 'si_gone')], has_more: false } }); b = await bill('oe9'); [st, j] = await cancel('oe9');
+    ok('a paid bill for other work doesn\'t make the month paid', b.cancel === 'now' && st === 200 && ended('oe9') && j.bill === 'void', b.cancel + st + JSON.stringify(j));
+    // The upgrade kept the item on the subscription, or was made by taking it off and adding another
+    for (const [id, item] of [['oea', 'si_sub_oea'], ['oeb', 'si_before']]) {
+        await overdue(id); Object.assign(S.invoices.get('in_' + id), { lines: { data: [planLine(subOf(id).items.data[0].current_period_end, 'price_starter', item)], has_more: false } }); gotPaid('in_' + id); [st] = await cancel(id);
+        ok(`the month paid at the smaller plan's price, before an upgrade, is still paid (${item})`, (await bill(id)).cancel === 'later' && st === 409 && subOf(id).status === 'past_due', st);
+    }
+    // Limits and faults
+    await overdue('oe7'); putFails = k => k.startsWith('rl:billing-check'); const [s7, b7] = await call('oe7', 'GET', '/api/billing'); putFails = null;
+    ok('a limit that can\'t be counted doesn\'t take the page away', s7 === 200 && b7.cancel === 'now', s7);
+    await overdue('oe8'); S.refuse = x => x.method === 'DELETE' ? 429 : 0; [st, j] = await cancel('oe8'); S.refuse = null; m = await mailed('oe8');
+    ok('too many requests at Stripe is not a refusal', st === 502 && /couldn't confirm/.test(j.error) && m.length === 0, st + JSON.stringify(j) + list(m));
+    for (let i = 0; i < 21; i++) [st] = await cancel('od3');
+    ok('20 tries in 10 minutes', st === 429, st);
+    let waits = 0; const before = ctx.waitUntil; ctx.waitUntil = (p) => { waits++; return p; }; await bill('oe8'); ctx.waitUntil = before; ok('a slow look goes on after the answer', waits === 1, waits);
 });
 await part('only what changed is told', async () => {
     const c = await joined('only1'); sub('sub_only', c, 'pro'); const s = S.subs.get('sub_only');
