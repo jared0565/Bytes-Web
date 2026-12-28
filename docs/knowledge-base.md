@@ -588,6 +588,8 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
   - `plans`: another plan of theirs goes on. They choose on Stripe's front page, and the site never guesses. Once the plan that
     the page shows has an end date and its month is unpaid, our own button ends it at once. If they cancel the other one there
     while its month is unpaid, BytesFX gets an email to end it that day. After a colon: which of the two has other work on it.
+  - `ending`: a payment for this plan is overdue, and another plan is cancelled already but still runs. They keep that one until it
+    ends, and the page says so.
   - `gone`: BytesFX took the plan off the subscription by hand, and only other work is left. Nothing can be cancelled here, whatever
     else they have, and BytesFX is told each week what to do. `billing.item_id` is the plan's own item, which is how this is known. It also keeps a
     plan whose new price lacks the `plan` metadata from being taken for other work.

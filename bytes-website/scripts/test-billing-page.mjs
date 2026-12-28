@@ -542,6 +542,18 @@ test('a cancelled subscription that gives no plan, or of which the plan was take
   assert.doesNotMatch(text(html({ ...DUE, cancelAt: END })), /buy a plan again/, 'another subscription may still be in the way');
 });
 
+test('overdue, and another plan is cancelled already but still runs: they are not said to move to Free, or to lose the wrong plan', () => {
+  const b = { ...DUE, plan: 'starter', beside: 'ending' };
+  for (const x of [b, { ...b, cancelAt: END }]) {
+    const h = html(x), t = text(h);
+    assert.ok(buttons(h).some(([a]) => a === 'end')); assert.match(t, /This ends the plan with the overdue payment now, not at the end of the month\. You keep your other plan until it ends\./);
+    assert.doesNotMatch(t, /your Starter plan now|Cancel and move to Free|61 leads|buy a plan again/);
+  }
+  assert.doesNotMatch(text(html(b)), /You keep Starter|to stay on it/);
+  for (const cancel of ['later', '']) { const h = html({ ...b, cancel }); assert.ok(buttons(h).some(([a, p]) => a === 'move' && p === 'free')); assert.match(text(h), /This cancels the plan with the overdue payment\. Your other plan is cancelled already\./); assert.doesNotMatch(text(h), /move to Free|61 leads/); }
+  assert.match(text(html({ ...b, beside: 'ending:shown' })), /that monthly payment too, today\./); assert.doesNotMatch(text(html(b)), /other monthly work/);
+});
+
 test('a plan cancelled at Stripe beside another is not named: the page may show the name of the other', () => {
   const t = text(html({ ...DUE, plan: 'starter', beside: 'plans', cancelAt: END }));
   assert.match(t, /This ends the plan you cancelled now, not at the end of the month\./); assert.doesNotMatch(t, /your Starter plan now/);

@@ -1910,6 +1910,14 @@ await part('cancelling from every kind of subscription', async () => {
     // Slow
     [c, s] = await start('cd9'); S.gate = x => x.path === '/subscriptions' ? new Promise(r => setTimeout(r, 9000)) : undefined; const t9 = Date.now(); [st, , f] = await portalFor('cd9', { plan: 'free', beside: '' }); const took = Date.now() - t9; S.gate = null; ok('a slow look holds Stripe\'s page up for 4 seconds at most', st === 200 && isFlow(f, 'sub_cd9') && took < 4900, st + ' ' + took);
 
+    // Another plan is cancelled already, and still runs
+    for (const [id, over, says] of [['ce1', {}, 'ending'], ['ce2', { cancel_at: end + 20 * 86400 }, 'ending'], ['ce3', { items: 1 }, 'ending:shown']]) {
+        [c, s] = await start(id, 'starter'); s.cancel_at = end - 5 * 86400; await changed(c); await second(id, c, 'pro', { status: 'past_due', ...(over.cancel_at && over) }); t = get(id + '2'); if (over.items) t.items.data.push(work()); bill1(`in_${id}2`, `sub_${id}2`); await changed(c); await mailed(id);
+        b = await bill(id); const blind = await cancel(id, { mark: b.mark }), kept = t.status; [st, j] = await cancel(id, { beside: b.beside, mark: b.mark }); const after = await bill(id);
+        ok(`the overdue one is ended, and they keep the other until it ends: the page is told so first (${says}, ${!!over.cancel_at})`, b.beside === says && b.cancel === 'now' && blind[0] === 409 && !/two plans/.test(blind[1].error) && kept === 'past_due' && st === 200 && j.ended && planOf(id) === 'starter' && after.subscribed && after.cancelAt > 0 && after.mark !== b.mark, JSON.stringify([b.beside, b.cancel, blind, st, j, after.plan]));
+    }
+    [c, s] = await start('ce4', 'starter'); s.cancel_at = end; s.status = 'unpaid'; await second('ce4', c, 'pro', { status: 'past_due' }); ok('not if that one gives them nothing', (await bill('ce4')).beside === '');
+
     // Every state with everything that can be beside it: what Stripe's page opens on, and whether our own button ends it
     const states = { active: 'flow', trialing: 'flow', unpaidMonth: 'now', paidMonth: 'flow', noAnswer: 'flow', unpaid: 'flow', paused: 'flow' }, odd = [];
     let n = 0;

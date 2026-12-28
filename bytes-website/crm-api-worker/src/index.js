@@ -2348,7 +2348,7 @@ function cancelRefusal({ beside }, said) {
     if (beside === 'gone') return 'Your plan can\'t be cancelled here. Contact us and we\'ll do it.';
     if (beside === said) return '';
     if (beside === 'work') return 'Your plan is billed together with other work. Read below what else stops, then press again.';
-    return beside ? 'You have two plans. Read below how to cancel one of them.' : BILLING_CHANGED;
+    return beside.startsWith('plans') ? 'You have two plans. Read below how to cancel one of them.' : BILLING_CHANGED;
 }
 // Sent with a refusal: the page shows these if it can't look for itself
 const cancelFacts = ({ status, beside, cancel }) => ({ status, beside, ...(status === 'past_due' && { cancel }) });

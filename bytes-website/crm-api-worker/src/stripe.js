@@ -125,12 +125,15 @@ export function plansThatGoOn(subs, sub, row, order) {
 //   'gone'  the plan was taken off it by hand, so only other work is left on it. First, whatever else they have: that work is
 //           never ended as if it were a plan
 //   'plans' another plan of theirs goes on. After a colon, which of them has other monthly work on it: shown, hidden or both
+//   'ending' the payment for this one is overdue, and another plan is cancelled already but still runs. ':shown' as above
 //   'work'  other monthly work is on it too, and stops with the plan
 export function besideOf(subs, sub, row, order) {
     if (!sub || !LIVE.has(sub.status)) return '';
     if (planGone(sub, order)) return 'gone';
     const others = plansThatGoOn(subs, sub, row, order), here = shared(sub), there = others.some(shared);
     if (others.length) return 'plans' + (here && there ? ':both' : here ? ':shown' : there ? ':hidden' : '');
+    // Our own button ends an overdue plan at once. One that is cancelled already, but still runs, is what they have then
+    if (sub.status === 'past_due' && otherPlans(subs, sub, row, order).some(s => PAID_FOR.has(s.status))) return here ? 'ending:shown' : 'ending';
     return here ? 'work' : '';
 }
 
