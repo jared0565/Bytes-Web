@@ -32,7 +32,6 @@ says('the terms', page('terms-of-service.html'), 'Our Privacy Policy explains ho
 const deletion = page('data-deletion.html');
 says('the Data Deletion page', deletion, 'Any other personal data you provided to us, except what is listed below');
 says('the Data Deletion page', deletion, 'your sign-up email address, account reference and website address');
-says('the Data Deletion page', deletion, 'the account number that company gave us for you');
 says('the Data Deletion page', deletion, 'invoices and payment records');
 says('the Data Deletion page', deletion, 'database backups for up to 30 days');
 
@@ -45,9 +44,10 @@ for (const [where, copy] of [['the Data Deletion page', deletion], ['the Privacy
     says(where, copy, 'Your contact details and what you asked for are part of the inquiry, even if you gave them in a chat.');
     says(where, copy, "Copies in our own mailbox aren't deleted automatically. We delete them when you ask.");
     says(where, copy, 'After that, we keep a scrambled code made from the account reference, so that the reference is never used again.');
+    // It goes with the account (the client delete in crm-api, tested in its clientdel suite)
+    check(!/account number/i.test(copy), `${where} says that we keep the account number from Google, Facebook or LinkedIn`);
 }
 says('the Data Deletion page', deletion, 'account reference and website address, for 24 months');
-says('the Data Deletion page', deletion, 'the account number that company gave us for you, also for 24 months');
 says('the Data Deletion page', deletion, 'The 24 months start when your account is deleted.');
 says('the Privacy Policy', retention, 'for 24 months after your account is deleted, to stop repeat free trials');
 says('the Privacy Policy', retention, 'database backups for up to 30 days');
