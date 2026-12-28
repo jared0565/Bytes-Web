@@ -93,15 +93,39 @@ export const ENDED = new Set(['canceled', 'incomplete_expired']);
 // The customer can have subscriptions for other work. The ones for a plan have a price that names a plan we sell, or
 // were sold by our checkout, which marks them, or are the one already on record
 const planOf = (item) => item?.price?.metadata?.plan;
-const planItem = (sub, order) => { const items = sub.items?.data || []; return items.find(i => order.includes(planOf(i))) || items[0]; };
 export const NO_PLAN = 'the price names no plan';
-const isOurs = (sub, row, order) => sub.id === row.subscription_id || !!sub.metadata?.bytesfx_client_id || (sub.items?.data || []).some(i => order.includes(planOf(i)));
+const named = (sub, order) => (sub.items?.data || []).find(i => order.includes(planOf(i)));
+// A plan whose new price names none is still known by its item: `plan_item` is put on the subscription by index.js, from the
+// billing table. Only when neither finds it is it the first one, and then nothing may be cancelled on the strength of that
+const knownItem = (sub, order) => named(sub, order) || (sub.items?.data || []).find(i => i.id === sub.plan_item);
+const planItem = (sub, order) => knownItem(sub, order) || sub.items?.data?.[0];
+export const planItemId = (sub, order) => named(sub, order)?.id || sub.plan_item || null;
+export const planOn = (sub, order) => planOf(named(sub, order)) || ''; // '' when its price names none
+// BytesFX took the plan off this subscription by hand, and other work is still on it
+const planGone = (sub, order) => !!sub.plan_item && !knownItem(sub, order);
+const isOurs = (sub, row, order) => sub.id === row.subscription_id || !!sub.metadata?.bytesfx_client_id || !!named(sub, order);
 
 // Their plan subscriptions that are over
 export const endedPlans = (subs, row, order) => subs.filter(s => ENDED.has(s.status) && isOurs(s, row, order));
 
-// And those that still go on
-export const livePlans = (subs, row, order) => subs.filter(s => LIVE.has(s.status) && isOurs(s, row, order));
+// And those that still go on. One that names no plan no longer counts once their plan is on a newer one: it was moved there by
+// hand, and what is left on the old one is other work
+export const livePlans = (subs, row, order) => {
+    const ours = subs.filter(s => isOurs(s, row, order));
+    return ours.filter(s => LIVE.has(s.status) && (named(s, order) || !ours.some(t => t.created > s.created && (t.id === row.subscription_id || (LIVE.has(t.status) && named(t, order))))));
+};
+// What else a client's cancellation touches, or why it can't be done like any other. sub: the one their page shows
+//   'plans' another plan of theirs goes on. After a colon, which of them has other monthly work on it: shown, hidden or both
+//   'gone'  the plan was taken off it by hand, so only other work is left on it
+//   'work'  other monthly work is on it too, and stops with the plan
+export function besideOf(subs, sub, row, order) {
+    if (!sub || !LIVE.has(sub.status)) return '';
+    const ends = (s) => subscriptionDates(s, order).cancelAt, mine = ends(sub);
+    const others = livePlans(subs, row, order).filter(s => s.id !== sub.id && named(s, order) && (!ends(s) || (mine && ends(s) > mine + 86400000)));
+    const here = shared(sub), there = others.some(shared);
+    if (others.length) return 'plans' + (here && there ? ':both' : here ? ':shown' : there ? ':hidden' : '');
+    return planGone(sub, order) ? 'gone' : here ? 'work' : '';
+}
 
 // subs: every subscription the customer has. row: what the billing table says now. order: plan ids, smallest
 // first. Returns { sub, plan } to record (plan null = no paid plan), or { sub: null } when there is nothing to
@@ -115,7 +139,8 @@ export function readSubscriptions(subs, row, order) {
         if (last && ENDED.has(last.status)) return { sub: last, plan: null };
         return { sub: null, problem: row.subscription_id ? 'their subscription was not in Stripe\'s answer' : '' };
     }
-    const problem = live.length > 1 ? `${live.length} subscriptions at once` : '';
+    // One with an end date is on its way out: nothing to put right
+    const staying = live.filter(s => !subscriptionDates(s, order).cancelAt).length, problem = staying > 1 ? `${staying} subscriptions at once` : '';
     if (!PAID_FOR.has(sub.status)) return { sub, plan: null, problem };
     const plan = planOf(planItem(sub, order));
     if (!order.includes(plan)) return { sub, plan: row.plan, problem: NO_PLAN };
@@ -149,12 +174,13 @@ export async function billLines(env, bill) {
 const isMove = (l) => !!l.parent?.[l.parent.type]?.proration; // the difference after a move to another plan
 // Other monthly work on the plan's own subscription
 export const shared = (sub) => sub.items?.data?.length > 1;
+export const hasWork = (sub, order) => shared(sub) || planGone(sub, order);
 // Whether a line is for the plan. Work that BytesFX added is not, nor is other monthly work, which may have been taken off the
 // subscription since. An earlier plan counts: its price says so. null when the line doesn't say enough
 async function forPlan(env, line, sub, order) {
     if (line.parent?.type !== 'subscription_item_details' && !isMove(line)) return false;
     const now = planItem(sub, order), item = line.parent[line.parent.type]?.subscription_item, price = line.pricing?.price_details?.price;
-    if ((item && item === now?.id) || (price && price === now?.price?.id)) return true;
+    if (!planGone(sub, order) && ((item && item === now?.id) || (price && price === now?.price?.id))) return knownItem(sub, order) ? true : null;
     return price ? order.includes((await stripe(env, 'GET', `/prices/${price}`)).metadata?.plan) : null;
 }
 // Nothing on it but the plan

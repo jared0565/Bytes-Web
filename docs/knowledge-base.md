@@ -578,11 +578,25 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
   ended, or is unpaid or paused. A fault or an odd answer changes nothing and logs an error.
 - **Cancelling with a payment overdue** happens on our own page, and ends the plan at once (`cancelOverdue`). Only the
   client's own press does that. A cancellation made in Stripe keeps its date. The subscription is ended first and its bill voided
-  after, so a fault in between can't lead to another charge. `overdueCancel` decides which way it goes: `now`, or `later` if the
-  running month is paid and something else is overdue, such as an upgrade (Stripe's page, at the end of the month). It is `other`
-  if they have two plans, and `shared` if other monthly work is on the same subscription and would end too: they contact us. If
+  after, so a fault in between can't lead to another charge. `cancelState` decides which way it goes: `now`, or `later` if the
+  running month is paid and something else is overdue, such as an upgrade (Stripe's page, at the end of the month). If
   the bills can't be read it is empty, and Stripe's page is used. BytesFX gets an email if the key is what was refused.
-  Stripe's front page doesn't offer cancelling while a payment is overdue.
+- **Every client with a running plan can cancel on "Plan & billing".** A smaller plan that is booked is no obstacle: Stripe drops
+  the booking. The rest depends on `billing.beside`, which every sync works out (`besideOf`):
+  - `work`: other monthly work is on the same subscription. It stops with the plan. The page says so before the button, and
+    BytesFX is emailed to move the work to a subscription of its own.
+  - `plans`: another plan of theirs goes on. They choose on Stripe's front page, and the site never guesses. Once the plan that
+    the page shows has an end date and its month is unpaid, our own button ends it at once. If they cancel the other one there
+    while its month is unpaid, BytesFX gets an email to end it that day. After a colon: which of the two has other work on it.
+  - `gone`: BytesFX took the plan off the subscription by hand, and only other work is left. Nothing can be cancelled here, and
+    BytesFX is told each week what to do. `billing.item_id` is the plan's own item, which is how this is known. It also keeps a
+    plan whose new price lacks the `plan` metadata from being taken for other work.
+- A press to cancel carries what the page said (`beside`, and `mark` for which plan). Both routes ask Stripe again and refuse with
+  409 if it isn't so any more. The answer says how things stand, and the page shows that.
+- With two plans, the one that ends may not be the one that is shown. So each sync settles the unpaid bills of every plan that
+  ended in the last two days. The daily check settles the older ones.
+- A subscription that names no plan stops counting once their plan is on a newer one. It would otherwise give them a plan nobody
+  pays for when the newer one ends.
 - **A bill with other work on it** is never voided by the code. Stripe puts work billed to the same customer on their next plan
   bill. When the plan ends, such an unpaid bill stays open and BytesFX gets an email each week until it is settled in Stripe. If the client is deleted
   here, there is one last email.
