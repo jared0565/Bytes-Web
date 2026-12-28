@@ -378,7 +378,7 @@ test('after a refusal the keyboard is where it was, or on the page if that butto
 const GONE = { ...FREE, status: 'canceled', manage: true };
 const DONE = (bill) => ({ post: { ok: true, status: 200, json: { ended: true, bill } } });
 test('"Cancel my plan now" ends it, and says only what is known about the money', async () => {
-  for (const [bill, words] of [['mixed', 'Your plan has ended. Your last bill also has other work on it. We\'ll contact you about it.'], ['void', 'Your plan has ended. You don\'t owe the plan fee for this month.'], ['paid', 'Your plan has ended. Your payment went through at the same moment. We\'ll refund the plan fee.'], ['', 'Your plan has ended.']]) {
+  for (const [bill, words] of [['mixed', 'Your plan has ended. Your last bill may also have other work on it. We\'ll contact you about it.'], ['void', 'Your plan has ended. You don\'t owe the plan fee for this month.'], ['paid', 'Your plan has ended. Your payment went through at the same moment. We\'ll refund the plan fee.'], ['', 'Your plan has ended.']]) {
     const r = rig([DUE, GONE], DONE(bill)); await r.page.open(); await settle();
     const btn = await r.press('end'); await settle();
     assert.deepEqual(r.calls.slice(1).map(c => c.slice(0, 2)), [['POST', '/api/billing/cancel'], ['GET', '/api/billing?check=1']]);
@@ -523,6 +523,24 @@ test('something else was found when they pressed: it is shown, also when the pag
   // It could look for itself: that is newer
   const r = rig([PRO, { ...PRO, checked: true }], { post: no }); await r.page.open(); await settle(); await r.press('move', 'free'); await settle();
   assert.ok(!buttons(r.els['billing-body'].innerHTML).some(([a]) => a === 'end'));
+});
+
+test('a client whose price names no plan can cancel too, and is told nothing about a plan they don\'t have', () => {
+  for (const beside of ['', 'work']) for (const [status, cancel] of [['active'], ['trialing'], ['past_due', 'later'], ['past_due', '']]) {
+    const h = html({ ...PRO, plan: 'free', smaller: [], status, cancel, beside });
+    assert.ok(buttons(h).some(([a, p]) => a === 'move' && p === 'free'), status + beside); assert.doesNotMatch(text(h), /You keep Free|move to Free/);
+  }
+});
+
+test('a plan cancelled at Stripe beside another is not named: the page may show the name of the other', () => {
+  const t = text(html({ ...DUE, plan: 'starter', beside: 'plans', cancelAt: END }));
+  assert.match(t, /This ends the plan you cancelled now, not at the end of the month\./); assert.doesNotMatch(t, /your Starter plan now/);
+});
+
+test('refused, and another plan is shown by then: the refusal is what is said', async () => {
+  const two = { ...DUE, beside: 'plans', cancelAt: END, mark: 'm1' };
+  const r = rig([two, { ...PRO, plan: 'starter', mark: 'm2' }], { post: { ok: false, status: 409, json: { error: 'Your billing has changed.' } } }); await r.page.open(); await settle();
+  await r.press('end'); await settle(); assert.equal(r.els['billing-error'].textContent, 'Your billing has changed.'); assert.equal(r.els['billing-status'].textContent, '');
 });
 
 test('one of two plans was ended here: it is done when the other one is shown', async () => {

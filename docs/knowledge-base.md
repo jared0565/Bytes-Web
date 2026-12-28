@@ -588,15 +588,15 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
   - `plans`: another plan of theirs goes on. They choose on Stripe's front page, and the site never guesses. Once the plan that
     the page shows has an end date and its month is unpaid, our own button ends it at once. If they cancel the other one there
     while its month is unpaid, BytesFX gets an email to end it that day. After a colon: which of the two has other work on it.
-  - `gone`: BytesFX took the plan off the subscription by hand, and only other work is left. Nothing can be cancelled here, and
-    BytesFX is told each week what to do. `billing.item_id` is the plan's own item, which is how this is known. It also keeps a
+  - `gone`: BytesFX took the plan off the subscription by hand, and only other work is left. Nothing can be cancelled here, whatever
+    else they have, and BytesFX is told each week what to do. `billing.item_id` is the plan's own item, which is how this is known. It also keeps a
     plan whose new price lacks the `plan` metadata from being taken for other work.
 - A press to cancel carries what the page said (`beside`, and `mark` for which plan). Both routes ask Stripe again and refuse with
   409 if it isn't so any more. The answer says how things stand, and the page shows that.
 - With two plans, the one that ends may not be the one that is shown. So each sync settles the unpaid bills of every plan that
   ended in the last two days. The daily check settles the older ones.
 - A subscription that names no plan stops counting once their plan is on a newer one. It would otherwise give them a plan nobody
-  pays for when the newer one ends.
+  pays for when the newer one ends. BytesFX is told once to look at it, in case it is for a plan after all.
 - **A bill with other work on it** is never voided by the code. Stripe puts work billed to the same customer on their next plan
   bill. When the plan ends, such an unpaid bill stays open and BytesFX gets an email each week until it is settled in Stripe. If the client is deleted
   here, there is one last email.

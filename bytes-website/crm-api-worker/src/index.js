@@ -13,7 +13,7 @@ import PLAN_DATA from '../../public/plans.json';
 // Proof and offers settings, and the framework copy built from them
 import { OFFER_FIELDS, cleanOffers, offersOf, campaignPS, ruleCampaignSteps, CAMPAIGN_DAYS, proposalExtras, withExtras, NUDGE_DAYS, nudgeBody } from './frameworks.js';
 // Payment through Stripe (see "Billing")
-import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, endedPlans, livePlans, bookedMove, subscriptionDates, billLines, planOnly, hasPlan, paidTooLate, monthBills, shared, hasWork, besideOf, planItemId, planOn, LIVE, PAID_FOR, ENDED, NO_PLAN } from './stripe.js';
+import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, endedPlans, livePlans, bookedMove, subscriptionDates, billLines, planOnly, hasPlan, paidTooLate, monthBills, shared, hasWork, besideOf, otherPlans, planItemId, planOn, LIVE, PAID_FOR, ENDED, NO_PLAN } from './stripe.js';
 
 // ─── Native Web Crypto JWT (no external library — Workers crypto.subtle) ─────
 async function signJWT(payload, secret, expiresIn = 28800) {
@@ -1825,7 +1825,7 @@ async function syncBilling(env, { client_id: clientId, live }, daily = false, at
     if (!row) return null;
     if (!row.customer_id) return row; // never got as far as Stripe
     const subs = await allSubscriptions(env, row), { sub, plan, problem } = readSubscriptions(subs, row, SOLD_ORDER), beside = besideOf(subs, sub, row, SOLD_ORDER);
-    const wrong = beside === 'gone' ? [goneNotice(live, clientId, sub.id)] : problem ? [problemNotice(live, clientId, problem, [`Look at this client in Stripe: ${problem}.`,
+    const wrong = beside === 'gone' ? [goneNotice(live, clientId, sub.id, plan, otherPlans(subs, sub, row, SOLD_ORDER).some(s => PAID_FOR.has(s.status)))] : problem ? [problemNotice(live, clientId, problem, [`Look at this client in Stripe: ${problem}.`,
         /at once$/.test(problem) ? 'They may be paying twice. Cancel the one they don\'t need, and refund it.' : 'Their plan was left as it was.'], `customers/${row.customer_id}`)] : [];
     if (problem) console.error('[Billing] Look at this client in Stripe:', clientId, problem);
     if (!sub) { await keepNotices(env, clientId, live, wrong); return row; }
@@ -1940,9 +1940,10 @@ const dayOf = (ms) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric',
 // A fault that goes on is told once a week. {who} in a subject is the client's name
 const problemNotice = (live, clientId, what, lines, page, subject = '{who} needs a look in Stripe') =>
     ({ key: `problem:${live}:${clientId}:${what}:${Math.floor(Date.now() / (7 * DAY_MS))}`, subject, lines, link: stripePage(live, page) });
-// The plan was taken off its subscription by hand. The client still has it here, and only the end of that subscription takes it away
-const goneNotice = (live, clientId, sub) => problemNotice(live, clientId, 'gone', ['Their subscription no longer has their plan on it, only other work. Check that no item on it is their plan. If one is, put "plan" in the metadata of its price.',
-    'If their plan was taken off: they still have it here, Stripe doesn\'t charge for it, and they can\'t cancel it themselves. End this subscription in Stripe, and put the other work on a new one. They then move to Free.'], `subscriptions/${sub}`);
+// The plan was taken off its subscription by hand. While that is paid for, the client still has the plan here, and only its end
+// takes it away. other: they have another plan
+const goneNotice = (live, clientId, sub, plan, other) => problemNotice(live, clientId, 'gone', ['Their subscription no longer has their plan on it, only other work. Check that no item on it is their plan. If one is, put "plan" in the metadata of its price.',
+    `If their plan was taken off: ${plan ? 'they still have it here, Stripe doesn\'t charge for it, and they' : 'they'} can't cancel this subscription on their page. End this subscription in Stripe, and put the other work on a new one.${other ? ' They then have the plan of their other subscription.' : plan ? ' They then move to Free.' : ''}`], `subscriptions/${sub}`);
 
 // The statements that write notices down, each only once per key. when: a condition they all depend on
 async function noticeRows(env, clientId, live, list, when = 'true', args = []) {
@@ -1965,19 +1966,24 @@ async function keepNotices(env, clientId, live, list) {
 // News about a subscription: what it is now, against what BytesFX was last told (billing.told). Both are written in one
 // go, and only while the claim is still held. So each change is told once, and one that was missed is told at the next look.
 // sure: false if the plan was kept because the price names none. subs: every subscription of theirs. sub is the one that gives
-// the plan; of another plan BytesFX only hears that it is cancelled or has ended, because the client's page doesn't show it
+// the plan; of another plan BytesFX only hears that it is cancelled or has ended, because the client's page doesn't show it.
+// What else is new about that one is told when it takes over, so its status is kept as it was last told
 async function tellNews(env, saved, sub, sure, subs) {
     const told = JSON.parse(saved.told || '[]'), before = (s) => told.find(t => t.id === s.id) || {}, was = before(sub), news = [];
     const works = (s) => hasWork(s, SOLD_ORDER), more = (s) => (before(s).work || (LIVE.has(s.status) && works(s)) ? { work: 1 } : {}); // that other work is on it is told once
     const now = { id: sub.id, status: sub.status, plan: (sure && saved.plan) || was.plan || '', cancel: LIVE.has(sub.status) ? saved.cancel_at : 0, ...more(sub) };
     const live = livePlans(subs, saved, SOLD_ORDER), others = subs.filter(s => s.id !== sub.id && (live.includes(s) || (ENDED.has(s.status) && before(s).id)));
-    const seen = others.map(s => ({ id: s.id, status: s.status, plan: planOn(s, SOLD_ORDER) || before(s).plan || '', cancel: LIVE.has(s.status) ? subscriptionDates(s, SOLD_ORDER).cancelAt : 0, ...more(s) }));
+    // Older ones that no longer count as a plan (livePlans). It can't be known here whether other work is all that is on them
+    const older = subs.filter(s => s.id !== sub.id && LIVE.has(s.status) && !live.includes(s) && (s.metadata?.bytesfx_client_id || before(s).id));
+    const seen = [...others.map(s => ({ id: s.id, status: ENDED.has(s.status) ? s.status : before(s).status || 'active', plan: planOn(s, SOLD_ORDER) || before(s).plan || '', cancel: LIVE.has(s.status) ? subscriptionDates(s, SOLD_ORDER).cancelAt : 0, ...more(s) })), ...older.map(s => ({ ...before(s), id: s.id, older: 1 }))];
     // The last few subscriptions, the newest news first: with two at once, the plan can go back to the older one
     const next = JSON.stringify([now, ...seen, ...told.filter(t => t.id !== sub.id && !seen.some(s => s.id === t.id))].slice(0, 4));
     if (next === saved.told) return;
     const planName = (id) => PLAN_BY_ID[id]?.name || id, plan = planName(now.plan), on = now.plan ? `They are on ${plan}.` : 'It gives them no plan yet.', paid = PAID_FOR.has(sub.status), page = (s) => stripePage(saved.live, `subscriptions/${s.id}`);
     const addFor = (s, key, subject, ...lines) => news.push({ key: `${key}:${s.id}`, subject, lines, link: page(s) }), add = (...a) => addFor(sub, ...a), again = (kind) => `${kind}:${saved.claim}`;
     const goesOn = String(saved.beside).startsWith('plans');
+    for (const s of older) if (!before(s).older) addFor(s, 'older', 'Look at an older subscription: {who}', 'An older subscription of theirs still runs, and its price names no plan. Their plan here comes from a newer one.',
+        'If it is only for other work, leave it. If it is for a plan, they are charged twice: cancel it in Stripe, and look at a refund.');
     const stops = (s) => (works(s) ? ['Their other monthly work on it stops on the same day. If it goes on, make a new subscription for it that starts on that day.'] : []);
     const stays = (s) => ['They took back their cancellation.', ...(works(s) ? ['If you have made a new subscription for their other work, end one of the two. It would be billed twice.'] : [])];
     for (const s of [sub, ...others]) if (LIVE.has(s.status) && shared(s) && !before(s).work) addFor(s, 'work', 'Move other work: {who}', 'Their plan is billed together with other monthly work. If they cancel the plan, the payment for that work stops too.',
@@ -1985,17 +1991,17 @@ async function tellNews(env, saved, sub, sure, subs) {
     for (const [i, s] of others.entries()) {
         const old = before(s), { cancel, plan: id } = seen[i], one = `one of their two plans${id ? ` (${planName(id)})` : ''}`;
         if (ENDED.has(s.status)) {
-            // If it was the one shown until now, the change of plan is told below
-            if (!ENDED.has(old.status) && (works(s) || told[0].id !== s.id)) addFor(s, 'ended', 'Subscription ended: {who}', `It was for ${one}.`, ...(works(s) ? ['The other monthly work on it has ended too.'] : []));
+            // If it was the one shown until now, the change of plan is told below, unless the other gives them none
+            if (!ENDED.has(old.status) && (works(s) || told[0].id !== s.id || !paid)) addFor(s, 'ended', 'Subscription ended: {who}', `It was for ${one}.`, ...(works(s) ? ['The other monthly work on it has ended too.'] : []));
         } else if (cancel && cancel !== old.cancel) {
             const unpaid = s.status === 'past_due' && await billsOf(env, s.id).then(bills => monthBills(env, bills.filter(b => b.status === 'paid'), s, SOLD_ORDER)).then(paid => !paid.length, () => null);
-            addFor(s, again('cancel'), 'Subscription cancelled: {who}', `They cancelled ${one}. It ends on ${dayOf(cancel)}.`, ...(now.cancel ? [] : ['Their other plan goes on.']),
+            addFor(s, again('cancel'), 'Subscription cancelled: {who}', `They cancelled ${one}. It ends on ${dayOf(cancel)}.`, ...(now.cancel || !paid ? [] : ['Their other plan goes on.']),
                 ...(unpaid ? ['Its payment for this month is overdue, and Stripe goes on trying their card. End it in Stripe today.'] : unpaid === null ? ['A payment for it is overdue. Look in Stripe whether this month is paid. If it isn\'t, end it today, or Stripe goes on trying their card.'] : []), ...stops(s));
         } else if (old.cancel && !cancel) addFor(s, again('stays'), 'Staying after all: {who}', `It is about ${one}.`, ...stays(s));
     }
     if (!LIVE.has(sub.status)) {
         const why = { payment_failed: 'The payment kept failing.', payment_disputed: 'A payment was disputed with their bank.' }[sub.cancellation_details?.reason] || (was.status === 'past_due' ? 'It was cancelled with a payment overdue.' : 'It was cancelled.');
-        if (was.status !== sub.status) add('ended', 'Subscription ended: {who}', why, 'It no longer gives them a plan, so they are on Free.', 'Any unpaid bill for it is cancelled too, unless it has other work on it. If one is left, you get another email.', ...(shared(sub) ? ['Their subscription also had other work on it, and that has ended too.'] : []), 'If other work of theirs was waiting for a bill, look in Stripe whether it has been billed before you bill it.');
+        if (was.status !== sub.status) add('ended', 'Subscription ended: {who}', why, 'It no longer gives them a plan, so they are on Free.', 'Any unpaid bill for it is cancelled too, unless it has other work on it. If one is left, you get another email.', ...(works(sub) ? ['Their subscription also had other work on it, and that has ended too.'] : []), 'If other work of theirs was waiting for a bill, look in Stripe whether it has been billed before you bill it.');
     } else {
         if (now.plan && !was.plan) add('sale', `New subscription: {who} is on ${plan}`, `They bought ${plan} and it is switched on.`);
         else if (sub.status !== 'past_due' && paid && ['past_due', 'unpaid'].includes(was.status)) add(again('paid'), 'Paid after all: {who}', `The overdue payment went through. ${on}`, ...(now.cancel ? ['They had cancelled. If it was taken after that, look at whether to refund it.'] : []));
@@ -2311,7 +2317,7 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
 });
 
 // How a client's plan stands in Stripe right now, for a cancellation. It throws if Stripe can't say
-//   status    of the subscription their page shows. '' = it isn't there
+//   status    of the subscription their page shows
 //   cancelAt  when it ends, if it has been cancelled
 //   beside    what else a cancellation touches (besideOf)
 //   cancel    what cancelling does while a payment is overdue:
@@ -2320,7 +2326,8 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
 //     ''      their bills can't be read right now
 async function cancelState(env, row) {
     const subs = await allSubscriptions(env, row), sub = subs.find(s => s.id === row.subscription_id);
-    const look = { status: sub?.status || '', cancelAt: sub ? subscriptionDates(sub, SOLD_ORDER).cancelAt : 0, beside: besideOf(subs, sub, row, SOLD_ORDER), cancel: 'later' };
+    if (!sub) throw new Error('Billing: their subscription was not in Stripe\'s answer');
+    const look = { status: sub.status, cancelAt: subscriptionDates(sub, SOLD_ORDER).cancelAt, beside: besideOf(subs, sub, row, SOLD_ORDER), cancel: 'later' };
     if (look.status !== 'past_due') return look;
     try {
         const paid = (await billsOf(env, sub.id)).filter(b => b.status === 'paid');

@@ -114,17 +114,22 @@ export const livePlans = (subs, row, order) => {
     const ours = subs.filter(s => isOurs(s, row, order));
     return ours.filter(s => LIVE.has(s.status) && (named(s, order) || !ours.some(t => t.created > s.created && (t.id === row.subscription_id || (LIVE.has(t.status) && named(t, order))))));
 };
+export const otherPlans = (subs, sub, row, order) => livePlans(subs, row, order).filter(s => s.id !== sub.id && named(s, order));
 // What else a client's cancellation touches, or why it can't be done like any other. sub: the one their page shows
+//   'gone'  the plan was taken off it by hand, so only other work is left on it. First, whatever else they have: that work is
+//           never ended as if it were a plan
 //   'plans' another plan of theirs goes on. After a colon, which of them has other monthly work on it: shown, hidden or both
-//   'gone'  the plan was taken off it by hand, so only other work is left on it
 //   'work'  other monthly work is on it too, and stops with the plan
 export function besideOf(subs, sub, row, order) {
     if (!sub || !LIVE.has(sub.status)) return '';
     const ends = (s) => subscriptionDates(s, order).cancelAt, mine = ends(sub);
-    const others = livePlans(subs, row, order).filter(s => s.id !== sub.id && named(s, order) && (!ends(s) || (mine && ends(s) > mine + 86400000)));
+    if (planGone(sub, order)) return 'gone';
+    // Once this one is cancelled, another counts only if it is what they have then: paid for, and not over by that day
+    const goesOn = (s) => (mine ? PAID_FOR.has(s.status) && (!ends(s) || ends(s) > mine + 86400000) : !ends(s));
+    const others = otherPlans(subs, sub, row, order).filter(goesOn);
     const here = shared(sub), there = others.some(shared);
     if (others.length) return 'plans' + (here && there ? ':both' : here ? ':shown' : there ? ':hidden' : '');
-    return planGone(sub, order) ? 'gone' : here ? 'work' : '';
+    return here ? 'work' : '';
 }
 
 // subs: every subscription the customer has. row: what the billing table says now. order: plan ids, smallest

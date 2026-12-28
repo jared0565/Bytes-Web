@@ -1848,7 +1848,7 @@ await part('cancelling from every kind of subscription', async () => {
     [st, j, f] = await portalFor('ca9', { plan: 'free', beside: 'gone' }); await due('ca9', c, { lines: { data: [planLine(end, 'price_seo', 'si_seo')], has_more: false } }); const r9 = await cancel('ca9', { beside: 'gone' });
     ok('the other work is never cancelled as if it were the plan', st === 409 && /contact us/i.test(j.error) && !f.length && r9[0] === 409 && /contact us/i.test(r9[1].error) && s.status === 'past_due' && is('in_ca9') === 'open', JSON.stringify([st, j, r9]));
     s.cancel_at = end; await changed(c); m = await mailed('ca9'); ok('cancelled on Stripe\'s page: BytesFX hears that the other work stops', has(m, /other monthly work .* stops on the same day/) === 1, list(m));
-    finish(s); await changed(c); ok('it ends: they are on Free, and the bill for other work is not cancelled', planOf('ca9') === 'free' && is('in_ca9') === 'open', planOf('ca9') + is('in_ca9'));
+    finish(s); await changed(c); ok('it ends: they are on Free, and the bill for other work is not cancelled', planOf('ca9') === 'free' && is('in_ca9') === 'open' && has(await mailed('ca9'), /other work on it, and that has ended too/) === 1, planOf('ca9') + is('in_ca9'));
     [c, s] = await start('ca19'); s.items.data.push(work()); await changed(c); s.items.data.shift(); await changed(c); [st, , f] = await portalFor('ca19', { plan: 'business' });
     ok('nor is it turned into a larger plan', st === 200 && f.length === 1 && !f[0]['flow_data[type]'], JSON.stringify(f));
     // Two other works, and no plan
@@ -1862,7 +1862,34 @@ await part('cancelling from every kind of subscription', async () => {
     ok('the old subscription doesn\'t count as a second plan', b.beside === '' && row('ca12').subscription_id === 'sub_ca122' && !has(m, /paying twice/), b.beside + list(m));
     finish(get('ca122')); await changed(c); b = await bill('ca12'); ok('nor does it give them the plan for free when the new one ends', planOf('ca12') === 'free' && b.canBuy && s.status === 'active', planOf('ca12') + JSON.stringify(b));
     [c, s] = await start('ca13'); sub('sub_ca132', c, 'pro'); Object.assign(get('ca132'), { created: 2e9, metadata: { bytesfx_client_id: 'ca13' } }); get('ca132').items.data[0].price = price('bare', 7900, { id: 'price_bare13', lookup_key: null, metadata: {} }); await changed(c);
-    ok('a newer one that names no plan is still told', has(await mailed('ca13'), /the price names no plan/) === 1);
+    ok('a newer one that names no plan is still told', has(await mailed('ca13'), /the price names no plan/) === 1 && (await bill('ca13')).beside === 'plans');
+
+    // Found in the review of this code: a subscription that BytesFX changed by hand, beside another plan
+    [c, s] = await start('cc1', 'starter'); await second('cc1', c, 'pro', { status: 'past_due' }); let t = get('cc12'); t.items.data.push(work()); bill1('in_cc12', 'sub_cc12'); await changed(c); await mailed('cc1');
+    t.items.data.shift(); await changed(c); m = await mailed('cc1'); t.cancel_at = end; await changed(c); b = await bill('cc1'); [st, j] = await cancel('cc1', { beside: b.beside, mark: b.mark }); const old1 = await cancel('cc1', { beside: 'plans', mark: b.mark });
+    ok('the plan is taken off one of two subscriptions: what is left on it is never ended as a plan', b.beside === 'gone' && st === 409 && old1[0] === 409 && t.status === 'past_due', JSON.stringify([b.beside, st, j, old1]));
+    ok('and BytesFX is told that their other plan is what they get then', has(m, /End this subscription in Stripe/) === 1 && has(m, /plan of their other subscription/) === 1 && !has(m, /They then move to Free/), list(m));
+    [c, s] = await start('cc2'); s.metadata = { bytesfx_client_id: 'cc2' }; s.items.data[0].price = price('bare', 7900, { id: 'price_bare_cc2', lookup_key: null, metadata: {} }); await changed(c); await mailed('cc2'); await second('cc2', c); m = await mailed('cc2'); await changed(c); await check();
+    ok('an older subscription that no longer counts, and may still be their plan: BytesFX is told to look, once', has(m, /An older subscription of theirs still runs/) === 1 && !has(await mailed('cc2'), /An older subscription/), list(m));
+    // The other plan isn't being paid
+    [c, s] = await start('cc3', 'starter'); s.status = 'unpaid'; await second('cc3', c, 'pro'); await mailed('cc3'); t = get('cc32'); const before3 = (await bill('cc3')).beside; t.cancel_at = end; await changed(c); m = await mailed('cc3'); b = await bill('cc3');
+    ok('two plans, and only the shown one is paid for: nobody is told that the other goes on', before3 === 'plans' && b.beside === '' && has(m, /They move to Free then/) === 1 && !has(m, /goes on/), before3 + b.beside + list(m));
+    finish(t); await changed(c); m = await mailed('cc3'); ok('it ends: BytesFX hears that it has, and that the plan is off', planOf('cc3') === 'free' && has(m, /Subscription ended/) === 1 && has(m, /Plan switched off/) === 1, planOf('cc3') + list(m));
+    [c, s] = await start('cc4', 'starter'); await second('cc4', c, 'pro'); await mailed('cc4'); s.status = 'past_due'; await changed(c); ok('(not told while it is hidden)', !has(await mailed('cc4'), /Payment failed/)); finish(get('cc42')); await changed(c); m = await mailed('cc4');
+    ok('a payment that failed on the plan that takes over is told then', planOf('cc4') === 'starter' && has(m, /Payment failed/) === 1, planOf('cc4') + list(m));
+    // Emails about the plan that isn't shown
+    [c, s] = await start('cc5', 'starter'); await second('cc5', c, 'pro'); await mailed('cc5'); s.items.data.push(work()); await changed(c); m = await mailed('cc5'); ok('other work on the hidden plan: BytesFX is asked to move it', has(m, /to a subscription of its own/i) === 1, list(m));
+    s.cancel_at = end; await changed(c); await mailed('cc5'); s.cancel_at = null; await changed(c); m = await mailed('cc5'); ok('they take the cancellation of the hidden plan back: told, with what to look at', m.length === 1 && has(m, /Staying after all/) === 1 && has(m, /end one of the two/) === 1, list(m));
+    get('cc52').cancel_at = end; await changed(c); await mailed('cc5'); s.cancel_at = end; await changed(c); m = await mailed('cc5'); b = await bill('cc5'); ok('both are cancelled for the same day: nothing goes on', b.beside === '' && m.length === 1 && !has(m, /plan goes on/), b.beside + list(m));
+    s.cancel_at = end + 10 * 86400; await changed(c); ok('one that ends later does, until then', (await bill('cc5')).beside === 'plans:hidden');
+    [c, s] = await start('cc6', 'starter'); await second('cc6', c, 'pro'); s.status = 'past_due'; await changed(c); await mailed('cc6'); s.cancel_at = end; S.fail = x => x.path === '/invoices'; await changed(c); S.fail = null; m = await mailed('cc6');
+    ok('whether the month is paid can\'t be read: BytesFX is asked to look', has(m, /Look in Stripe whether this month is paid/) === 1, list(m));
+    // What can't be known
+    [c, s] = await start('cc7'); s.items.data[0].price = price('bare', 7900, { id: 'price_bare_cc7', lookup_key: null, metadata: {} }); db.prepare("UPDATE billing SET item_id = NULL WHERE client_id = 'cc7'").run(); s.status = 'past_due'; bill1('in_cc7', 'sub_cc7', 'open', 'subscription_cycle', { lines: { data: [planLine(end, 'price_bare_cc7', 'si_sub_cc7')], has_more: false } }); finish(s); await changed(c); m = await mailed('cc7');
+    ok('nothing says whether the bill is for a plan: it stays, and BytesFX is told', is('in_cc7') === 'open' && has(m, /so it was not cancelled/) === 1, is('in_cc7') + list(m));
+    [c, s] = await start('cc8'); s.items.data.push(work()); await changed(c); s.items.data.shift(); await changed(c); S.fail = x => x.path === '/subscriptions'; [st, j, f] = await portalFor('cc8', { plan: 'free', beside: 'gone' }); S.fail = null; ok('Stripe can\'t be asked: what was last known keeps the other work safe', st === 409 && !f.length, st + JSON.stringify(j));
+    s.status = 'unpaid'; await changed(c); db.prepare("DELETE FROM billing_notices WHERE client_id = 'cc8'").run(); await changed(c); m = await mailed('cc8'); ok('it is not paid either: nobody is said to still have the plan', has(m, /Check that no item on it is their plan/) === 1 && !has(m, /still have it here/), list(m));
+    [c, s] = await start('cc9'); S.subs.delete('sub_cc9'); [st, , f] = await portalFor('cc9', { plan: 'free', beside: '' }); ok('Stripe\'s answer lacks their subscription: its page still opens', st === 200 && f.length === 1, st);
 
     // Every state with everything that can be beside it: what Stripe's page opens on, and whether our own button ends it
     const states = { active: 'flow', trialing: 'flow', unpaidMonth: 'now', paidMonth: 'flow', noAnswer: 'flow', unpaid: 'flow', paused: 'flow' }, odd = [];
