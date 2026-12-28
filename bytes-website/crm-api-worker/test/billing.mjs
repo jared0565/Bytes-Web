@@ -52,6 +52,7 @@ const answer = async (url, init) => {
         const keys = u.searchParams.getAll('lookup_keys[]');
         return J({ object: 'list', data: Object.values(S.prices).filter(p => keys.includes(p.lookup_key) && p.active) });
     }
+    if (method === 'GET' && (m = path.match(/^\/prices\/(\w+)$/))) return J(Object.values(S.prices).find(p => p.id === m[1]) || { id: m[1], object: 'price', metadata: {} });
     if (method === 'POST' && path === '/customers') return J({ id: `cus_${++S.customers}`, object: 'customer' });
     if (method === 'GET' && (m = path.match(/^\/customers\/(\w+)$/))) return S.gone.has(m[1]) ? missing('id') : J({ id: m[1], object: 'customer', ...(S.deleted.has(m[1]) && { deleted: true }) });
     // Nothing new can be made for a customer who was deleted
@@ -125,9 +126,9 @@ const PAGE_TAKES = new Set(['mode', 'customer', 'client_reference_id', 'metadata
 // The only ones that Stripe can void
 const UNPAID = ['open', 'uncollectible'];
 const bill1 = (id, subscription, status = 'open', billing_reason = 'subscription_cycle', over = {}) => { const s = S.subs.get(subscription); S.invoices.set(id, { id, object: 'invoice', customer: s.customer, subscription, status, billing_reason,
-    created: Math.floor(Date.now() / 1000) + S.invoices.size, amount_paid: status === 'paid' ? 7900 : 0, status_transitions: { paid_at: null }, lines: { object: 'list', data: [planLine(s.items.data[0].current_period_end, s.items.data[0].price.id)], has_more: false }, ...over }); };
+    created: Math.floor(Date.now() / 1000) + S.invoices.size, amount_paid: status === 'paid' ? 7900 : 0, status_transitions: { paid_at: null }, lines: { object: 'list', data: [planLine(s.items.data[0].current_period_end, s.items.data[0].price.id, s.items.data[0].id)], has_more: false }, ...over }); };
 // What a bill can hold: a month of the plan, the difference after a move, and work that BytesFX added to it
-const planLine = (end, id = 'price_pro') => ({ amount: 7900, period: { end }, pricing: { price_details: { price: id } }, parent: { type: 'subscription_item_details', subscription_item_details: { proration: false } } });
+const planLine = (end, id = 'price_pro', item) => ({ amount: 7900, period: { end }, pricing: { price_details: { price: id } }, parent: { type: 'subscription_item_details', subscription_item_details: { proration: false, subscription_item: item } } });
 const moveLine = (end, type = 'subscription_item_details') => ({ amount: 5000, period: { end }, parent: { type, [type]: { proration: true } } });
 const workLine = () => ({ amount: 50000, description: 'Logo design', period: { end: 1 }, parent: { type: 'invoice_item_details', invoice_item_details: { proration: false } } });
 const gotPaid = (id, at = Date.now()) => Object.assign(S.invoices.get(id), { status: 'paid', amount_paid: 7900, status_transitions: { paid_at: Math.floor(at / 1000) } });
@@ -1622,6 +1623,8 @@ await part('bills of an ended plan', async () => {
     ok('and one that says it has more lines than it came with', is('in_ebh') === 'open', is('in_ebh'));
     [c, s] = await start('ebi'); bill1('in_ebi', 'sub_ebi', 'open', 'subscription_cycle', { lines: { data: [planLine(1), planLine(1, 'price_seo')], has_more: false } }); ends(s); await changed(c); m = await mailed('ebi');
     ok('monthly work that was taken off the subscription since is still other work', is('in_ebi') === 'open' && has(m, /so it was not cancelled/) === 1, is('in_ebi') + list(m));
+    [c, s] = await start('ebp'); bill1('in_ebp', 'sub_ebp', 'open', 'subscription_cycle', { lines: { data: [planLine(1, 'price_starter', 'si_sub_ebp')], has_more: false } }); ends(s); await changed(c);
+    ok('a month of the plan at an earlier price is not other work', is('in_ebp') === 'void', is('in_ebp'));
     [c, s] = await start('ebj'); s.items.data.push({ id: 'si_seo', current_period_end: 1, price: price('seo', 20000, { id: 'price_seo', metadata: {} }) }); ends(s); await changed(c); m = await mailed('ebj');
     ok('monthly work that ended with the plan is told', has(m, /also had other work on it, and that has ended too/) === 1, list(m));
     for (const [id, auto, right, wrong] of [['ebk', false, /no longer collects it/, /may still try/], ['ebl', true, /may still try/, /no longer collects it/]]) {
@@ -1737,6 +1740,14 @@ await part('cancelling while a payment is overdue', async () => {
     // A plan that shares its subscription with other monthly work
     c = await overdue('oe6'); subOf('oe6').items.data.push({ id: 'si_seo', current_period_end: 1, price: price('seo', 20000, { id: 'price_seo', metadata: {} }) }); b = await bill('oe6'); [st, j] = await cancel('oe6'); const [p6, j6, f6] = await portalFor('oe6', { plan: 'free' });
     ok('nor is other monthly work ended with the plan: they ask us', b.cancel === 'shared' && st === 409 && /contact us/i.test(j.error) && p6 === 409 && j6.cancel === 'shared' && !f6.length && subOf('oe6').status === 'past_due', JSON.stringify([b.cancel, st, j, p6, j6]));
+    // Monthly or yearly work that was on the plan's subscription, and was taken off it
+    await overdue('oe9'); bill1('in_work9', 'sub_oe9', 'paid', 'subscription_update', { lines: { data: [planLine(end3 + 300 * 86400, 'price_seo', 'si_gone')], has_more: false } }); b = await bill('oe9'); [st, j] = await cancel('oe9');
+    ok('a paid bill for other work doesn\'t make the month paid', b.cancel === 'now' && st === 200 && ended('oe9') && j.bill === 'void', b.cancel + st + JSON.stringify(j));
+    // The upgrade kept the item on the subscription, or was made by taking it off and adding another
+    for (const [id, item] of [['oea', 'si_sub_oea'], ['oeb', 'si_before']]) {
+        await overdue(id); Object.assign(S.invoices.get('in_' + id), { lines: { data: [planLine(subOf(id).items.data[0].current_period_end, 'price_starter', item)], has_more: false } }); gotPaid('in_' + id); [st] = await cancel(id);
+        ok(`the month paid at the smaller plan's price, before an upgrade, is still paid (${item})`, (await bill(id)).cancel === 'later' && st === 409 && subOf(id).status === 'past_due', st);
+    }
     // Limits and faults
     await overdue('oe7'); putFails = k => k.startsWith('rl:billing-check'); const [s7, b7] = await call('oe7', 'GET', '/api/billing'); putFails = null;
     ok('a limit that can\'t be counted doesn\'t take the page away', s7 === 200 && b7.cancel === 'now', s7);

@@ -1880,7 +1880,7 @@ async function voidBills(env, { client_id: clientId, live }, ended, gone = false
     const settle = async (bill, sub) => {
         let now = bill;
         if (unpaid(bill)) {
-            if (!planOnly(await billLines(env, bill), sub, SOLD_ORDER)) {
+            if (!await planOnly(env, await billLines(env, bill), sub, SOLD_ORDER)) {
                 const notice = problemNotice(live, clientId, `other-work-${bill.id}`, ['A plan of theirs has ended. Its unpaid bill has, or may have, other work on it, so it was not cancelled.',
                     bill.auto_advance === false ? 'Stripe no longer collects it by itself, but they can still pay it.' : 'Stripe may still try to collect it.',
                     'Void it in Stripe first. Then, if the other work is still owed, make a new bill for that.', ...(gone ? ['The client is deleted here. Do it now: nobody will remind you, or tell you if the bill is paid.'] : [])], `invoices/${bill.id}`);
@@ -2328,7 +2328,7 @@ async function cancelOverdue(env, { client_id: clientId, live }) {
             const sub = await stripe(env, 'GET', `/subscriptions/${id}`), [month] = await monthBills(env, await billsOf(env, id), sub, SOLD_ORDER);
             if (month && paidTooLate(month, sub)) bill = 'paid';
             else if (month?.status === 'void') bill = 'void';
-            else if (month?.status === 'open' && !planOnly(await billLines(env, month), sub, SOLD_ORDER)) bill = 'mixed';
+            else if (month?.status === 'open' && !await planOnly(env, await billLines(env, month), sub, SOLD_ORDER)) bill = 'mixed';
         } catch (err) { console.error('[Billing] The bill of a plan that was cancelled could not be read:', clientId, err); }
         return [{ ended: true, bill }];
     };

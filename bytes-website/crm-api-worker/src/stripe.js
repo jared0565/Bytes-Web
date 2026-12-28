@@ -150,11 +150,19 @@ const isMove = (l) => !!l.parent?.[l.parent.type]?.proration; // the difference 
 const isPlan = (l) => l.parent?.type === 'subscription_item_details' || isMove(l);
 // Other monthly work on the plan's own subscription
 export const shared = (sub) => sub.items?.data?.length > 1;
-// Nothing on it but the plan, as far as can be told: a line for something else has another price, also when that was taken
-// off the subscription since
-export function planOnly(lines, sub, order) {
-    const price = planItem(sub, order)?.price?.id;
-    return lines.length > 0 && !shared(sub) && lines.every(l => isMove(l) || (isPlan(l) && l.pricing?.price_details?.price === price));
+// Whether a line is for the plan and not for other monthly work, which may have been taken off the subscription since. An
+// earlier plan counts too: its price says so. null when the line doesn't say enough
+async function forPlan(env, line, sub, order) {
+    if (line.parent?.type !== 'subscription_item_details') return false;
+    const now = planItem(sub, order), item = line.parent.subscription_item_details?.subscription_item, price = line.pricing?.price_details?.price;
+    if ((item && item === now?.id) || (price && price === now?.price?.id)) return true;
+    return price ? order.includes((await stripe(env, 'GET', `/prices/${price}`)).metadata?.plan) : null;
+}
+// Nothing on it but the plan
+export async function planOnly(env, lines, sub, order) {
+    if (!lines.length || shared(sub)) return false;
+    for (const l of lines) if (!isMove(l) && !await forPlan(env, l, sub, order)) return false;
+    return true;
 }
 export const hasPlan = (lines) => lines.some(isPlan);
 // Paid as its subscription ended, or later: from 5 minutes before, for a payment that was on its way. Not longer ago than
@@ -167,7 +175,12 @@ export const paidTooLate = (bill, sub) => {
 export async function monthBills(env, bills, sub, order) {
     const end = planItem(sub, order)?.current_period_end;
     const found = [];
-    for (const b of bills) if ((await billLines(env, b)).some(l => isPlan(l) && !isMove(l) && l.period?.end >= end)) found.push(b);
+    for (const b of bills) {
+        for (const l of (await billLines(env, b)).filter(l => isPlan(l) && !isMove(l) && l.period?.end >= end)) {
+            // In doubt it counts: a month that was paid is never taken away
+            if (await forPlan(env, l, sub, order) !== false) { found.push(b); break; }
+        }
+    }
     return found;
 }
 
