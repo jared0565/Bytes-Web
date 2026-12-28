@@ -1891,7 +1891,7 @@ async function voidBills(env, { client_id: clientId, live }, ended, gone = false
             try { await stripe(env, 'POST', `/invoices/${bill.id}/void`); }
             catch (err) { now = await stripe(env, 'GET', `/invoices/${bill.id}`); if (unpaid(now)) throw err; }
         }
-        if (paidTooLate(now, sub) && hasPlan(await billLines(env, bill))) {
+        if (paidTooLate(now, sub) && await hasPlan(env, await billLines(env, bill), sub, SOLD_ORDER)) {
             tell.push({ key: `refund:${bill.id}`, subject: 'Check for a refund: {who}', link: stripePage(live, `invoices/${bill.id}`),
                 lines: ['A bill was paid as their plan ended, or after that. That plan has ended.', 'Look at the bill in Stripe, and refund the plan part of it if you haven\'t yet.'] });
         }

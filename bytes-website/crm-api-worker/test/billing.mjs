@@ -129,7 +129,7 @@ const bill1 = (id, subscription, status = 'open', billing_reason = 'subscription
     created: Math.floor(Date.now() / 1000) + S.invoices.size, amount_paid: status === 'paid' ? 7900 : 0, status_transitions: { paid_at: null }, lines: { object: 'list', data: [planLine(s.items.data[0].current_period_end, s.items.data[0].price.id, s.items.data[0].id)], has_more: false }, ...over }); };
 // What a bill can hold: a month of the plan, the difference after a move, and work that BytesFX added to it
 const planLine = (end, id = 'price_pro', item) => ({ amount: 7900, period: { end }, pricing: { price_details: { price: id } }, parent: { type: 'subscription_item_details', subscription_item_details: { proration: false, subscription_item: item } } });
-const moveLine = (end, type = 'subscription_item_details') => ({ amount: 5000, period: { end }, parent: { type, [type]: { proration: true } } });
+const moveLine = (end, type = 'subscription_item_details', id = 'price_pro', item) => ({ amount: 5000, period: { end }, pricing: { price_details: { price: id } }, parent: { type, [type]: { proration: true, subscription_item: item } } });
 const workLine = () => ({ amount: 50000, description: 'Logo design', period: { end: 1 }, parent: { type: 'invoice_item_details', invoice_item_details: { proration: false } } });
 const gotPaid = (id, at = Date.now()) => Object.assign(S.invoices.get(id), { status: 'paid', amount_paid: 7900, status_transitions: { paid_at: Math.floor(at / 1000) } });
 const made = (method, path) => S.calls.filter(c => c.method === method && c.path === path);
@@ -1625,6 +1625,16 @@ await part('bills of an ended plan', async () => {
     ok('monthly work that was taken off the subscription since is still other work', is('in_ebi') === 'open' && has(m, /so it was not cancelled/) === 1, is('in_ebi') + list(m));
     [c, s] = await start('ebp'); bill1('in_ebp', 'sub_ebp', 'open', 'subscription_cycle', { lines: { data: [planLine(1, 'price_starter', 'si_sub_ebp')], has_more: false } }); ends(s); await changed(c);
     ok('a month of the plan at an earlier price is not other work', is('in_ebp') === 'void', is('in_ebp'));
+    for (const type of ['subscription_item_details', 'invoice_item_details']) {
+        const id = 'ebq' + type.length; [c, s] = await start(id); bill1('in_' + id, 'sub_' + id, 'open', 'subscription_cycle', { lines: { data: [planLine(1), moveLine(1, type, 'price_seo', 'si_gone')], has_more: false } }); ends(s); await changed(c); m = await mailed(id);
+        ok(`part of a month of other work is other work too (${type})`, is('in_' + id) === 'open' && has(m, /so it was not cancelled/) === 1, is('in_' + id) + list(m));
+    }
+    [c, s] = await start('ebr'); bill1('in_ebr', 'sub_ebr', 'open', 'subscription_update', { lines: { data: [moveLine(1, 'subscription_item_details', 'price_starter', 'si_old'), moveLine(1)], has_more: false } }); ends(s); await changed(c);
+    ok('what was left of an earlier plan is not', is('in_ebr') === 'void', is('in_ebr'));
+    [c, s] = await start('ebs'); ends(s); bill1('in_ebs', 'sub_ebs', 'paid', 'subscription_cycle', { lines: { data: [planLine(1, 'price_seo', 'si_gone'), moveLine(1, 'subscription_item_details', 'price_seo', 'si_gone')], has_more: false } }); gotPaid('in_ebs'); await changed(c); await check(); m = await mailed('ebs');
+    ok('money for monthly work is not asked to be refunded', has(m, /refund/i) === 0, list(m));
+    [c, s] = await start('ebt'); ends(s); bill1('in_ebt', 'sub_ebt', 'paid', 'subscription_cycle', { lines: { data: [planLine(1, 'price_starter', 'si_old')], has_more: false } }); gotPaid('in_ebt'); await changed(c); m = await mailed('ebt');
+    ok('money for an earlier plan is', has(m, /refund the plan part/i) === 1, list(m));
     [c, s] = await start('ebj'); s.items.data.push({ id: 'si_seo', current_period_end: 1, price: price('seo', 20000, { id: 'price_seo', metadata: {} }) }); ends(s); await changed(c); m = await mailed('ebj');
     ok('monthly work that ended with the plan is told', has(m, /also had other work on it, and that has ended too/) === 1, list(m));
     for (const [id, auto, right, wrong] of [['ebk', false, /no longer collects it/, /may still try/], ['ebl', true, /may still try/, /no longer collects it/]]) {
