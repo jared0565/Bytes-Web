@@ -532,6 +532,16 @@ test('a client whose price names no plan can cancel too, and is told nothing abo
   }
 });
 
+test('a cancelled subscription that gives no plan, or of which the plan was taken off: only when it ends is said', () => {
+  for (const b of [{ ...PRO, plan: 'free', smaller: [] }, { ...PRO, beside: 'gone' }]) {
+    let t = text(html({ ...b, cancelAt: END }));
+    assert.match(t, /Your subscription is cancelled and ends on 22 January 2027\./); assert.doesNotMatch(t, /move to Free|You keep|To stay on|What changes on Free/);
+    t = text(html({ ...b, status: 'past_due', cancel: 'later', cancelAt: END }));
+    assert.match(t, /and your subscription is cancelled\. It ends on 22 January 2027, or sooner if the payment keeps failing\./); assert.doesNotMatch(t, /move to Free|What changes on Free/);
+  }
+  assert.doesNotMatch(text(html({ ...DUE, cancelAt: END })), /buy a plan again/, 'another subscription may still be in the way');
+});
+
 test('a plan cancelled at Stripe beside another is not named: the page may show the name of the other', () => {
   const t = text(html({ ...DUE, plan: 'starter', beside: 'plans', cancelAt: END }));
   assert.match(t, /This ends the plan you cancelled now, not at the end of the month\./); assert.doesNotMatch(t, /your Starter plan now/);

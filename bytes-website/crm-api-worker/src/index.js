@@ -13,7 +13,7 @@ import PLAN_DATA from '../../public/plans.json';
 // Proof and offers settings, and the framework copy built from them
 import { OFFER_FIELDS, cleanOffers, offersOf, campaignPS, ruleCampaignSteps, CAMPAIGN_DAYS, proposalExtras, withExtras, NUDGE_DAYS, nudgeBody } from './frameworks.js';
 // Payment through Stripe (see "Billing")
-import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, endedPlans, livePlans, bookedMove, subscriptionDates, billLines, planOnly, hasPlan, paidTooLate, monthBills, shared, hasWork, besideOf, otherPlans, planItemId, planOn, LIVE, PAID_FOR, ENDED, NO_PLAN } from './stripe.js';
+import { paymentsMode, sellingTo, stripe, StripeError, signedByStripe, BILLING_EVENTS, priceFor, readSubscriptions, endedPlans, livePlans, bookedMove, subscriptionDates, billLines, planOnly, hasPlan, paidTooLate, monthBills, shared, hasWork, besideOf, otherPlans, plansThatGoOn, planItemId, planOn, LIVE, PAID_FOR, ENDED, NO_PLAN } from './stripe.js';
 
 // ─── Native Web Crypto JWT (no external library — Workers crypto.subtle) ─────
 async function signJWT(payload, secret, expiresIn = 28800) {
@@ -1977,11 +1977,12 @@ async function tellNews(env, saved, sub, sure, subs) {
     const older = subs.filter(s => s.id !== sub.id && LIVE.has(s.status) && !live.includes(s) && (s.metadata?.bytesfx_client_id || before(s).id));
     const seen = [...others.map(s => ({ id: s.id, status: ENDED.has(s.status) ? s.status : before(s).status || 'active', plan: planOn(s, SOLD_ORDER) || before(s).plan || '', cancel: LIVE.has(s.status) ? subscriptionDates(s, SOLD_ORDER).cancelAt : 0, ...more(s) })), ...older.map(s => ({ ...before(s), id: s.id, older: 1 }))];
     // The last few subscriptions, the newest news first: with two at once, the plan can go back to the older one
-    const next = JSON.stringify([now, ...seen, ...told.filter(t => t.id !== sub.id && !seen.some(s => s.id === t.id))].slice(0, 4));
+    // Those that have ended come last: what was told about one that still runs is not forgotten
+    const next = JSON.stringify([now, ...seen.filter(s => !ENDED.has(s.status)), ...seen.filter(s => ENDED.has(s.status)), ...told.filter(t => t.id !== sub.id && !seen.some(s => s.id === t.id))].slice(0, 4));
     if (next === saved.told) return;
     const planName = (id) => PLAN_BY_ID[id]?.name || id, plan = planName(now.plan), on = now.plan ? `They are on ${plan}.` : 'It gives them no plan yet.', paid = PAID_FOR.has(sub.status), page = (s) => stripePage(saved.live, `subscriptions/${s.id}`);
     const addFor = (s, key, subject, ...lines) => news.push({ key: `${key}:${s.id}`, subject, lines, link: page(s) }), add = (...a) => addFor(sub, ...a), again = (kind) => `${kind}:${saved.claim}`;
-    const goesOn = String(saved.beside).startsWith('plans');
+    const goesOn = plansThatGoOn(subs, sub, saved, SOLD_ORDER).length > 0;
     for (const s of older) if (!before(s).older) addFor(s, 'older', 'Look at an older subscription: {who}', 'An older subscription of theirs still runs, and its price names no plan. Their plan here comes from a newer one.',
         'If it is only for other work, leave it. If it is for a plan, they are charged twice: cancel it in Stripe, and look at a refund.');
     const stops = (s) => (works(s) ? ['Their other monthly work on it stops on the same day. If it goes on, make a new subscription for it that starts on that day.'] : []);
@@ -1992,10 +1993,10 @@ async function tellNews(env, saved, sub, sure, subs) {
         const old = before(s), { cancel, plan: id } = seen[i], one = `one of their two plans${id ? ` (${planName(id)})` : ''}`;
         if (ENDED.has(s.status)) {
             // If it was the one shown until now, the change of plan is told below, unless the other gives them none
-            if (!ENDED.has(old.status) && (works(s) || told[0].id !== s.id || !paid)) addFor(s, 'ended', 'Subscription ended: {who}', `It was for ${one}.`, ...(works(s) ? ['The other monthly work on it has ended too.'] : []));
+            if (!ENDED.has(old.status) && (works(s) || told[0].id !== s.id || !paid)) addFor(s, 'ended', 'Subscription ended: {who}', old.older ? 'An older subscription of theirs has ended. Their plan here came from a newer one.' : `It was for ${one}.`, ...(works(s) ? ['The other monthly work on it has ended too.'] : []));
         } else if (cancel && cancel !== old.cancel) {
             const unpaid = s.status === 'past_due' && await billsOf(env, s.id).then(bills => monthBills(env, bills.filter(b => b.status === 'paid'), s, SOLD_ORDER)).then(paid => !paid.length, () => null);
-            addFor(s, again('cancel'), 'Subscription cancelled: {who}', `They cancelled ${one}. It ends on ${dayOf(cancel)}.`, ...(now.cancel || !paid ? [] : ['Their other plan goes on.']),
+            addFor(s, again('cancel'), 'Subscription cancelled: {who}', `They cancelled ${one}. It ends on ${dayOf(cancel)}.`, ...(now.cancel || !paid || saved.beside === 'gone' ? [] : ['Their other plan goes on.']),
                 ...(unpaid ? ['Its payment for this month is overdue, and Stripe goes on trying their card. End it in Stripe today.'] : unpaid === null ? ['A payment for it is overdue. Look in Stripe whether this month is paid. If it isn\'t, end it today, or Stripe goes on trying their card.'] : []), ...stops(s));
         } else if (old.cancel && !cancel) addFor(s, again('stays'), 'Staying after all: {who}', `It is about ${one}.`, ...stays(s));
     }
@@ -2326,7 +2327,7 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
 //     ''      their bills can't be read right now
 async function cancelState(env, row) {
     const subs = await allSubscriptions(env, row), sub = subs.find(s => s.id === row.subscription_id);
-    if (!sub) throw new Error('Billing: their subscription was not in Stripe\'s answer');
+    if (!sub) throw new StripeError(0, { type: 'not_listed' }); // not in Stripe's answer
     const look = { status: sub.status, cancelAt: subscriptionDates(sub, SOLD_ORDER).cancelAt, beside: besideOf(subs, sub, row, SOLD_ORDER), cancel: 'later' };
     if (look.status !== 'past_due') return look;
     try {
@@ -2458,8 +2459,10 @@ app.post('/api/billing/portal', requireAuth, async (c) => {
     const open = async (flow) => (await stripe(env, 'POST', '/billing_portal/sessions', { customer: row.customer_id, return_url: backToDashboard(env, 'back'), ...flow })).url;
     let shown = row, front = !plan;
     if (plan === 'free') {
-        // Stripe is asked again. If it can't say, what was last known counts: opening its page cancels nothing yet
-        const look = await cancelState(env, row).catch(err => {
+        // Stripe is asked again. If it can't say, or not within 4 seconds, what was last known counts: opening its page cancels
+        // nothing yet
+        const slow = new Promise((_, no) => setTimeout(no, 4000, new StripeError(0, { type: 'slow' })));
+        const look = await Promise.race([cancelState(env, row), slow]).catch(err => {
             console.error('[Billing] How a plan stands could not be read before cancelling:', clientId, err);
             return { status: row.status, cancelAt: row.cancel_at, beside: row.beside || '', cancel: '' };
         });

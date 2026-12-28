@@ -115,6 +115,12 @@ export const livePlans = (subs, row, order) => {
     return ours.filter(s => LIVE.has(s.status) && (named(s, order) || !ours.some(t => t.created > s.created && (t.id === row.subscription_id || (LIVE.has(t.status) && named(t, order))))));
 };
 export const otherPlans = (subs, sub, row, order) => livePlans(subs, row, order).filter(s => s.id !== sub.id && named(s, order));
+// Those of them that go on. Once this one is cancelled, another counts only if it is what they have then: paid for, and not over by
+// that day
+export function plansThatGoOn(subs, sub, row, order) {
+    const ends = (s) => subscriptionDates(s, order).cancelAt, mine = ends(sub);
+    return otherPlans(subs, sub, row, order).filter(s => (mine ? PAID_FOR.has(s.status) && (!ends(s) || ends(s) > mine + 86400000) : !ends(s)));
+}
 // What else a client's cancellation touches, or why it can't be done like any other. sub: the one their page shows
 //   'gone'  the plan was taken off it by hand, so only other work is left on it. First, whatever else they have: that work is
 //           never ended as if it were a plan
@@ -122,12 +128,8 @@ export const otherPlans = (subs, sub, row, order) => livePlans(subs, row, order)
 //   'work'  other monthly work is on it too, and stops with the plan
 export function besideOf(subs, sub, row, order) {
     if (!sub || !LIVE.has(sub.status)) return '';
-    const ends = (s) => subscriptionDates(s, order).cancelAt, mine = ends(sub);
     if (planGone(sub, order)) return 'gone';
-    // Once this one is cancelled, another counts only if it is what they have then: paid for, and not over by that day
-    const goesOn = (s) => (mine ? PAID_FOR.has(s.status) && (!ends(s) || ends(s) > mine + 86400000) : !ends(s));
-    const others = otherPlans(subs, sub, row, order).filter(goesOn);
-    const here = shared(sub), there = others.some(shared);
+    const others = plansThatGoOn(subs, sub, row, order), here = shared(sub), there = others.some(shared);
     if (others.length) return 'plans' + (here && there ? ':both' : here ? ':shown' : there ? ':hidden' : '');
     return here ? 'work' : '';
 }

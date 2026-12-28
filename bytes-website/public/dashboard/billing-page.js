@@ -60,6 +60,7 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
     // What else a cancellation touches, from the server: '' nothing, 'work' other monthly work that is billed with the plan, 'gone'
     // only that work is left, or 'plans' another plan goes on, and after a colon which of the two has other work with it
     const [beside, who = ''] = (b.beside || '').split(':'), plans = beside === 'plans', theirs = plans && !!ends;
+    const only = b.plan === 'free' || beside === 'gone'; // the subscription gives them no plan, or no longer: nothing is said about one
     const withWork = beside === 'work' || (theirs && ['shown', 'both'].includes(who));
     const stopsToo = (when) => (withWork ? `<p class="bill-note">Your other monthly work with BytesFX is billed together with this plan. Cancelling stops that monthly payment too, ${when}. We'll contact you about the other work.</p>` : '');
 
@@ -78,11 +79,12 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
     }
     else if (b.byHand) { says = 'BytesFX looks after this plan for you. Contact us to change it.'; action = contact('Contact us'); }
     else if (b.subscribed && !b.manage) { says = 'You have a subscription, but it can\'t be managed here right now. Contact us if you want to change it.'; action = contact('Contact us'); }
-    else if (b.subscribed && b.status === 'past_due' && ends) { alert = true; says = `Your last payment didn't go through, and your plan is cancelled. ${plans ? 'It ends' : 'You move to Free'} on ${day(ends)}, or sooner if the payment keeps failing.${plans ? ' Your other plan goes on.' : ''}`; action = manage(); }
+    else if (b.subscribed && b.status === 'past_due' && ends) { alert = true; says = `Your last payment didn't go through, and your ${only ? 'subscription' : 'plan'} is cancelled. ${plans || only ? 'It ends' : 'You move to Free'} on ${day(ends)}, or sooner if the payment keeps failing.${plans ? ' Your other plan goes on.' : ''}`; action = manage(); }
     else if (b.subscribed && b.status === 'past_due') { alert = true; says = `Your last payment didn't go through. ${b.plan === 'free' ? 'Stripe tries again. Update your card.' : `You keep ${name} while Stripe tries again. Update your card to stay on it.`}${b.next ? ` ${moving}` : ''}`; action = manage('Update card', true); }
     else if (b.subscribed && ends && ['unpaid', 'paused'].includes(b.status)) { says = `You're on the Free plan. Your subscription is cancelled and ends on ${day(ends)}.`; action = manage(); }
     else if (b.subscribed && b.status === 'unpaid') { alert = true; says = 'Your last payment didn\'t go through, so you\'re on the Free plan. Pay the open invoice to get your plan back.'; action = manage('Pay the invoice', true) + stop; }
     else if (b.subscribed && b.status === 'paused') { alert = true; says = 'Your subscription is paused, so you\'re on the Free plan.'; action = manage() + stop; }
+    else if (b.subscribed && ends && only) { says = `Your subscription is cancelled and ends on ${day(ends)}.`; action = manage(); }
     else if (b.subscribed && ends && plans) { says = `You keep ${name} until ${day(ends)}. Your other plan goes on.${withWork ? ' The payment for your other monthly work that is billed with it stops on the same day.' : ''}`; action = manage(); }
     else if (b.subscribed && ends) { says = `You keep ${name} until ${day(ends)}, then move to Free. To stay on ${name}, renew it in Manage billing.`; action = manage(); }
     else if (b.subscribed && b.next) {
@@ -130,7 +132,7 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
     }
 
     // ── Plans below it: what each takes away, then the way there ──
-    const leaving = ends ? (plans ? '' : 'free') : b.next?.plan || '', theirBilling = b.subscribed && b.manage;
+    const leaving = ends ? (plans || only ? '' : 'free') : b.next?.plan || '', theirBilling = b.subscribed && b.manage;
     const free = b.smaller.find(x => x.plan === 'free'), next = leaving && b.smaller.find(x => x.plan === leaving);
     const changes = (x) => { const lines = lostLines(x.lost, data); return lines.length ? list(lines) : '<p class="bill-note">Nothing you use now changes.</p>'; };
     // Settings the move removes. Everything else is back with the plan
@@ -163,7 +165,7 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
         // With two plans, the page can show the name of the other: a larger one that was never paid for doesn't count yet
         const what = plans ? 'This ends the plan you cancelled now' : `Cancelling ends your ${none ? 'subscription' : `${name} plan`} now`, lost = !plans && free ? changes(free) + again(free.lost) : '';
         card(ends ? 'End your plan now' : 'Cancel', `<p class="bill-note">${what}, not at the end of the month.${booked && ` ${booked}`}</p>${stopsToo('today')}
-            ${open(plans ? 'End this plan' : 'Cancel and move to Free', `${lost}<p class="bill-note">You won't owe the plan fee for this month. This can't be undone.${b.selling && !plans ? ' You can buy a plan again.' : ''}</p>${button('end', 'Cancel my plan now')}`)}`);
+            ${open(plans ? 'End this plan' : 'Cancel and move to Free', `${lost}<p class="bill-note">You won't owe the plan fee for this month. This can't be undone.${b.selling && !ends ? ' You can buy a plan again.' : ''}</p>${button('end', 'Cancel my plan now')}`)}`);
     } else if (overdue && ends) {
         if (b.cancel != null) card('Cancel', `<p class="bill-note">To end it sooner, contact us.</p><div class="bill-act">${contact('Contact us')}</div>`);
     } else if (off && !ends) {
