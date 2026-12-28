@@ -118,7 +118,7 @@ test('overdue, and cancelling ends the plan now: said before the button, with wh
   assert.deepEqual(buttons(h), [['manage', '', 'Update card'], ['end', '', 'Cancel my plan now']]);
   assert.match(t, /Cancelling ends your Pro plan now, not at the end of the month\./);
   assert.match(t, /You won't owe the plan fee for this month\. This can't be undone\. You can buy a plan again\./);
-  assert.match(t, /61 leads/, 'what Free takes away');
+  assert.match(t, /61 leads/, 'what Free takes away'); assert.match(t, /don't come back by themselves/);
   assert.doesNotMatch(t, /You keep Pro until/);
   assert.doesNotMatch(text(html({ ...DUE, selling: false })), /buy a plan again/, 'not while nothing is sold');
   // A smaller plan booked, or an end date: no obstacle
@@ -140,7 +140,13 @@ test('overdue for something else, or not known: Stripe\'s page as before, and a 
     assert.deepEqual(buttons(h).map(b => b[0]), ['manage'], cancel);
     assert.match(text(h), /To cancel, contact us\./, cancel); assert.match(h, /https:\/\/contact\//, cancel);
   }
-  const h = html({ ...DUE, cancel: 'other' });
+  // Cancelled already, for the end of the month
+  let h = html({ ...DUE, cancel: 'later', cancelAt: END });
+  assert.match(text(h), /To end it sooner, contact us\./); assert.match(h, /https:\/\/contact\//);
+  h = html({ ...DUE, cancel: 'shared' });
+  assert.deepEqual(buttons(h).map(b => b[0]), ['manage']);
+  assert.match(text(h), /Your plan is billed together with other work\. Contact us to cancel it\./);
+  h = html({ ...DUE, cancel: 'other' });
   assert.deepEqual(buttons(h).map(b => b[0]), ['manage']);
   assert.match(text(h), /You have two plans\. Contact us to cancel one of them\./); assert.match(h, /https:\/\/contact\//);
 });
@@ -381,7 +387,7 @@ test('after a refusal the keyboard is where it was, or on the page if that butto
 const GONE = { ...FREE, status: 'canceled', manage: true };
 const DONE = (bill) => ({ post: { ok: true, status: 200, json: { ended: true, bill } } });
 test('"Cancel my plan now" ends it, and says only what is known about the money', async () => {
-  for (const [bill, words] of [['void', 'Your plan has ended. You don\'t owe the plan fee for this month.'], ['paid', 'Your plan has ended. Your payment went through at the same moment. We\'ll refund the plan fee.'], ['', 'Your plan has ended.']]) {
+  for (const [bill, words] of [['mixed', 'Your plan has ended. Your last bill also has other work on it. We\'ll contact you about it.'], ['void', 'Your plan has ended. You don\'t owe the plan fee for this month.'], ['paid', 'Your plan has ended. Your payment went through at the same moment. We\'ll refund the plan fee.'], ['', 'Your plan has ended.']]) {
     const r = rig([DUE, GONE], DONE(bill)); await r.page.open(); await settle();
     const btn = await r.press('end'); await settle();
     assert.deepEqual(r.calls.slice(1).map(c => c.slice(0, 2)), [['POST', '/api/billing/cancel'], ['GET', '/api/billing?check=1']]);
@@ -389,6 +395,24 @@ test('"Cancel my plan now" ends it, and says only what is known about the money'
     assert.equal(r.went.length, 0); assert.equal(btn.disabled, false);
     assert.match(r.els['billing-body'].innerHTML, /See past invoices/); assert.equal(r.told.at(-1).plan, 'free');
   }
+});
+
+test('a page that didn\'t know what cancelling does is told, and offers it', async () => {
+  const r = rig([{ ...DUE, cancel: '' }], { post: { ok: false, status: 409, json: { error: 'Cancelling ends your plan now.', cancel: 'now' } } }); await r.page.open(); await settle();
+  await r.press('move', 'free'); await settle();
+  assert.equal(r.els['billing-error'].textContent, 'Cancelling ends your plan now.');
+  assert.deepEqual(buttons(r.els['billing-body'].innerHTML).map(b => b[0]), ['manage', 'end']);
+  // Paid meanwhile: what the server said about cancelling is over
+  const paid = rig([{ ...DUE, cancel: '' }, PRO], { post: { ok: false, status: 409, json: { error: 'No.', cancel: 'now' } } }); await paid.page.open(); await settle();
+  await paid.press('move', 'free'); await settle();
+  assert.ok(!buttons(paid.els['billing-body'].innerHTML).some(b => b[0] === 'end'));
+});
+
+test('after cancelling, the keyboard is on the page', async () => {
+  const r = rig([DUE, GONE], DONE('void')); await r.page.open(); await settle();
+  let on = ''; r.els['billing-body'].focus = () => { on = 'page'; };
+  await r.els['billing-body'].listeners.click({ target: { closest: () => Object.assign(element(), { dataset: { act: 'end' }, isConnected: false }) } });
+  assert.equal(on, 'page');
 });
 
 test('pressed once while it works, and nothing is claimed before the server answers', async () => {
@@ -401,10 +425,12 @@ test('pressed once while it works, and nothing is claimed before the server answ
 });
 
 test('ended, but the page still shows the plan: it looks again until it is gone', async () => {
-  const r = rig([DUE, DUE, { ...DUE, settling: true }, GONE], DONE('void')); await r.page.open(); await settle();
+  const r = rig([DUE, DUE, { ...GONE, settling: true }, GONE], DONE('void')); await r.page.open(); await settle();
   const done = r.press('end'); await settle();
   assert.equal(r.els['billing-status'].textContent, '');
-  await r.tick(); await r.tick(); await done;
+  await r.tick();
+  assert.equal(r.els['billing-status'].textContent, '', 'not while it is still being switched');
+  await r.tick(); await done;
   assert.equal(r.els['billing-status'].textContent, 'Your plan has ended. You don\'t owe the plan fee for this month.');
   const slow = rig([DUE], DONE('void')); await slow.page.open(); await settle();
   const never = slow.press('end'); await settle(); let n = 0, total = 0; for (let ms; n < 20 && (ms = await slow.tick()) !== false; n++) total += ms; await never;

@@ -579,13 +579,16 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
 - **Cancelling with a payment overdue** happens on our own page, and ends the plan at once (`cancelOverdue`). Only the
   client's own press does that. A cancellation made in Stripe keeps its date. The subscription is ended first and its bill voided
   after, so a fault in between can't lead to another charge. `overdueCancel` decides which way it goes: `now`, or `later` if the
-  running month is paid and something else is overdue, such as an upgrade (Stripe's page, at the end of the month), or `other` if
-  they have two plans (they contact us). If the bills can't be read it is empty: Stripe's page is used, and BytesFX gets an email.
+  running month is paid and something else is overdue, such as an upgrade (Stripe's page, at the end of the month). It is `other`
+  if they have two plans, and `shared` if other monthly work is on the same subscription and would end too: they contact us. If
+  the bills can't be read it is empty, and Stripe's page is used. BytesFX gets an email if the key is what was refused.
   Stripe's front page doesn't offer cancelling while a payment is overdue.
 - **A bill with other work on it** is never voided by the code. Stripe puts work billed to the same customer on their next plan
-  bill. When the plan ends, such an unpaid bill stays open and BytesFX gets an email each week until it is settled in Stripe.
-- **A bill paid as its plan ended, or later,** gives BytesFX one email to look at a refund (`paidTooLate`). Work that was still
-  waiting for a bill when a plan is ended at once is not billed by itself.
+  bill. When the plan ends, such an unpaid bill stays open and BytesFX gets an email each week until it is settled in Stripe. If the client is deleted
+  here, there is one last email.
+- **A bill paid as its plan ended, or later,** gives BytesFX one email to look at a refund (`paidTooLate`). When a plan is
+  ended at once, work that was waiting for a bill goes on the next bill of another subscription of theirs, or on none. When a
+  cancelled plan runs out, Stripe puts it on a last bill. So the email about the end says to look before billing it.
 - When a subscription has ended, the bills it left unpaid are voided in Stripe (`voidUnpaid`). So BytesFX gives up the last
   bill. The client would otherwise still be asked to pay for a plan that is over. Bills made by hand stay. If it fails, the
   plan still goes to Free, BytesFX gets an email, and the daily check tries again. The key needs "Write" for Invoices.

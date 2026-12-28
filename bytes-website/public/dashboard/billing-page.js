@@ -134,7 +134,7 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
             <h3 class="acc-title">What changes on ${nameOf(leaving)}</h3>
             ${changes(below[0])}
         </div>`;
-    // Overdue: b.cancel is what cancelling does now, from the server ('now', 'later', 'other', or '' when it can't tell)
+    // Overdue: b.cancel is what cancelling does now, from the server ('now', 'later', 'other', 'shared', or '' when it can't tell)
     const overdue = b.manage && b.subscribed && b.status === 'past_due';
     if (overdue && b.cancel === 'now') {
         const free = b.smaller.find(x => x.plan === 'free'), what = b.plan === 'free' ? 'subscription' : `${name} plan`;
@@ -148,13 +148,13 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
                 <div class="bill-down-body">${free ? changes(free) + again(free.lost) : ''}<p class="bill-note">You won't owe the plan fee for this month. This can't be undone.${b.selling ? ' You can buy a plan again.' : ''}</p>${button('end', 'Cancel my plan now')}</div>
             </details>
         </div>`);
-    } else if (overdue && (b.cancel === 'other' || (b.cancel != null && b.next))) {
+    } else if (overdue && b.cancel != null && (['other', 'shared'].includes(b.cancel) || b.next || ends)) {
         // Stripe's page can't cancel these
         if (below.length && leaving) cards.push(whatChanges());
         cards.push(`
         <div class="glass-panel acc-card">
             <h3 class="acc-title">Cancel</h3>
-            <p class="bill-note">${b.cancel === 'other' ? 'You have two plans. Contact us to cancel one of them.' : 'To cancel, contact us.'}</p>
+            <p class="bill-note">${{ other: 'You have two plans. Contact us to cancel one of them.', shared: 'Your plan is billed together with other work. Contact us to cancel it.' }[b.cancel] || (ends ? 'To end it sooner, contact us.' : 'To cancel, contact us.')}</p>
             <div class="bill-act">${contact('Contact us')}</div>
         </div>`);
     } else if (below.length && leaving) cards.push(whatChanges());
@@ -258,7 +258,7 @@ export function makeBillingPage(page) {
         fault(''); say('');
         all.forEach(x => { x.disabled = true; });
         btn.textContent = 'Opening Stripe…';
-        let wrong = '', status = 0;
+        let wrong = '', status = 0, cancel;
         try {
             const res = await apiFetch(`${API_BASE}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(what) });
             const answer = await res.json().catch(() => ({}));
@@ -270,12 +270,14 @@ export function makeBillingPage(page) {
                 return;
             }
             wrong = answer.error || 'That didn\'t work. Please try again in a minute.';
+            cancel = answer.cancel;
         } catch { wrong = 'That didn\'t work. Check your connection and try again.'; }
         busy = false;
         all.forEach(x => { x.disabled = false; });
         btn.textContent = label;
         fault(wrong);
         if (status === 409) await load(true); // something has changed since the page was drawn
+        if (cancel && b.status === 'past_due') b = { ...b, cancel }; // what cancelling does, when the page didn't know
         draw();
         refocus(btn);
     }
@@ -305,7 +307,8 @@ export function makeBillingPage(page) {
         all.forEach(x => { x.disabled = false; });
         btn.textContent = label;
         draw(true);
-        const money = { void: ' You don\'t owe the plan fee for this month.', paid: ' Your payment went through at the same moment. We\'ll refund the plan fee.' };
+        const money = { void: ' You don\'t owe the plan fee for this month.', paid: ' Your payment went through at the same moment. We\'ll refund the plan fee.',
+            mixed: ' Your last bill also has other work on it. We\'ll contact you about it.' };
         if (gone) say(`Your plan has ended.${money[answer?.bill] || ''}`);
         else if (answer?.ended) say('Your plan has ended. This page shows it soon.');
         else fault(refused || 'We couldn\'t confirm that your plan was cancelled. Look at this page again in a minute.');
