@@ -2135,7 +2135,7 @@ body.light-mode #account-view, body.light-mode #setup-2fa-codes { --cl-1: #2a78d
    The account page's cards, buttons and colours. Each larger plan is a row that says only what it adds. */
 #billing-view { --cl-1: #3987e5; --cl-line: var(--glass-border); --cl-soft: rgba(255, 255, 255, 0.04); --bill-bad: #ef7a7a; }
 body.light-mode #billing-view { --cl-1: #2a78d6; --cl-soft: rgba(15, 23, 42, 0.05); --bill-bad: #b02e2e; }
-#billing-view > .acc-status, #billing-view > .acc-error { margin: 0 0 1rem; font-size: 0.9rem; }
+#billing-view > .acc-status, #billing-view > .acc-error { margin: 0 0 1rem; font-size: 0.9rem; scroll-margin: 1rem; }
 /* Drawn while empty, or a screen reader may not say what is put in it */
 #billing-view > .acc-status:empty { display: block; margin: 0; }
 #billing-body:focus { outline: none; }
@@ -2189,7 +2189,7 @@ body.light-mode #billing-view { --cl-1: #2a78d6; --cl-soft: rgba(15, 23, 42, 0.0
 .buy-choice:has(input:focus-visible) { outline: 2px solid var(--cl-1); outline-offset: 2px; }
 .buy-choice:has(input:disabled) { opacity: 0.5; cursor: progress; }
 .buy-choice input { flex: none; width: 1rem; height: 1rem; margin: 0; accent-color: var(--cl-1); cursor: inherit; }
-.buy-choice input:focus-visible { outline: none; }
+@supports selector(:has(*)) { .buy-choice input:focus-visible { outline: none; } }
 .buy-where { margin: 1.25rem 0 0; }
 .buy-where[hidden] { display: none; }
 .buy-where select:focus-visible { outline: 2px solid var(--cl-1); outline-offset: 2px; }

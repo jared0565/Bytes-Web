@@ -2264,7 +2264,7 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
     if (!plan) return c.json({ error: 'Choose a plan.' }, 400);
     // The version first: a page from before the questions sends no answers, and has none to ask for
     const { buyer, country, info } = body;
-    if (info !== INFO_VERSION) return c.json({ error: 'This page has changed since you opened it. Reload it to go on.' }, 409);
+    if (info !== INFO_VERSION) return c.json({ error: 'This page has changed since you opened it. Reload it, or try again in a few minutes.' }, 409);
     if (!answered(buyer, country)) return c.json({ error: 'Answer both questions first.' }, 400);
     const refused = refusal(buyer, country);
     if (refused) return c.json({ error: refused }, 403);

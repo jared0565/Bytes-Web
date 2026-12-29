@@ -251,6 +251,7 @@ export function makeBillingPage(page) {
     let b = null, data = null, waiting = '', following = false, cameBack = '', busy = false, drawn = '', asked = 0;
     // The plan whose step before payment is open, and what they answered there. Each purchase is asked about anew
     let buying = '', answers = { buyer: '', country: '' };
+    let left = 0; // how often they were sent to Stripe: an old press no longer touches the page
     const forgetStep = () => { buying = ''; answers = { buyer: '', country: '' }; };
 
     const say = (text) => { el('billing-status').textContent = text; };
@@ -342,7 +343,8 @@ export function makeBillingPage(page) {
             if (res.ok && answer.url) {
                 go(answer.url);
                 // Still here after a while: they stopped the browser. The buttons come back
-                setTimeout(() => { busy = false; draw(true); }, 10000);
+                const mine = ++left;
+                setTimeout(() => { if (mine === left) { busy = false; draw(true); } }, 10000);
                 return;
             }
             wrong = answer.error || 'That didn\'t work. Please try again in a minute.';
@@ -391,7 +393,11 @@ export function makeBillingPage(page) {
         refocus(btn);
     }
     // A button that was pressed and is gone takes the keyboard's place with it: the page has it then
-    const refocus = (btn) => (btn.isConnected === false ? body : btn).focus();
+    // What went wrong is at the top of the page, which can be far above it
+    const refocus = (btn) => {
+        (btn.isConnected === false ? body : btn).focus();
+        if (el('billing-error').textContent) el('billing-error').scrollIntoView({ block: 'nearest' });
+    };
     function act(btn) {
         const { act: what, plan } = btn.dataset;
         if (what === 'buy' && !busy) {
@@ -422,11 +428,13 @@ export function makeBillingPage(page) {
     body.addEventListener('click', (e) => { const btn = e.target.closest('[data-act]'); if (btn) return act(btn); });
     body.addEventListener('change', (e) => answer(e.target));
     // The browser's Back button can bring the page back as it was left, with its buttons off
-    window.addEventListener('pageshow', (e) => { if (e.persisted && (busy || buying)) { busy = false; forgetStep(); draw(true); load(true).then(() => draw()); } });
+    window.addEventListener('pageshow', (e) => { if (e.persisted && (busy || buying)) { busy = false; left++; forgetStep(); draw(true); load(true).then(() => draw()); } });
 
     return {
         start: () => load(), open,
         expect: (how) => { cameBack = how; },
+        // For an "Upgrade" button elsewhere: the step that is open may be for another plan
+        showPlans: () => { if (!busy) buying = ''; },
         // Whether an "Upgrade" button should lead here. Everyone else's goes on to the website, as before
         takes: (plan) => !!b && plan !== 'enterprise' && (b.canBuy || (b.subscribed && b.manage)),
     };

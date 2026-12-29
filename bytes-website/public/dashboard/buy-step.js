@@ -20,7 +20,7 @@ const NOT_SOLD = 'BY CU IR KP RU SY'.split(' ');
 // No private buyers there. The second line of the EU's: its regions that have a code of their own
 const EU = ('AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK '
     + 'AX GF GP MF MQ RE YT').split(' ');
-const LIKE_EU = 'IS LI NO'.split(' ');
+const LIKE_EU = 'IS LI NO SJ'.split(' '); // SJ: Svalbard, which is in Norway
 
 export const PAY_NOTE = 'You pay by card, in US dollars, on Stripe\'s page. Private individuals who live in the EU, Norway, Iceland or Liechtenstein can\'t buy a plan yet.';
 
@@ -46,14 +46,14 @@ export function keyInfo(plan, buyer, data) {
             `The least you will pay in total is ${price}.`,
             'Your price stays the same unless you accept a new one.',
             'To stop, open “Plan & billing” in your dashboard and choose “Cancel my plan”, or email contact@bytesfx.com. Cancel before your renewal date to avoid the next payment. You don\'t need to give any other notice.',
-            buyer === 'private' ? 'You can change your mind within 14 days of buying and get a full refund.'
-                : 'If this is your business\'s first BytesFX plan, you can change your mind within 14 days of buying and get a full refund. If you are in fact buying for private reasons, you can do this for every purchase.',
+            buyer === 'private' ? 'You can change your mind within 14 days of buying and get a full refund. To do so, email contact@bytesfx.com.'
+                : 'If this is your business\'s first BytesFX plan, you can change your mind within 14 days of buying and get a full refund. If you are in fact buying for private reasons, you can do this for every purchase. To do so, email contact@bytesfx.com.',
         ],
     };
 }
 
 // Beside the checkbox on Stripe's page, in place of Stripe's own words there. The link is written the way Stripe takes it
-export const agreeText = (plan, data, terms) => `I agree to the [Terms of Service](${terms}), and I understand that I pay ${priceOf(plan, data)} now and then ${priceOf(plan, data)} every month until I cancel.`;
+export const agreeText = (plan, data, terms) => `I agree to the [Terms of Service](${terms}), and I understand that I pay ${priceOf(plan, data)} today, then ${priceOf(plan, data)} every month until I cancel.`;
 
 let names;
 export function countryName(code) {

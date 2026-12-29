@@ -558,6 +558,8 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
   - The exact words of each version are in `crm-api-worker/test/key-info/<version>.json`, written by hand. New words or a new price
     need a new version with a file of its own. Never change the file of a version that has been live: it is the record of what
     those buyers saw.
+  - The 14-day refund is asked for by email. "Cancel my plan" doesn't give one: it keeps the plan until the month ends. BytesFX
+    refunds by hand in Stripe.
   - On Stripe's page, the box that accepts the terms also says that they pay every month until they cancel (`agreeText`).
 - Back from paying, the page asks for about a minute until the server says that the plan is on. It never says so itself.
 - What a smaller plan takes away (`lostOnSmaller`) is worked out by trying the move on a copy of the client's settings.

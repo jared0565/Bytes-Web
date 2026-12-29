@@ -271,7 +271,7 @@ test('no long dash in the step either', () => {
 function element() {
   return { hidden: false, textContent: '', disabled: false, dataset: {}, listeners: {}, sets: 0, _html: '', buttons: [],
     set innerHTML(v) { this._html = v; this.sets++; }, get innerHTML() { return this._html; },
-    addEventListener(t, f) { this.listeners[t] = f; }, querySelectorAll() { return this.buttons; }, querySelector() { return null; }, focus() {} };
+    addEventListener(t, f) { this.listeners[t] = f; }, querySelectorAll() { return this.buttons; }, querySelector() { return null; }, focus() {}, scrollIntoView() {} };
 }
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 function rig(answers, { post = { ok: true, status: 200, json: { url: 'https://checkout.stripe.com/c/1' } } } = {}) {
@@ -338,7 +338,7 @@ test('an answer changes only what depends on it: the questions are not drawn aga
   assert.equal(at('buy-country-label').textContent, 'Where do you live?'); assert.equal(at('buy-country').value, ''); assert.equal(at('buy-more').innerHTML, ''); assert.equal(at('buy-told').textContent, '');
   r.answer('', 'DE');
   assert.doesNotMatch(at('buy-more').innerHTML, /data-act="pay"/); assert.equal(at('buy-told').textContent, refusal('private', 'DE'));
-  r.answer('', 'GB'); assert.match(text(at('buy-more').innerHTML), /You can change your mind within 14 days of buying and get a full refund\./);
+  r.answer('', 'GB'); assert.match(text(at('buy-more').innerHTML), /You can change your mind within 14 days of buying and get a full refund\. To do so, email contact@bytesfx\.com\./);
   r.answer('', ''); r.els['billing-body'].listeners.change({ target: { id: 'buy-country', value: '' } }); assert.equal(at('buy-more').innerHTML, '', 'taken back');
   assert.equal(r.els['billing-body'].sets, drawn);
   // Something else on the page that changes is none of its business
@@ -370,6 +370,54 @@ test('a refusal keeps the step and the answers, and a new answer clears it', asy
   assert.match(r.els['billing-error'].textContent, /Reload it/); assert.equal(r.els['billing-body'].sets, drawn);
   await r.press('pay'); assert.deepEqual(r.calls.filter(c => c[0] === 'POST').at(-1)[2], { plan: 'pro', buyer: 'private', country: 'US', info: INFO_VERSION });
   r.answer('business', ''); assert.equal(r.els['billing-error'].textContent, '');
+});
+
+test('what went wrong is brought into view: the button can be far below it', async () => {
+  for (const [b, act, open] of [[FREE, 'pay', true], [DUE, 'end', false]]) {
+    const r = rig([b], { post: { ok: false, status: 409, json: { error: 'No.' } } }); await r.page.open(); await settle();
+    if (open) { await r.press('buy', 'pro'); r.answer(); }
+    const order = []; r.els['billing-error'] = Object.assign(element(), { scrollIntoView: () => order.push(`seen: ${r.els['billing-error'].textContent}`) });
+    await r.els['billing-body'].listeners.click({ target: { closest: () => Object.assign(element(), { dataset: { act }, focus: () => order.push('focus') }) } }); await settle();
+    assert.deepEqual(order, ['focus', 'seen: No.'], act);
+  }
+});
+
+test('after a payment page that didn\'t open, the questions can be answered again', async () => {
+  const r = rig([FREE], { post: { ok: false, status: 503, json: { error: 'No.' } } }); await r.page.open(); await settle(); await r.press('buy', 'pro'); r.answer();
+  const field = element(), btn = Object.assign(element(), { dataset: { act: 'pay' } }); r.els['billing-body'].buttons = [btn, field];
+  const pressed = r.els['billing-body'].listeners.click({ target: { closest: () => btn } }); assert.equal(field.disabled, true);
+  await pressed; assert.equal(field.disabled, false);
+});
+
+test('back from Stripe and in the step again: the earlier press no longer touches the page', async () => {
+  const r = rig([FREE]); await r.page.open(); await settle(); await r.pay('pro');
+  r.win.listeners.pageshow({ persisted: true }); await settle();
+  await r.press('buy', 'starter'); r.answer('private', 'US'); let drawn = r.els['billing-body'].sets;
+  await r.tick(); assert.equal(r.els['billing-body'].sets, drawn, 'the 10 seconds of the first press');
+  await r.press('pay'); await r.press('pay'); assert.equal(r.went.length, 2, 'and it doesn\'t switch the buttons on early');
+  await r.tick(); assert.equal(r.els['billing-body'].sets, drawn + 1, 'the second press has its own');
+});
+
+test('the browser brings back a step that was left without paying: the plans, and nothing answered', async () => {
+  const r = rig([FREE]); await r.page.open(); await settle(); await r.press('buy', 'pro'); r.answer('private', 'US');
+  r.win.listeners.pageshow({ persisted: true }); await settle();
+  assert.equal(buttons(r.els['billing-body'].innerHTML)[0][0], 'buy');
+  await r.press('buy', 'pro'); assert.doesNotMatch(r.els['billing-body'].innerHTML, / checked| selected/);
+});
+
+test('an "Upgrade" button elsewhere shows the plans, not the step of another plan', async () => {
+  const r = rig([FREE]); await r.page.open(); await settle(); await r.press('buy', 'starter');
+  r.page.showPlans(); await r.page.open(); await settle();
+  assert.deepEqual(buttons(r.els['billing-body'].innerHTML).map(x => x[0]), ['buy', 'buy', 'buy']);
+  assert.match(read('dashboard/main.js'), /billingPage\.takes\('starter'\)\) \{ e\.preventDefault\(\); billingPage\.showPlans\(\); switchView\('billing'\); \}/, 'the trial line too');
+});
+
+test('a screen reader hears each question with its answers, and what an answer leads to', () => {
+  const h = step('private', 'DE');
+  assert.match(h, /<fieldset class="buy-who">\s*<legend>Who is the plan for\?<\/legend>/); assert.equal(h.split('type="radio" name="buyer"').length, 3);
+  assert.match(h, /<label for="buy-country" id="buy-country-label">/); assert.match(h, /<select id="buy-country"/);
+  assert.match(h, /id="buy-title" tabindex="-1"/);
+  assert.ok(h.includes(`role="status">${refusal('private', 'DE').replaceAll("'", '&#x27;')}<`)); assert.match(step('business', 'DE'), /role="status">The key information is below\.</); assert.match(step(), /role="status"></);
 });
 
 test('while Stripe is being opened the answers can\'t be changed', async () => {

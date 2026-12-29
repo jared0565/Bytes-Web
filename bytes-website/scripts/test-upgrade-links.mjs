@@ -30,7 +30,7 @@ test('every upgrade link on the page goes through it, and a trial has one', () =
   assert.deepEqual(args('upgradeUrl'), ["'starter'", "'starter'", 'plan']);
   // The buttons go through goUpgrade: to Plan & billing for a client who can buy there, else to the website
   assert.deepEqual(args('goUpgrade'), ['plan', 'upgradeModalPlan', 'upgradeTarget(planStatus.plan)', 'upgradeTarget(planStatus.plan)']);
-  assert.match(src, /function goUpgrade\(plan\) \{\n    if \(billingPage\.takes\(plan\)\) return switchView\('billing'\);\n    window\.open\(upgradeUrl\(plan\), '_blank'\);/);
+  assert.match(src, /function goUpgrade\(plan\) \{\n    if \(billingPage\.takes\(plan\)\) \{ billingPage\.showPlans\(\); return switchView\('billing'\); \}\n    window\.open\(upgradeUrl\(plan\), '_blank'\);/);
   assert.match(src, /getElementById\('trial-banner'\)\.addEventListener\('click',[^\n]*billingPage\.takes\('starter'\)/, 'so do the links in the plan banner');
   const trial = src.slice(src.indexOf('Free Trial Active'), src.indexOf('🔒 <strong>Free Plan'));
   assert.match(trial, /upgradeUrl\('starter'\)/);

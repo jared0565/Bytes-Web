@@ -3,8 +3,8 @@
 How to switch on payment for Starter, Pro and Business. Do it all in a Stripe **sandbox** (the practice area) first, then
 again in live mode. How it works is in the [knowledge base, section 6](../knowledge-base.md#6-plans-bot-modes-and-limits).
 
-**Status, 28 Dec 2026:** everything under "Practise" was checked in a sandbox, except what is marked "tests only", and
-what real Stripe did differently is fixed. The test clients are deleted, so nobody can buy. Live mode is not set up yet.
+**Status, 28 Dec 2026:** everything under "Practise" was checked in a sandbox, except what is marked "tests only"
+or "not yet", and what real Stripe did differently is fixed. The test clients are deleted, so nobody can buy. Live mode is not set up yet.
 
 ## In Stripe
 
@@ -65,9 +65,9 @@ A key that doesn't match the setting sells nothing.
 With a test client, Stripe's test cards and a test clock, check each of these in the dashboard:
 
 - buying, and the plan switching on
-- the step before the payment page: once as a business and once privately. Both answers and the version of the text are in the
+- (not yet) the step before the payment page: once as a business and once privately. Both answers and the version of the text are in the
   metadata of the payment and of the subscription, and still there after the subscription is cancelled
-- the box that accepts the terms: its own sentence, with a link that opens our terms, and no payment without it
+- (not yet) the box that accepts the terms: its own sentence, with a link that opens our terms, and no payment without it
 - pressing Buy in two tabs: only one payment page works, and the other tab says so
 - setting a plan in Manage Clients while the client has a payment page open: the page closes
 - a renewal

@@ -53,6 +53,7 @@ test('a private person in the EU, Norway, Iceland or Liechtenstein can\'t buy, a
   for (const c of [...EU, ...EU_REGIONS]) assert.equal(refusal('private', c), 'We don\'t sell paid plans to private individuals who live in the EU yet. Your Free plan goes on as it is.', c);
   assert.equal(refusal('private', 'NO'), 'We don\'t sell paid plans to private individuals who live in Norway yet. Your Free plan goes on as it is.');
   for (const c of ['IS', 'LI']) assert.match(refusal('private', c), new RegExp(`live in ${countryName(c)} yet`));
+  assert.match(refusal('private', 'SJ'), /^We don't sell paid plans to private individuals/, 'Svalbard is in Norway');
   for (const c of [...EU, ...EU_REGIONS, 'NO', 'IS', 'LI']) assert.equal(refusal('business', c), '', c);
 });
 
@@ -61,7 +62,7 @@ test('nobody can buy in the countries we can\'t sell in', () => {
 });
 
 test('everyone else can buy', () => {
-  const closed = new Set([...EU, ...EU_REGIONS, ...NOBODY, 'NO', 'IS', 'LI']);
+  const closed = new Set([...EU, ...EU_REGIONS, ...NOBODY, 'NO', 'IS', 'LI', 'SJ']);
   for (const c of COUNTRIES.filter(c => !closed.has(c))) for (const b of BUYERS) assert.equal(refusal(b, c), '', `${b} ${c}`);
   for (const c of ['GB', 'US', 'CH', 'CA', 'AU', 'UA']) assert.ok(!closed.has(c) && COUNTRIES.includes(c), c);
 });

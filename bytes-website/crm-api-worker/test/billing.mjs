@@ -263,7 +263,7 @@ ok('buying returns Stripe\'s page', st === 200 && j.url === 'https://checkout.st
 ok('the page sells one monthly subscription to that plan, by card', f.mode === 'subscription' && f['line_items[0][price]'] === 'price_pro' && f['line_items[0][quantity]'] === '1' && f['allowed_payment_method_types[0]'] === 'card' && !('allowed_payment_method_types[1]' in f), JSON.stringify(f));
 ok('it belongs to the client who is signed in', f.client_reference_id === 'gate' && f.customer === row('gate')?.customer_id && cust?.form['metadata[client_id]'] === 'gate' && cust.form.email === 'o@gate.com', JSON.stringify(cust?.form));
 ok('the terms must be accepted', f['consent_collection[terms_of_service]'] === 'required');
-ok('the box they tick says that they pay every month', f['custom_text[terms_of_service_acceptance][message]'] === 'I agree to the [Terms of Service](https://web.bytesfx.com/terms-of-service.html), and I understand that I pay $79 now and then $79 every month until I cancel.', f['custom_text[terms_of_service_acceptance][message]']);
+ok('the box they tick says that they pay every month', f['custom_text[terms_of_service_acceptance][message]'] === 'I agree to the [Terms of Service](https://web.bytesfx.com/terms-of-service.html), and I understand that I pay $79 today, then $79 every month until I cancel.', f['custom_text[terms_of_service_acceptance][message]']);
 for (const at of ['metadata', 'subscription_data[metadata]']) {
     const kept = ['buyer', 'country', 'key_info'].map(k => f[`${at}[${k}]`]).join(), when = Date.parse(f[`${at}[key_info_at]`]);
     ok(`who buys, where, and what they were shown is kept in ${at}`, kept === `business,GB,${INFO_VERSION}` && Math.abs(Date.now() - when) < 60000, `${kept} ${f[`${at}[key_info_at]`]}`);
@@ -291,7 +291,7 @@ ok('two tabs at once leave one page open', two.map(t => t[0]).sort().join() === 
 // 'gate' has been to Stripe's page, so a refusal that came too late would ask Stripe something
 S.calls.length = 0;
 for (const [label, over, status, says] of [
-    ['a page from before the questions, which sends the plan alone', { buyer: undefined, country: undefined, info: undefined }, 409, /^This page has changed since you opened it\. Reload it to go on\.$/],
+    ['a page from before the questions, which sends the plan alone', { buyer: undefined, country: undefined, info: undefined }, 409, /^This page has changed since you opened it\. Reload it, or try again in a few minutes\.$/],
     ['an older version of the text', { info: '2026-01-01' }, 409, /Reload it/], ['no version', { info: undefined }, 409, /Reload it/], ['an odd version', { info: [INFO_VERSION] }, 409, /Reload it/],
     ['no buyer', { buyer: '' }, 400, /^Answer both questions first\.$/], ['an unknown buyer', { buyer: '__proto__' }, 400, /both questions/], ['a list for a buyer', { buyer: ['private'], country: 'FR' }, 400, /both questions/],
     ['no country', { country: undefined }, 400, /both questions/], ['an unknown country', { country: 'ZZ' }, 400, /both questions/], ['a country in small letters', { buyer: 'private', country: 'fr' }, 400, /both questions/],
@@ -306,7 +306,15 @@ for (const [buyer, country] of closed) {
     [st, j] = await buy('gate', 'starter', { buyer, country });
     if (st !== 403 || j.error !== refusal(buyer, country) || S.calls.length) wrong.push(`${buyer} ${country} ${st} ${j.error}`);
 }
-ok('refused before Stripe is asked: a private buyer in the EU, Norway, Iceland and Liechtenstein, and anybody where we can\'t sell', closed.length === 27 + 7 + 3 + 6 * 2 && !wrong.length, `${closed.length} ${wrong.join('; ')}`);
+ok('refused before Stripe is asked: a private buyer in the EU, Norway, Iceland and Liechtenstein, and anybody where we can\'t sell', closed.length === 27 + 7 + 4 + 6 * 2 && !wrong.length, `${closed.length} ${wrong.join('; ')}`);
+env = { ...ON, PAYMENTS: 'off' };
+[st, j] = await buy('gate', 'pro', { info: undefined });
+ok('while nothing is sold, that is what every page is told', st === 409 && /not available/.test(j.error || ''), `${st} ${j.error}`);
+env = ON;
+client('many'); let tries = 0;
+while (tries < 30 && (await buy('many'))[0] === 200) tries++;
+S.calls.length = 0;
+ok('20 payment pages in 10 minutes, and no more', tries === 20 && (await buy('many'))[0] === 429 && !S.calls.length, tries);
 client('ask'); S.calls.length = 0;
 [st] = await buy('ask', 'starter', { buyer: 'private', country: 'US' });
 const mine = made('POST', '/checkout/sessions')[0]?.form || {};
@@ -1381,7 +1389,7 @@ await part('what BytesFX is told', async () => {
     ok('or a private individual', m.length === 1 && m[0].html.includes('<p>Bought by a private individual. Country: United States.</p>'), m[0]?.html);
     for (const [id, metadata] of [['who3', undefined], ['who4', { buyer: 'business' }], ['who5', { buyer: '<i>', country: 'DE' }], ['who6', { buyer: 'business', country: 'Atlantis' }], ['who7', null]]) {
         m = await kept(id, metadata);
-        ok(`a sale without both answers is told without them (${JSON.stringify(metadata)})`, m.length === 1 && /New subscription/.test(m[0].subject) && !/Bought|Country/.test(m[0].html) && planOf(id) === 'starter', JSON.stringify(m));
+        ok(`a sale without both answers is told without them (${JSON.stringify(metadata)})`, m.length === 1 && /New subscription/.test(m[0].subject) && !/Bought|Country|<p><\/p>/.test(m[0].html) && planOf(id) === 'starter', JSON.stringify(m));
     }
     ok('no email carries more than it needs', !S.mails.some(x => /theirs@|@(?!bytesfx)[a-z0-9]+\.com/.test(x.html + x.subject)));
 });
