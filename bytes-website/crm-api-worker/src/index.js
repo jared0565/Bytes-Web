@@ -2427,6 +2427,7 @@ async function cancelOverdue(env, { client_id: clientId, live }, body) {
 
 // What to open Stripe's page on, for a client who has chosen a plan (Free = cancel). null = its front page, where
 // they can do the same by hand: for what Stripe does not allow this way, and whenever something is not as expected.
+// Not with other work on the subscription, which Stripe can only cancel: there the page says to contact us instead.
 // A smaller plan that is booked is no obstacle to cancelling: Stripe drops the booking by itself. It is one to another move
 async function portalFlow(env, row, planId) {
     if (!row.subscription_id || !LIVE.has(row.status) || row.cancel_at || planId === row.plan) return null;

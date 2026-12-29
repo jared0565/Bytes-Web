@@ -478,6 +478,32 @@ test('other monthly work on the subscription: that its payment stops too is said
   assert.doesNotMatch(text(html(PRO)), /other monthly work/);
 });
 
+test('a plan that is billed with other work: Stripe can\'t change it, so they are told to contact us', () => {
+  const links = (h) => [...h.matchAll(/<a class="cl-btn" href="https:\/\/contact\/(\w*)"[^>]*>([^<]*)</g)].map(m => [m[1], m[2]]);
+  for (const beside of ['work', 'plans:shown', 'plans:both']) for (const status of ['active', 'trialing']) {
+    const h = html({ ...PRO, status, beside }), t = text(h);
+    assert.ok(!buttons(h).some(([a, p]) => a === 'buy' || (a === 'move' && p !== 'free')), `${beside} ${status} ${JSON.stringify(buttons(h))}`);
+    assert.deepEqual(links(h), [['business', 'Contact us'], ['enterprise', 'Talk to us'], ['starter', 'Contact us']], beside);
+    assert.match(t, /Your Pro plan is billed together with your other monthly work with BytesFX, so we change it for you\. Contact us to move up\./);
+    assert.match(t, /Contact us and we'll make this change for you\./); assert.doesNotMatch(t, /Stripe shows you the difference/);
+    assert.match(t, /5,000 chatbot messages a day/, 'what a larger plan adds'); assert.match(t, /2 websites stop showing the chatbot/, 'and what a smaller one takes away');
+  }
+  // Its price names no plan, so none is named here
+  assert.match(text(html({ ...PRO, plan: 'free', smaller: [], beside: 'work' })), /Your subscription is billed together with your other monthly work/);
+  // Only the other plan has work on it, or there is none: Stripe can change this one
+  for (const beside of ['', 'plans', 'plans:hidden']) {
+    const h = html({ ...PRO, beside });
+    assert.deepEqual(buttons(h).filter(([a, p]) => a === 'move' && p !== 'free').map(x => x[1]), ['business', 'starter'], beside);
+    assert.deepEqual(links(h), [['enterprise', 'Talk to us']], beside); assert.match(text(h), /Stripe shows you the difference/);
+  }
+});
+
+test('a booked move of a plan that is billed with other work: Stripe\'s page can\'t take it back, so it isn\'t said', () => {
+  const booked = { ...PRO, next: { plan: 'starter', at: END } }, t = text(html({ ...booked, beside: 'work' }));
+  assert.match(t, /You move to Starter on 22 January 2027\. To stay on Pro, contact us ?\./); assert.doesNotMatch(t, /Update plan/);
+  assert.match(text(html(booked)), /then Update plan, then Cancel change/);
+});
+
 test('two plans: they choose on Stripe\'s page, and nothing here guesses', () => {
   for (const b of [PRO, DUE, { ...DUE, cancel: 'later' }, { ...PRO, next: { plan: 'starter', at: END } }, { ...PRO, plan: 'free', status: 'unpaid', smaller: [] }, { ...PRO, plan: 'free', status: 'paused', smaller: [] }]) {
     const h = html({ ...b, beside: 'plans' });

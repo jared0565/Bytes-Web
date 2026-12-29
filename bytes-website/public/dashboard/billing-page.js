@@ -62,7 +62,9 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
     // After a colon, which of the two has other work with it
     const [beside, who = ''] = (b.beside || '').split(':'), plans = beside === 'plans', ending = beside === 'ending', theirs = plans && !!ends;
     const only = b.plan === 'free' || beside === 'gone'; // the subscription gives them no plan, or no longer: nothing is said about one
-    const withWork = beside === 'work' || ((theirs || ending) && ['shown', 'both'].includes(who));
+    // Stripe can't change a subscription that has other work on it, only cancel it: BytesFX does it, so they are told to contact us
+    const shared = beside === 'work' || ['shown', 'both'].includes(who);
+    const withWork = shared && (!plans || theirs);
     const stopsToo = (when) => (withWork ? `<p class="bill-note">Your other monthly work with BytesFX is billed together with this plan. Cancelling stops that monthly payment too, ${when}. We'll contact you about the other work.</p>` : '');
 
     // ── Their plan ──
@@ -89,7 +91,7 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
     else if (b.subscribed && ends && plans) { says = `You keep ${name} until ${day(ends)}. Your other plan goes on.${withWork ? ' The payment for your other monthly work that is billed with it stops on the same day.' : ''}`; action = manage(); }
     else if (b.subscribed && ends) { says = `You keep ${name} until ${day(ends)}, then move to Free. To stay on ${name}, renew it in Manage billing.`; action = manage(); }
     else if (b.subscribed && b.next) {
-        says = moving + (b.next.plan ? ` To stay on ${name}, open Manage billing, choose your plan, then Update plan, then Cancel change.` : '');
+        says = moving + (b.next.plan ? ` To stay on ${name}, ${shared ? `${write}.` : 'open Manage billing, choose your plan, then Update plan, then Cancel change.'}` : '');
         action = manage();
     } else if (b.subscribed) { says = b.periodEnd && beside !== 'gone' ? `Renews on ${day(b.periodEnd)}.` : ''; action = manage(); }
     else {
@@ -120,13 +122,14 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
             <li class="bill-row">
                 <div class="bill-row-head"><h4>${esc(p.name)}</h4><p>${p.price === null ? 'Price on request' : price(p)}</p></div>
                 <div>${i ? `<p class="bill-note">Everything in ${esc(above[i - 1].name)}, and:</p>` : ''}${list(addedLines(above[i - 1] || now, p, data))}</div>
-                <div class="bill-act">${p.price === null ? contact('Talk to us', p.id)
+                <div class="bill-act">${p.price === null ? contact('Talk to us', p.id) : shared ? contact('Contact us', p.id)
         : button(b.canBuy ? 'buy' : 'move', `Upgrade to ${esc(p.name)}${b.inTrial ? ' and pay today' : ''}`, { plan: p.id, main: !!p.featured || above[0] === p && !above.some(x => x.featured) })}</div>
             </li>`;
         cards.push(`
         <div class="glass-panel acc-card">
             <h3 class="acc-title">What a larger plan adds</h3>
             <p class="bill-note">${b.canBuy ? `${b.inTrial ? 'Your trial ends when you pay, and the plan starts at once. ' : ''}Chatbot plan prices are in US dollars. The price shown is the total you pay us. We don't add VAT at the moment. You pay each month. Cancel any time and keep the plan until the month you've paid for ends. We refund your first payment in full if you ask within 14 days.`
+        : shared ? `Your ${only ? 'subscription' : `${name} plan`} is billed together with your other monthly work with BytesFX, so we change it for you. Contact us to move up.`
         : 'The larger plan starts at once. Stripe shows you the difference to pay before you confirm.'}</p>
             <ul class="bill-rows">${above.map(row).join('')}</ul>
         </div>`);
@@ -155,7 +158,7 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
     const overdue = b.status === 'past_due', off = ['unpaid', 'paused'].includes(b.status);
     const booked = !b.next ? '' : b.next.plan ? `This also cancels your move to ${nameOf(b.next.plan)}.` : 'This also cancels the change that is booked.';
     const down = steady ? b.smaller.filter(x => x.plan !== 'free') : [];
-    const moves = down.map(x => open(`${nameOf(x.plan)}, ${price(planOf(x.plan))}`, changes(x) + again(x.lost) + button('move', `Move to ${nameOf(x.plan)}`, { plan: x.plan }))).join('');
+    const moves = down.map(x => open(`${nameOf(x.plan)}, ${price(planOf(x.plan))}`, changes(x) + again(x.lost) + (shared ? `<p class="bill-note">Contact us and we'll make this change for you.</p>${contact('Contact us', x.plan)}` : button('move', `Move to ${nameOf(x.plan)}`, { plan: x.plan })))).join('');
     const none = b.plan === 'free'; // a subscription that gives them no plan, for one because its price names none
     const keeps = none ? `Your subscription ends ${b.periodEnd ? `on ${day(b.periodEnd)}` : 'when the month you\'ve paid for does'}.` : `You keep ${name} until ${b.periodEnd ? day(b.periodEnd) : 'the month you\'ve paid for ends'}.`;
     if (beside === 'gone' && (!ends || overdue)) card('Cancel', `<p class="bill-note">Your plan can't be cancelled here. Contact us and we'll do it.</p><div class="bill-act">${contact('Contact us')}</div>`);
