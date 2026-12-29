@@ -6,6 +6,7 @@
 // because Stripe's page can't show it. One change is made here and not at Stripe: ending a plan whose payment is overdue.
 // A module, so the tests import it. main.js calls makeBillingPage (handed over by modules.js).
 import { keepAfterSignin } from './account.js';
+import { INFO_VERSION, PAY_NOTE, COUNTRIES, answered, refusal, keyInfo, countryName } from './buy-step.js';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#x27;' })[ch]);
 const num = (n) => Number(n).toLocaleString('en-GB');
@@ -128,7 +129,7 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
         cards.push(`
         <div class="glass-panel acc-card">
             <h3 class="acc-title">What a larger plan adds</h3>
-            <p class="bill-note">${b.canBuy ? `${b.inTrial ? 'Your trial ends when you pay, and the plan starts at once. ' : ''}Chatbot plan prices are in US dollars. The price shown is the total you pay us. We don't add VAT at the moment. You pay each month. Cancel any time and keep the plan until the month you've paid for ends. We refund your first payment in full if you ask within 14 days.`
+            <p class="bill-note">${b.canBuy ? `${b.inTrial ? 'Your trial ends when you pay, and the plan starts at once. ' : ''}Chatbot plan prices are in US dollars. The price shown is the total you pay us. We don't add VAT at the moment. You pay each month. Cancel any time and keep the plan until the month you've paid for ends. You see the key information before you pay.`
         : shared ? `Your ${only ? 'subscription' : `${name} plan`} is billed together with your other monthly work with BytesFX, so we change it for you. Contact us to move up.`
         : 'The larger plan starts at once. Stripe shows you the difference to pay before you confirm.'}</p>
             <ul class="bill-rows">${above.map(row).join('')}</ul>
@@ -183,6 +184,45 @@ export function billingHtml({ b, data, waiting, contactUrl }) {
     return cards.join('');
 }
 
+// ── The step before Stripe's page: two questions, then the key information that fits the answers (buy-step.js) ──
+// The second question is about another place for each kind of buyer, so it waits for the first answer
+const whereLabel = (buyer) => (buyer === 'private' ? 'Where do you live?' : 'Where is the business based?');
+const told = (buyer, country) => (answered(buyer, country) ? refusal(buyer, country) || 'The key information is below.' : '');
+function moreHtml(plan, buyer, country, data) {
+    if (!answered(buyer, country)) return '';
+    const no = refusal(buyer, country);
+    if (no) return `<div class="glass-panel acc-card"><p class="bill-says">${esc(no)}</p></div>`;
+    const { title, lines } = keyInfo(data.plans.find(p => p.id === plan), buyer, data);
+    return `<div class="glass-panel acc-card">
+            <h3 class="acc-title">${esc(title)}</h3>
+            <ul class="bill-list buy-info">${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>
+        </div>
+        <div class="bill-act"><button type="button" class="btn btn-primary" data-act="pay">Go to payment</button></div>`;
+}
+export function stepHtml({ b, plan, buyer, country, data, contactUrl }) {
+    const p = data.plans.find(x => x.id === plan);
+    const who = (value, label) => `<label class="buy-choice"><input type="radio" name="buyer" value="${value}"${buyer === value ? ' checked' : ''}><span>${label}</span></label>`;
+    const places = COUNTRIES.map(c => [c, countryName(c)]).sort((x, y) => x[1].localeCompare(y[1], 'en'));
+    return `
+        <div class="glass-panel acc-card">
+            <button type="button" class="acc-link" data-act="plans">Back to plans</button>
+            <h3 class="bill-plan buy-title" id="buy-title" tabindex="-1">${esc(p.name)}, ${esc(data.currency)}${num(p.price)} a month</h3>
+            <p class="bill-note">${b.inTrial ? 'Your trial ends when you pay, and the plan starts at once. ' : ''}${esc(PAY_NOTE)}</p>
+            <fieldset class="buy-who">
+                <legend>Who is the plan for?</legend>
+                ${who('business', 'A business')}
+                ${who('private', 'Me, privately')}
+            </fieldset>
+            <div class="form-group buy-where" id="buy-where"${buyer ? '' : ' hidden'}>
+                <label for="buy-country" id="buy-country-label">${whereLabel(buyer)}</label>
+                <select id="buy-country" autocomplete="off"><option value="">Choose a country</option>${places.map(([c, name]) => `<option value="${c}"${c === country ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select>
+                <p class="acc-hint">Your country isn't listed? <a class="bill-a" href="${esc(contactUrl(plan))}" target="_blank" rel="noopener">Contact us</a>.</p>
+            </div>
+        </div>
+        <p id="buy-told" class="sr-only" role="status">${esc(told(buyer, country))}</p>
+        <div id="buy-more" class="buy-more">${moreHtml(plan, buyer, country, data)}</div>`;
+}
+
 // Stripe sends the client back to the dashboard with ?billing=done, cancelled or back. It is kept the way "sign
 // in again" is (for 15 minutes), so that it is still known if they have to sign in first, and taken out of the
 // address, so a reload doesn't tell the same news twice.
@@ -209,14 +249,32 @@ export function makeBillingPage(page) {
         else if (cancel && b.status === 'past_due') b = { ...b, cancel }; // what cancelling does, when the page didn't know
     };
     let b = null, data = null, waiting = '', following = false, cameBack = '', busy = false, drawn = '', asked = 0;
+    // The plan whose step before payment is open, and what they answered there. Each purchase is asked about anew
+    let buying = '', answers = { buyer: '', country: '' };
+    const forgetStep = () => { buying = ''; answers = { buyer: '', country: '' }; };
 
     const say = (text) => { el('billing-status').textContent = text; };
     const fault = (text) => { el('billing-error').textContent = text; };
     function draw(again = false) {
         if (!b || busy) return;
-        const html = billingHtml({ b, data, waiting, contactUrl });
+        if (!b.canBuy || waiting) forgetStep(); // bought in another tab, or set by hand
+        if (buying && !again) return; // drawn once. After that only what an answer changes, so the keyboard stays where it is
+        const html = buying ? stepHtml({ b, plan: buying, ...answers, data, contactUrl }) : billingHtml({ b, data, waiting, contactUrl });
         if (html === drawn && !again) return; // left alone, a plan that is open stays open
         body.innerHTML = drawn = html;
+    }
+    function answer({ name, id, value }) {
+        if (!buying || busy) return;
+        if (name === 'buyer') {
+            answers = { buyer: value, country: '' }; // the country was the answer to another question
+            el('buy-country').value = '';
+            el('buy-country-label').textContent = whereLabel(value);
+            el('buy-where').hidden = false;
+        } else if (id === 'buy-country') answers = { ...answers, country: value };
+        else return;
+        fault('');
+        el('buy-more').innerHTML = moreHtml(buying, answers.buyer, answers.country, data);
+        el('buy-told').textContent = told(answers.buyer, answers.country);
     }
     // Looks the client up, asking Stripe too if told to. False when there is no answer. Only the newest question's
     // answer is used
@@ -268,11 +326,11 @@ export function makeBillingPage(page) {
         if (b?.settling) return follow(false);
         if (how === 'cancelled' && b?.show && !b.subscribed) say('You left the payment page. Nothing was charged.');
     }
-    // To one of Stripe's pages. The buttons stay off while the browser leaves
+    // To one of Stripe's pages. The buttons, and the answers that were sent, stay off while the browser leaves
     async function leave(btn, path, what) {
         if (busy) return;
         busy = true;
-        const label = btn.textContent, all = [...body.querySelectorAll('button')];
+        const label = btn.textContent, all = [...body.querySelectorAll('button, input, select')];
         fault(''); say('');
         all.forEach(x => { x.disabled = true; });
         btn.textContent = 'Opening Stripe…';
@@ -336,7 +394,20 @@ export function makeBillingPage(page) {
     const refocus = (btn) => (btn.isConnected === false ? body : btn).focus();
     function act(btn) {
         const { act: what, plan } = btn.dataset;
-        if (what === 'buy') return leave(btn, '/api/billing/checkout', { plan });
+        if (what === 'buy' && !busy) {
+            buying = plan;
+            say(''); fault('');
+            draw(true);
+            return el('buy-title').focus();
+        }
+        if (what === 'plans' && !busy) {
+            const was = buying;
+            buying = '';
+            fault('');
+            draw(true);
+            return (body.querySelector(`[data-act="buy"][data-plan="${was}"]`) || body).focus();
+        }
+        if (what === 'pay' && buying && answered(answers.buyer, answers.country) && !refusal(answers.buyer, answers.country)) return leave(btn, '/api/billing/checkout', { plan: buying, ...answers, info: INFO_VERSION });
         if (what === 'move') return leave(btn, '/api/billing/portal', { plan, ...(plan === 'free' && said()) });
         if (what === 'end') return end(btn);
         if (what === 'manage') return leave(btn, '/api/billing/portal', {});
@@ -349,8 +420,9 @@ export function makeBillingPage(page) {
         if (what === 'reload') return open().then(() => refocus(btn));
     }
     body.addEventListener('click', (e) => { const btn = e.target.closest('[data-act]'); if (btn) return act(btn); });
+    body.addEventListener('change', (e) => answer(e.target));
     // The browser's Back button can bring the page back as it was left, with its buttons off
-    window.addEventListener('pageshow', (e) => { if (e.persisted && busy) { busy = false; draw(true); load(true).then(() => draw()); } });
+    window.addEventListener('pageshow', (e) => { if (e.persisted && (busy || buying)) { busy = false; forgetStep(); draw(true); load(true).then(() => draw()); } });
 
     return {
         start: () => load(), open,

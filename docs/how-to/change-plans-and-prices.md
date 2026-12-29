@@ -38,8 +38,12 @@ Before you change it, read the plan table and the rules in the
    npm run preview
    ```
    Mock the live API requests while you check (see [Run locally](run-locally.md)).
-4. Check the wording next to each number, in the Pricing section and in the dashboard.
-5. Ask the owner before you merge. A price change is public the moment it deploys.
+4. A new price changes the key information that buyers read before they pay. In `public/dashboard/buy-step.js`, set
+   `INFO_VERSION` to today's date, and write the new words by hand in `crm-api-worker/test/key-info/<version>.json`. Leave the
+   older files as they are: they are the record of what earlier buyers saw. The build fails until the two agree. The same goes
+   for any other change to those words, for a new plan, and for a change to how clients cancel or get a refund.
+5. Check the wording next to each number, in the Pricing section and in the dashboard.
+6. Ask the owner before you merge. A price change is public the moment it deploys.
 
 ## Things that are not in the file
 

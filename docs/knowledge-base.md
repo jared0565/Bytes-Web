@@ -539,7 +539,7 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
 | Route | What it does |
 |---|---|
 | `GET /api/billing` | How the client's plan is paid for, what they can do, and what each smaller plan would take away. `?check=1` asks Stripe first. With a payment overdue, `cancel` says what cancelling does |
-| `POST /api/billing/checkout` | `{ plan }`: the address of a Stripe page to pay on |
+| `POST /api/billing/checkout` | `{ plan, buyer, country, info }`: the address of a Stripe page to pay on |
 | `POST /api/billing/portal` | The address of Stripe's page for card, plan, invoices and cancelling. With `{ plan }`, the page that confirms that move (`free` = cancel) |
 | `POST /api/billing/cancel` | Only with a payment overdue: ends the plan now and gives up the unpaid bill |
 | `POST /api/webhooks/stripe` | Signed messages from Stripe |
@@ -547,6 +547,18 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
 - **The page.** Clients see "Plan & billing" in the dashboard's menu (`billing-page.js`) once `show` in `GET /api/billing` is
   true: when they can buy, or have been to pay before. Until then their upgrade buttons open the website's prices.
   Admins never see it. The server decides what is offered, and the page only words it.
+- **The step before Stripe's page** (`public/dashboard/buy-step.js`, read by the page and by crm-api). "Upgrade" asks who the plan is
+  for, a business or the client privately, and in which country. Then it shows the key information that fits the answers, and
+  "Go to payment". Nothing is chosen beforehand. A new answer to the first question asks for the country again.
+  - Private buyers in the EU, Norway, Iceland and Liechtenstein, and anybody in the countries of `NOT_SOLD`, read why they can't
+    buy. The server checks the same lists before it asks Stripe anything: 409 for an older page, 400 without both answers, 403
+    for a country we don't sell to. It goes by the buyer's own word.
+  - `buyer`, `country`, `key_info` (`INFO_VERSION`) and `key_info_at` are kept in the metadata of the payment page and of the
+    subscription in Stripe, not in our tables. The email about a new subscription says who bought it.
+  - The exact words of each version are in `crm-api-worker/test/key-info/<version>.json`, written by hand. New words or a new price
+    need a new version with a file of its own. Never change the file of a version that has been live: it is the record of what
+    those buyers saw.
+  - On Stripe's page, the box that accepts the terms also says that they pay every month until they cancel (`agreeText`).
 - Back from paying, the page asks for about a minute until the server says that the plan is on. It never says so itself.
 - What a smaller plan takes away (`lostOnSmaller`) is worked out by trying the move on a copy of the client's settings.
   The page shows it before it opens Stripe, whose own pages can't.

@@ -65,6 +65,9 @@ A key that doesn't match the setting sells nothing.
 With a test client, Stripe's test cards and a test clock, check each of these in the dashboard:
 
 - buying, and the plan switching on
+- the step before the payment page: once as a business and once privately. Both answers and the version of the text are in the
+  metadata of the payment and of the subscription, and still there after the subscription is cancelled
+- the box that accepts the terms: its own sentence, with a link that opens our terms, and no payment without it
 - pressing Buy in two tabs: only one payment page works, and the other tab says so
 - setting a plan in Manage Clients while the client has a payment page open: the page closes
 - a renewal
