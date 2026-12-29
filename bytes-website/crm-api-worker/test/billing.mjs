@@ -2,6 +2,7 @@
 // keeps its own customers, subscriptions and checkout sessions. Nothing here reaches the real one.
 import { DatabaseSync } from 'node:sqlite';
 const mod = await import('./src/index.js');
+const { INFO_VERSION, COUNTRIES, BUYERS, refusal } = await import('../../../public/dashboard/buy-step.js');
 const say = console.log;
 const ok = (l, c, x = '') => say(c ? 'PASS' : 'FAIL', l, c ? '' : x);
 const errors = [];
@@ -122,7 +123,7 @@ const answer = async (url, init) => {
 // What Stripe takes for a payment page in the version we ask for. It answers 400 to anything else, as it did to
 // payment_method_types, which was removed in 2026-09-30.endive
 const PAGE_TAKES = new Set(['mode', 'customer', 'client_reference_id', 'metadata', 'line_items', 'subscription_data', 'expires_at', 'adaptive_pricing',
-    'allowed_payment_method_types', 'consent_collection', 'success_url', 'cancel_url']);
+    'allowed_payment_method_types', 'consent_collection', 'custom_text', 'success_url', 'cancel_url']);
 // The only ones that Stripe can void
 const UNPAID = ['open', 'uncollectible'];
 const bill1 = (id, subscription, status = 'open', billing_reason = 'subscription_cycle', over = {}) => { const s = S.subs.get(subscription); S.invoices.set(id, { id, object: 'invoice', customer: s.customer, subscription, status, billing_reason,
@@ -192,7 +193,9 @@ const call = async (who, method, path, body) => {
     const r = await mod.__app.fetch(new Request('http://x' + path, { method, headers, body: body && JSON.stringify(body) }), env, ctx);
     return [r.status, await r.json().catch(() => ({}))];
 };
-const buy = (id, plan = 'starter') => call(id, 'POST', '/api/billing/checkout', { plan });
+// What the page sends once both questions are answered
+const ANSWERS = { buyer: 'business', country: 'GB', info: INFO_VERSION };
+const buy = (id, plan = 'starter', over = {}) => call(id, 'POST', '/api/billing/checkout', { plan, ...ANSWERS, ...over });
 const sign = async (body, { secret = HOOK, t = Math.floor(Date.now() / 1000) } = {}) => {
     const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     return { t, v1: Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${t}.${body}`))).toString('hex') };
@@ -241,13 +244,13 @@ for (const [label, over] of [
     ok(`refused: ${label}`, st === 409 && !S.calls.length, `${st} ${j.error}`);
 }
 env = ON;
-[st] = await call('admin', 'POST', '/api/billing/checkout', { plan: 'starter' });
+[st] = await buy('admin');
 ok('refused: an admin has no plan to buy', st === 403, st);
-[st] = await call('', 'POST', '/api/billing/checkout', { plan: 'starter' });
+[st] = await buy('');
 ok('refused: signed out', st === 401, st);
 for (const p of ['free', 'enterprise', 'gold', undefined, '__proto__']) {
-    [st] = await call('gate', 'POST', '/api/billing/checkout', { plan: p });
-    ok(`refused: the plan "${p}"`, st === 400, st);
+    [st, j] = await call('gate', 'POST', '/api/billing/checkout', { ...ANSWERS, plan: p });
+    ok(`refused: the plan "${p}"`, st === 400 && j.error === 'Choose a plan.', `${st} ${j.error}`);
 }
 client('byhand', 'pro');
 [st, j] = await buy('byhand', 'business');
@@ -260,6 +263,12 @@ ok('buying returns Stripe\'s page', st === 200 && j.url === 'https://checkout.st
 ok('the page sells one monthly subscription to that plan, by card', f.mode === 'subscription' && f['line_items[0][price]'] === 'price_pro' && f['line_items[0][quantity]'] === '1' && f['allowed_payment_method_types[0]'] === 'card' && !('allowed_payment_method_types[1]' in f), JSON.stringify(f));
 ok('it belongs to the client who is signed in', f.client_reference_id === 'gate' && f.customer === row('gate')?.customer_id && cust?.form['metadata[client_id]'] === 'gate' && cust.form.email === 'o@gate.com', JSON.stringify(cust?.form));
 ok('the terms must be accepted', f['consent_collection[terms_of_service]'] === 'required');
+ok('the box they tick says that they pay every month', f['custom_text[terms_of_service_acceptance][message]'] === 'I agree to the [Terms of Service](https://web.bytesfx.com/terms-of-service.html), and I understand that I pay $79 today, then $79 every month until I cancel.', f['custom_text[terms_of_service_acceptance][message]']);
+for (const at of ['metadata', 'subscription_data[metadata]']) {
+    const kept = ['buyer', 'country', 'key_info'].map(k => f[`${at}[${k}]`]).join(), when = Date.parse(f[`${at}[key_info_at]`]);
+    ok(`who buys, where, and what they were shown is kept in ${at}`, kept === `business,GB,${INFO_VERSION}` && Math.abs(Date.now() - when) < 60000, `${kept} ${f[`${at}[key_info_at]`]}`);
+}
+ok('and nothing else is sent', Object.keys(f).length === 22, Object.keys(f).join(' '));
 const lasts = Number(f.expires_at) - Date.now() / 1000;
 ok('the page closes by itself after about half an hour, and over the 30 minutes Stripe asks for', lasts > 31 * 60 && lasts < 40 * 60, f.expires_at);
 ok('prices stay in dollars', f['adaptive_pricing[enabled]'] === 'false', JSON.stringify(f));
@@ -277,6 +286,41 @@ S.gate = async (c) => { if (c.path === '/prices') { if (++atPrice === 2) both();
 const two = await Promise.all([buy('gate'), buy('gate')]);
 S.gate = null;
 ok('two tabs at once leave one page open', two.map(t => t[0]).sort().join() === '200,409' && [...S.sessions.values()].filter(s => s.status === 'open').length === 1, `${two.map(t => t[0])} ${states()}`);
+
+// ── The two questions, and the key information ───────────────────────────────
+// 'gate' has been to Stripe's page, so a refusal that came too late would ask Stripe something
+S.calls.length = 0;
+for (const [label, over, status, says] of [
+    ['a page from before the questions, which sends the plan alone', { buyer: undefined, country: undefined, info: undefined }, 409, /^This page has changed since you opened it\. Reload it, or try again in a few minutes\.$/],
+    ['an older version of the text', { info: '2026-01-01' }, 409, /Reload it/], ['no version', { info: undefined }, 409, /Reload it/], ['an odd version', { info: [INFO_VERSION] }, 409, /Reload it/],
+    ['no buyer', { buyer: '' }, 400, /^Answer both questions first\.$/], ['an unknown buyer', { buyer: '__proto__' }, 400, /both questions/], ['a list for a buyer', { buyer: ['private'], country: 'FR' }, 400, /both questions/],
+    ['no country', { country: undefined }, 400, /both questions/], ['an unknown country', { country: 'ZZ' }, 400, /both questions/], ['a country in small letters', { buyer: 'private', country: 'fr' }, 400, /both questions/],
+]) {
+    [st, j] = await buy('gate', 'pro', over);
+    ok(`refused before Stripe is asked: ${label}`, st === status && says.test(j.error || '') && !S.calls.length, `${st} ${j.error} ${S.calls.length}`);
+}
+const closed = [], open = [];
+for (const country of COUNTRIES) for (const buyer of BUYERS) (refusal(buyer, country) ? closed : open).push([buyer, country]);
+const wrong = [];
+for (const [buyer, country] of closed) {
+    [st, j] = await buy('gate', 'starter', { buyer, country });
+    if (st !== 403 || j.error !== refusal(buyer, country) || S.calls.length) wrong.push(`${buyer} ${country} ${st} ${j.error}`);
+}
+ok('refused before Stripe is asked: a private buyer in the EU, Norway, Iceland and Liechtenstein, and anybody where we can\'t sell', closed.length === 27 + 7 + 4 + 6 * 2 && !wrong.length, `${closed.length} ${wrong.join('; ')}`);
+env = { ...ON, PAYMENTS: 'off' };
+[st, j] = await buy('gate', 'pro', { info: undefined });
+ok('while nothing is sold, that is what every page is told', st === 409 && /not available/.test(j.error || ''), `${st} ${j.error}`);
+env = ON;
+client('many'); let tries = 0;
+while (tries < 30 && (await buy('many'))[0] === 200) tries++;
+S.calls.length = 0;
+ok('20 payment pages in 10 minutes, and no more', tries === 20 && (await buy('many'))[0] === 429 && !S.calls.length, tries);
+client('ask'); S.calls.length = 0;
+[st] = await buy('ask', 'starter', { buyer: 'private', country: 'US' });
+const mine = made('POST', '/checkout/sessions')[0]?.form || {};
+ok('a private buyer elsewhere gets a page, and both answers are kept', st === 200 && mine['subscription_data[metadata][buyer]'] === 'private' && mine['subscription_data[metadata][country]'] === 'US', st);
+[st] = await buy('ask', 'starter', { country: 'FR' });
+ok('so does a business in the EU', st === 200 && made('POST', '/checkout/sessions')[1]?.form['metadata[country]'] === 'FR', st);
 
 client('px');
 for (const [label, over] of [
@@ -1337,6 +1381,16 @@ await part('what BytesFX is told', async () => {
     ok('coming back is a new sale', m.length === 1 && /New subscription/.test(m[0].subject), JSON.stringify(m));
     other('sub_tell1c', c, { status: 'past_due' }); m = await say1();
     ok('a failed payment for other work is not ours to tell', m.length === 0, JSON.stringify(m));
+    // Who bought it, as the payment page kept it on the subscription
+    const kept = async (id, metadata) => { const cus = await joined(id); sub(`sub_${id}`, cus, 'starter'); if (metadata !== undefined) S.subs.get(`sub_${id}`).metadata = metadata; await changed(cus); return mailed(id); };
+    m = await kept('who1', { bytesfx_client_id: 'who1', buyer: 'business', country: 'DE' });
+    ok('a sale says that a business bought it, and its country', m.length === 1 && m[0].html.includes('<p>They bought Starter and it is switched on.</p><p>Bought for a business. Country: Germany.</p>'), m[0]?.html);
+    m = await kept('who2', { buyer: 'private', country: 'US' });
+    ok('or a private individual', m.length === 1 && m[0].html.includes('<p>Bought by a private individual. Country: United States.</p>'), m[0]?.html);
+    for (const [id, metadata] of [['who3', undefined], ['who4', { buyer: 'business' }], ['who5', { buyer: '<i>', country: 'DE' }], ['who6', { buyer: 'business', country: 'Atlantis' }], ['who7', null]]) {
+        m = await kept(id, metadata);
+        ok(`a sale without both answers is told without them (${JSON.stringify(metadata)})`, m.length === 1 && /New subscription/.test(m[0].subject) && !/Bought|Country|<p><\/p>/.test(m[0].html) && planOf(id) === 'starter', JSON.stringify(m));
+    }
     ok('no email carries more than it needs', !S.mails.some(x => /theirs@|@(?!bytesfx)[a-z0-9]+\.com/.test(x.html + x.subject)));
 });
 await part('what goes wrong', async () => {
@@ -2059,7 +2113,8 @@ ok('the every-minute job sends what is waiting', S.mails.slice(before9).some(m =
 ok('the check runs once a day, at 03:07', await at(3, 7) > 0 && await at(4, 7) === 0 && await at(3, 8) === 0);
 const { readFileSync } = await import('node:fs');
 const toml = readFileSync(new URL('../../wrangler.toml', import.meta.url), 'utf8');
-ok('the switch is one of off, test and on, and no Stripe key is in the config', /^PAYMENTS = "(off|test|on)"$/m.test(toml) && !/^\s*STRIPE_(SECRET_KEY|WEBHOOK_SECRET)\s*=/m.test(toml));
+// "on" is added here together with the go-live checklist
+ok('the switch is one of off and test, and no Stripe key is in the config', /^PAYMENTS = "(off|test)"$/m.test(toml) && !/^\s*STRIPE_(SECRET_KEY|WEBHOOK_SECRET)\s*=/m.test(toml));
 const cols = (sql) => { const d = new DatabaseSync(':memory:'); d.exec(sql); return JSON.stringify(d.prepare("SELECT name, type, \"notnull\" AS nn, dflt_value AS d, pk FROM pragma_table_info('billing')").all()); };
 const inCode = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'billing'").get()?.sql;
 // Columns added since are the worker's alone: it adds them to a table that lacks them, whoever made it

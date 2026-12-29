@@ -5,6 +5,7 @@ import { routePath } from 'hono/route';
 import { AuthProvider } from './auth.js';
 import { MARKS_TABLE, MARK_LIFE_MS, emailMark, chatMark, holdsOther, hasAddress, plainAddresses } from './deletion-mark.js';
 import { budgetAmount, budgetCurrency, highBudget } from '../../public/dashboard/budget.js';
+import { INFO_VERSION, answered, refusal, agreeText, boughtFor } from '../../public/dashboard/buy-step.js';
 import PostalMime from 'postal-mime';
 // The public list of shared endings ("co.uk", "github.io"), for the website-rule check
 import { getPublicSuffix, getDomain } from 'tldts';
@@ -2004,7 +2005,7 @@ async function tellNews(env, saved, sub, sure, subs) {
         const why = { payment_failed: 'The payment kept failing.', payment_disputed: 'A payment was disputed with their bank.' }[sub.cancellation_details?.reason] || (was.status === 'past_due' ? 'It was cancelled with a payment overdue.' : 'It was cancelled.');
         if (was.status !== sub.status) add('ended', 'Subscription ended: {who}', why, 'It no longer gives them a plan, so they are on Free.', 'Any unpaid bill for it is cancelled too, unless it has other work on it. If one is left, you get another email.', ...(works(sub) ? ['Their subscription also had other work on it, and that has ended too.'] : []), 'If other work of theirs was waiting for a bill, look in Stripe whether it has been billed before you bill it.');
     } else {
-        if (now.plan && !was.plan) add('sale', `New subscription: {who} is on ${plan}`, `They bought ${plan} and it is switched on.`);
+        if (now.plan && !was.plan) add('sale', `New subscription: {who} is on ${plan}`, `They bought ${plan} and it is switched on.`, ...[boughtFor(sub.metadata)].filter(Boolean));
         else if (sub.status !== 'past_due' && paid && ['past_due', 'unpaid'].includes(was.status)) add(again('paid'), 'Paid after all: {who}', `The overdue payment went through. ${on}`, ...(now.cancel ? ['They had cancelled. If it was taken after that, look at whether to refund it.'] : []));
         else if (paid && was.status === 'paused') add(again('resumed'), 'Subscription on again: {who}', `Their subscription was paused and is running again. ${on}`);
         if (was.plan && was.plan !== now.plan) add(again('move'), `Plan changed: {who} is on ${plan}`, `They moved from ${planName(was.plan)} to ${plan}.`);
@@ -2251,7 +2252,8 @@ app.get('/api/billing', requireAuth, async (c) => {
     });
 });
 
-// POST /api/billing/checkout — { plan }. Returns the address of a Stripe page where the client pays.
+// POST /api/billing/checkout — { plan, buyer, country, info }. Returns the address of a Stripe page where the client pays.
+// buyer and country are their answers on "Plan & billing", info the version of the key information they saw (buy-step.js)
 app.post('/api/billing/checkout', requireAuth, async (c) => {
     const user = payingClient(c);
     if (!user) return c.json({ error: 'Clients only' }, 403);
@@ -2260,6 +2262,12 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
     let body = {}; try { body = await c.req.json(); } catch (_) {}
     const plan = SOLD_PLANS.find(p => p.id === body?.plan);
     if (!plan) return c.json({ error: 'Choose a plan.' }, 400);
+    // The version first: a page from before the questions sends no answers, and has none to ask for
+    const { buyer, country, info } = body;
+    if (info !== INFO_VERSION) return c.json({ error: 'This page has changed since you opened it. Reload it, or try again in a few minutes.' }, 409);
+    if (!answered(buyer, country)) return c.json({ error: 'Answer both questions first.' }, 400);
+    const refused = refusal(buyer, country);
+    if (refused) return c.json({ error: refused }, 403);
     if (await overIpLimit(c, `checkout:${clientId}`, 20, 600)) return c.json({ error: 'Too many tries. Wait 10 minutes and try again.' }, 429);
     const live = paymentsMode(env), closed = () => c.json({ error: 'This account is being closed.' }, 409);
     try {
@@ -2292,14 +2300,18 @@ app.post('/api/billing/checkout', requireAuth, async (c) => {
             row = await billingRow(env, clientId);
             if (!row?.customer_id) return closed();
         }
+        // Kept with the sale in Stripe, on the payment page and on the subscription, and not here: deleting a client empties our tables
+        const sale = Object.entries({ bytesfx_client_id: clientId, buyer, country, key_info: INFO_VERSION, key_info_at: new Date().toISOString() });
         const session = await stripe(env, 'POST', '/checkout/sessions', {
-            mode: 'subscription', customer: row.customer_id, client_reference_id: clientId, 'metadata[bytesfx_client_id]': clientId,
-            'line_items[0][price]': price, 'line_items[0][quantity]': '1', 'subscription_data[metadata][bytesfx_client_id]': clientId,
+            mode: 'subscription', customer: row.customer_id, client_reference_id: clientId,
+            ...Object.fromEntries(sale.flatMap(([k, v]) => [[`metadata[${k}]`, v], [`subscription_data[metadata][${k}]`, v]])),
+            'line_items[0][price]': price, 'line_items[0][quantity]': '1',
             // Closes by itself, also if payments are switched off meanwhile. Stripe takes no less than 30 minutes
             expires_at: String(Math.floor(Date.now() / 1000) + 35 * 60),
             'adaptive_pricing[enabled]': 'false', // dollars, never the buyer's own currency
             // Cards only: a slower method could switch a plan on before the money arrives
             'allowed_payment_method_types[0]': 'card', 'consent_collection[terms_of_service]': 'required',
+            'custom_text[terms_of_service_acceptance][message]': agreeText(plan, PLAN_DATA, new URL('/terms-of-service.html', env.FRONTEND_DASHBOARD_URL).href),
             success_url: backToDashboard(env, 'done'), cancel_url: backToDashboard(env, 'cancelled'),
         });
         // The page is given out only if none was since this request began, so of two tabs one gets a page. A client

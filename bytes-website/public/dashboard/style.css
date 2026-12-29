@@ -2135,7 +2135,7 @@ body.light-mode #account-view, body.light-mode #setup-2fa-codes { --cl-1: #2a78d
    The account page's cards, buttons and colours. Each larger plan is a row that says only what it adds. */
 #billing-view { --cl-1: #3987e5; --cl-line: var(--glass-border); --cl-soft: rgba(255, 255, 255, 0.04); --bill-bad: #ef7a7a; }
 body.light-mode #billing-view { --cl-1: #2a78d6; --cl-soft: rgba(15, 23, 42, 0.05); --bill-bad: #b02e2e; }
-#billing-view > .acc-status, #billing-view > .acc-error { margin: 0 0 1rem; font-size: 0.9rem; }
+#billing-view > .acc-status, #billing-view > .acc-error { margin: 0 0 1rem; font-size: 0.9rem; scroll-margin: 1rem; }
 /* Drawn while empty, or a screen reader may not say what is put in it */
 #billing-view > .acc-status:empty { display: block; margin: 0; }
 #billing-body:focus { outline: none; }
@@ -2177,6 +2177,27 @@ body.light-mode #billing-view { --cl-1: #2a78d6; --cl-soft: rgba(15, 23, 42, 0.0
 .bill-down-body .cl-btn { margin-top: 0.25rem; }
 .bill-down:last-child .bill-down-body { padding-bottom: 0; }
 .bill-down:last-child:not([open]) summary { padding-bottom: 0; }
+/* The step before Stripe's page */
+.buy-title { margin: 0.75rem 0 0.5rem; }
+.buy-title:focus { outline: none; }
+.buy-who { border: 0; margin: 0.5rem 0 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.buy-who legend { padding: 0; margin-bottom: 0.5rem; font-size: 0.9rem; color: var(--text-secondary); }
+.buy-choice { flex: 1 1 11rem; display: flex; align-items: center; gap: 0.6rem; padding: 0.8rem; border: 1px solid var(--glass-border); border-radius: 6px; font-size: 0.9rem; cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease; }
+.buy-choice:hover { border-color: var(--cl-1); }
+.buy-choice:active { background: var(--cl-soft); }
+.buy-choice:has(input:checked) { border-color: var(--cl-1); background: var(--cl-soft); }
+.buy-choice:has(input:focus-visible) { outline: 2px solid var(--cl-1); outline-offset: 2px; }
+.buy-choice:has(input:disabled) { opacity: 0.5; cursor: progress; }
+.buy-choice input { flex: none; width: 1rem; height: 1rem; margin: 0; accent-color: var(--cl-1); cursor: inherit; }
+@supports selector(:has(*)) { .buy-choice input:focus-visible { outline: none; } }
+.buy-where { margin: 1.25rem 0 0; }
+.buy-where[hidden] { display: none; }
+.buy-where select:focus-visible { outline: 2px solid var(--cl-1); outline-offset: 2px; }
+.buy-where select:disabled { opacity: 0.5; cursor: progress; }
+.buy-more { display: flex; flex-direction: column; gap: 1.25rem; }
+.buy-more:empty { display: none; }
+/* Read before paying, so larger than the notes */
+.buy-info { font-size: 0.95rem; line-height: 1.6; max-width: 38rem; display: flex; flex-direction: column; gap: 0.6rem; }
 @media (max-width: 760px) {
     .bill-row { grid-template-columns: minmax(0, 1fr); }
     .bill-row-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.25rem 1rem; }

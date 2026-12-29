@@ -785,11 +785,11 @@ function renderPlanBanner() {
 }
 
 // Its link opens the website's prices, or Plan & billing for a client who can buy there
-document.getElementById('trial-banner').addEventListener('click', (e) => { if (e.target.closest('a') && billingPage.takes('starter')) { e.preventDefault(); switchView('billing'); } });
+document.getElementById('trial-banner').addEventListener('click', (e) => { if (e.target.closest('a') && billingPage.takes('starter')) { e.preventDefault(); billingPage.showPlans(); switchView('billing'); } });
 
 // Where an "Upgrade" button leads
 function goUpgrade(plan) {
-    if (billingPage.takes(plan)) return switchView('billing');
+    if (billingPage.takes(plan)) { billingPage.showPlans(); return switchView('billing'); }
     window.open(upgradeUrl(plan), '_blank');
 }
 
