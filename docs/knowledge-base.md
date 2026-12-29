@@ -553,6 +553,8 @@ only the test clients named there can buy. To go live, follow [Set up Stripe](ho
 - A move booked for the end of the month is on a schedule in Stripe. It is kept in `billing.next_plan` and `next_at` for the
   page only. If it can't be read, the plan still follows the subscription, and an error is logged.
 - If Stripe won't open the page for one move, the client gets its front page, where they can do the same by hand.
+- Stripe can cancel a subscription that has other work on it, but can't change its plan. So such a client sees "Contact us" in
+  place of the buttons for a larger or smaller plan. Change the plan in Stripe for them, and the site follows it.
 - A message only says whose subscription to look up. `syncBilling` asks Stripe for the current state and moves the plan
   to it, so repeated, late and out-of-order messages do no harm. A daily check at 03:07 UTC looks everyone up again:
   subscribers first, then clients who only opened a payment page, and of each the one not looked at for longest
