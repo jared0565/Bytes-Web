@@ -610,7 +610,6 @@ function showDashboard() {
     loadPlanStatus();
     loadMailBanner();
     loadUserProfile();
-    loadSetupGuide();
 
     // Navigate to a requested view (?view= param or saved from pre-OAuth redirect)
     const own = new URLSearchParams(window.location.search).get('view') || sessionStorage.getItem('pendingView');
@@ -618,6 +617,7 @@ function showDashboard() {
     let requestedView = own || takeAfterSigninView(localStorage); // "sign in again" on the Account page comes back to it, Stripe to Plan & billing, and an emailed link to its chat
     sessionStorage.removeItem('pendingView');
     const fromStripe = /^billing-(\w+)$/.exec(requestedView)?.[1];
+    loadSetupGuide(!fromStripe); // back from Stripe, the page has news about the plan: the guide would cover it
     if (fromStripe) { billingPage.expect(fromStripe); requestedView = 'billing'; }
     CL.link = linkedMessage(requestedView);
     if (CL.link) requestedView = 'logs';
@@ -678,15 +678,15 @@ async function loadMailBanner() {
 }
 
 // --- The setup guide: how to install the chatbot and what to do next ---
-// A client sees it on every visit until they press "Got it". That is kept on the server, per
-// client, so it holds on another device. "Setup guide" in the menu opens it again. Admins have none.
+// A client sees it on every visit, except on the way back from Stripe, until they press "Got it". That is kept on the
+// server, per client, so it holds on another device. "Setup guide" in the menu opens it again. Admins have none.
 function openSetupGuide(clientId) {
     if (!guideBox || typeof guideBox.showModal !== 'function' || !clientId) return;
     document.getElementById('setup-guide-code').textContent = `<!-- BytesFX Chatbot Widget Start -->\n<script src="https://web.bytesfx.com/widget.js"\n  data-client-id="${String(clientId).replace(/"/g, '')}"></` + `script>\n<!-- BytesFX Chatbot Widget End -->`;
     if (!guideBox.open) guideBox.showModal();
 }
 
-async function loadSetupGuide() {
+async function loadSetupGuide(mayOpen) {
     if (setupGuideLoaded || userRole === 'admin' || !guideBox) return;
     setupGuideLoaded = true;
     try {
@@ -697,7 +697,7 @@ async function loadSetupGuide() {
         const menu = document.getElementById('setup-guide-btn');
         menu.hidden = false;
         menu.addEventListener('click', () => openSetupGuide(guide.clientId));
-        if (guide.show) openSetupGuide(guide.clientId);
+        if (guide.show && mayOpen) openSetupGuide(guide.clientId);
     } catch { /* a failed check shows no guide: the Chatbot page has the same code */ }
 }
 

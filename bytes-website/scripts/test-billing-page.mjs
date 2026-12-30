@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { makeBillingPage, billingHtml, stepHtml, chatLimits, lostLines, addedLines, keepBillingReturn } from '../public/dashboard/billing-page.js';
 import { INFO_VERSION, PAY_NOTE, COUNTRIES, keyInfo, refusal } from '../public/dashboard/buy-step.js';
 import { takeAfterSigninView, AFTER_SIGNIN_KEY } from '../public/dashboard/account.js';
@@ -884,4 +885,38 @@ test('the page and its menu button are hidden until the server says otherwise', 
   const banner = src.slice(src.indexOf('function renderPlanBanner()'), src.indexOf('// --- User Profile ---'));
   assert.match(banner, /\} else banner\.style\.display = 'none';/);
   assert.match(read('dashboard/style.css'), /\.nav-item\[hidden\] \{ display: none; \}/, 'the menu button\'s own display would show it');
+});
+
+// main.js is a plain script, so the two functions that decide this are taken out of it and run
+async function openDashboard(kept, { role = 'client', show = true, own = '' } = {}) {
+  const src = read('dashboard/main.js'), cut = (from, to) => { const a = src.indexOf(from), z = src.indexOf(to, a); assert.ok(a > 0 && z > a, from); return src.slice(a, z); };
+  const kv = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
+  const els = new Map(), views = [], news = [], localStorage = kv(), nothing = () => {};
+  const el = (id) => { if (!els.has(id)) els.set(id, { hidden: true, open: false, style: {}, on: {}, classList: { add() {}, remove() {} }, remove() {}, showModal() { this.open = true; }, addEventListener(type, f) { this.on[type] = f; } }); return els.get(id); };
+  keepBillingReturn({ location: { href: `https://web.bytesfx.com/dashboard/${kept && `?billing=${kept}`}` }, history: { replaceState() {} }, localStorage });
+  runInNewContext(`let setupGuideLoaded = false;\n${cut('function showDashboard() {', 'let sessionWatcherStarted')}\n${cut('function openSetupGuide(', '// "Got it"')}\nshowDashboard();`, {
+    URLSearchParams, document: { getElementById: el, querySelector: () => el('nav'), body: el('body') }, window: { location: { search: own && `?view=${own}` } }, sessionStorage: kv(), localStorage,
+    guideBox: el('setup-guide'), userRole: role, API_BASE: '', loginOverlay: el('login'), dashboardContainer: el('dash'), deviceForget: { syncMenuItem: nothing }, CL: {},
+    apiFetch: async () => ({ ok: true, json: async () => (role === 'admin' ? { show: false } : { show, clientId: 'acme-1' }) }),
+    billingPage: { start: nothing, expect: (how) => news.push(how) }, switchView: (v) => views.push(v), linkedMessage: () => null, forgetShared: nothing, takeAfterSigninView,
+    startLogsBadge: nothing, loadPlanStatus: nothing, loadMailBanner: nothing, loadUserProfile: nothing, startSessionWatcher: nothing,
+  });
+  await new Promise(done => setTimeout(done));
+  return { guide: el('setup-guide'), menu: el('setup-guide-btn'), views, news };
+}
+
+test('back from Stripe, the setup guide does not cover the news: it opens on the next visit, or from the menu', async () => {
+  for (const how of ['done', 'cancelled', 'back']) {
+    const { guide, menu, views, news } = await openDashboard(how);
+    assert.deepEqual([views, news], [['billing'], [how]]);
+    assert.equal(menu.hidden, false, 'the menu has it at once');
+    assert.equal(guide.open, false, how);
+    menu.on.click();
+    assert.equal(guide.open, true, 'and opens it');
+  }
+  assert.equal((await openDashboard('')).guide.open, true, 'every other visit, until "Got it"');
+  assert.equal((await openDashboard('', { show: false })).guide.open, false, 'not after "Got it"');
+  assert.equal((await openDashboard('done', { own: 'logs' })).guide.open, true, 'a tab that was opened for something else shows no news');
+  const admin = await openDashboard('', { role: 'admin' });
+  assert.deepEqual([admin.guide.open, admin.menu.hidden], [false, true], 'an admin has no guide');
 });

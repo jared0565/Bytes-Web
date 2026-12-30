@@ -250,11 +250,11 @@ test('the dashboard has a setup guide with the install code and the next steps',
 });
 
 test('the guide is asked for when the dashboard opens, and never for an admin', () => {
-  assert.match(fn(dash, 'showDashboard'), /loadSetupGuide\(\);/);
+  assert.match(fn(dash, 'showDashboard'), /loadSetupGuide\(!fromStripe\);/, 'when it opens by itself: test-billing-page.mjs runs it');
   const load = fn(dash, 'loadSetupGuide');
   assert.match(load, /userRole === 'admin'/);
   assert.ok(load.indexOf("userRole === 'admin'") < load.indexOf('/api/setup-guide`'), 'an admin would ask for a guide');
-  assert.match(load, /if \(guide\.show\) openSetupGuide\(guide\.clientId\);/);
+  assert.match(load, /if \(guide\.show && mayOpen\) openSetupGuide\(guide\.clientId\);/);
 });
 
 test('only "Got it" tells the server; "Show me again next time" does not', () => {
