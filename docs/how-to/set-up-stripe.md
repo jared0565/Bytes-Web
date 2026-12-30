@@ -25,7 +25,8 @@ and what real Stripe did differently is fixed. The test clients are deleted, so 
    accept the terms, and Stripe refuses to open it without that address. Stripe's pages link to the policy.
 3. **Customer portal.** Let clients update their card, see invoices, switch between the three prices, and cancel **at the
    end of the billing period**. Charge the difference for a move up straight away. Schedule a move down for the end of
-   the billing period. Switch **Pause** off: it can start switched on.
+   the billing period. Switch **Pause** off: it can start switched on. Leave switching on, although "Manage billing" doesn't show it:
+   our own buttons need it. The site makes its own copy of these settings without it, and copies a change within a day.
 4. **Failed payments.** Retry for two weeks (the setting can start at three), then **cancel the subscription**. Switch on
    Stripe's own emails for failed card payments and expiring cards. For updating a card, choose "Link to a Stripe-hosted page".
    Leave invoices as they are when every retry fails. Marking them uncollectible still lets the client pay. The code voids
@@ -81,6 +82,7 @@ With a test client, Stripe's test cards and a test clock, check each of these in
 - a move up whose payment fails: which plan the client has afterwards, and what they are charged
 - a move down that is booked: the page shows the plan and the date. If it only says that a change is booked, the log says why
 - taking a booked move back
+- "Manage billing" shows no "Update plan", and card, invoices, cancelling and renewing work there. With a move booked, it does show it
 - buying in the trial: the payment page asks for the money that day
 - signing out while on Stripe's page, then coming back
 - a failed payment, then a paid one
