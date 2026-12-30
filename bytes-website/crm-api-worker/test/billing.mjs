@@ -15,7 +15,12 @@ const price = (plan, amount, over = {}) => ({
     id: `price_${plan}`, object: 'price', lookup_key: `bytesfx_${plan}_monthly`, unit_amount: amount, currency: 'usd', active: true,
     type: 'recurring', recurring: { interval: 'month', interval_count: 1 }, metadata: { plan }, livemode: true, ...over,
 });
-const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set(), deleted: new Set(), answers: new Map(), schedules: new Map(), invoices: new Map(), mails: [], mailDown: false, mailGate: null };
+const S = { calls: [], fail: null, before: null, gate: null, oldestFirst: false, live: true, customers: 0, subs: new Map(), sessions: new Map(), prices: {}, gone: new Set(), deleted: new Set(), answers: new Map(), schedules: new Map(), invoices: new Map(), mails: [], mailDown: false, mailGate: null, sets: new Map() };
+// The settings of Stripe's own page, as they are in the Dashboard. A change of plan is on
+S.sets.set('bpc_default', { id: 'bpc_default', object: 'billing_portal.configuration', active: true, is_default: true, metadata: {}, default_return_url: null, business_profile: { headline: 'BytesFX plans', privacy_policy_url: 'https://web.bytesfx.com/privacy-policy.html', terms_of_service_url: null },
+    login_page: { enabled: true, url: 'https://billing.stripe.com/p/login/x' }, features: { customer_update: { enabled: true, allowed_updates: ['email', 'address'] }, invoice_history: { enabled: true }, payment_method_update: { enabled: true, payment_method_configuration: null },
+        subscription_cancel: { enabled: true, mode: 'at_period_end', proration_behavior: 'none', cancellation_reason: { enabled: true, options: ['too_expensive', 'other'] } }, subscription_pause: { enabled: false },
+        subscription_update: { enabled: true, default_allowed_updates: ['price'], proration_behavior: 'always_invoice', products: [{ product: 'prod_1', prices: ['price_pro'] }] } } });
 const resetPrices = () => { S.prices = { starter: price('starter', 2900), pro: price('pro', 7900), business: price('business', 14900) }; };
 resetPrices();
 const sub = (id, customer, plan, status = 'active') => S.subs.set(id, {
@@ -116,6 +121,14 @@ const answer = async (url, init) => {
     }
     // Read apart from the subscription: a key that may not read it answers 403
     if (method === 'GET' && (m = path.match(/^\/subscription_schedules\/(\w+)$/))) return S.schedules.has(m[1]) ? J(S.schedules.get(m[1])) : J({ error: { type: 'invalid_request_error', message: 'no permission' } }, 403);
+    if (method === 'GET' && path === '/billing_portal/configurations') return J({ object: 'list', data: [...S.sets.values()].filter(s => s.active || u.searchParams.get('active') !== 'true'), has_more: false });
+    if (method === 'POST' && (m = path.match(/^\/billing_portal\/configurations(\/\w+)?$/))) {
+        const id = m[1]?.slice(1) || `bpc_${S.setNo = (S.setNo || 0) + 1}`;
+        if (m[1]) Object.assign(S.sets.get(id), { active: form.active !== 'false' });
+        else S.sets.set(id, { id, active: true, is_default: false, form, metadata: Object.fromEntries(Object.entries(form).filter(([k]) => k.startsWith('metadata[')).map(([k, v]) => [k.slice(9, -1), v])) });
+        return J(S.sets.get(id));
+    }
+    if (method === 'POST' && path === '/billing_portal/sessions' && form.configuration && !S.sets.get(form.configuration)?.active) return missing('configuration');
     if (method === 'POST' && path === '/billing_portal/sessions' && S.portal?.(form)) return J({ error: { type: 'invalid_request_error', message: 'not allowed here' } }, 400);
     if (method === 'POST' && path === '/billing_portal/sessions') return J({ id: 'bps_1', url: 'https://billing.stripe.com/p/session/x' });
     return missing('path');
@@ -1262,6 +1275,54 @@ await part('going to Stripe to change plan or cancel', async () => {
     ok('a client with no subscription has nothing to cancel: the plain page', st === 200 && !f[0][FLOW], st);
     let last; for (let i = 0; i < 25; i++) [last] = await portalFor('pg8');
     ok('Stripe\'s page is not opened without end', last === 429 && !S.calls.length, last);
+});
+await part('Stripe\'s own page doesn\'t change plans: ours shows first what a smaller one takes away', async () => {
+    const c = await joined('ps1'); sub('sub_ps1', c, 'pro'); await changed(c);
+    const own = () => [...S.sets.values()].filter(s => !s.is_default), forget = () => { for (const k of [...kv.keys()]) if (k.startsWith('portal_page:')) kv.delete(k); };
+    const sets = (method) => S.calls.filter(x => x.method === method && x.path.startsWith('/billing_portal/configurations')).length;
+    const again = () => { for (const k of [...kv.keys()]) if (k.startsWith('rl:portal:')) kv.delete(k); };
+    forget(); S.sets.forEach(s => { if (!s.is_default) S.sets.delete(s.id); });
+    let f; [st, j, f] = await portalFor('ps1'); const set = own()[0];
+    ok('"Manage billing" opens the page with settings of our own', st === 200 && !!j.url && f.length === 1 && own().length === 1 && f[0].configuration === set.id, st + JSON.stringify(f));
+    const F = set?.form || {};
+    ok('in which no plan can be changed', F['features[subscription_update][enabled]'] === 'false' && !Object.keys(F).some(k => /subscription_update|products/.test(k) && !k.endsWith('[enabled]')), JSON.stringify(F));
+    ok('and the rest is as in the Dashboard', JSON.stringify(Object.entries(F).filter(([k]) => !/metadata|subscription_update/.test(k)).sort()) === JSON.stringify(Object.entries({
+        'business_profile[headline]': 'BytesFX plans', 'business_profile[privacy_policy_url]': 'https://web.bytesfx.com/privacy-policy.html',
+        'features[customer_update][enabled]': 'true', 'features[customer_update][allowed_updates][0]': 'email', 'features[customer_update][allowed_updates][1]': 'address', 'features[invoice_history][enabled]': 'true', 'features[payment_method_update][enabled]': 'true',
+        'features[subscription_cancel][enabled]': 'true', 'features[subscription_cancel][mode]': 'at_period_end', 'features[subscription_cancel][proration_behavior]': 'none', 'features[subscription_cancel][cancellation_reason][enabled]': 'true',
+        'features[subscription_cancel][cancellation_reason][options][0]': 'too_expensive', 'features[subscription_cancel][cancellation_reason][options][1]': 'other', 'features[subscription_pause][enabled]': 'false',
+    }).sort()), JSON.stringify(F));
+    [st, , f] = await portalFor('ps1'); ok('they are made once', f[0].configuration === set.id && S.calls.length === 1, S.calls.length);
+    forget(); [st, , f] = await portalFor('ps1'); ok('and found again if we forgot them', f[0].configuration === set.id && own().length === 1 && sets('POST') === 0, own().length);
+    for (const plan of ['business', 'starter', 'free']) { [st, , f] = await portalFor('ps1', { plan }); ok(`our own button (${plan}) keeps the Dashboard's settings: Stripe needs the plan in them`, st === 200 && !!f[0][FLOW] && !f[0].configuration, JSON.stringify(f)); }
+    S.portal = form => !!form[FLOW]; [st, , f] = await portalFor('ps1', { plan: 'starter' }); S.portal = null;
+    ok('so does the plain page after such a button: they have seen the list', st === 200 && f.length === 2 && !f[1].configuration, JSON.stringify(f));
+    S.prices.starter.active = false; [st, , f] = await portalFor('ps1', { plan: 'starter' }); S.prices.starter.active = true;
+    ok('also if Stripe couldn\'t be asked for that move at all', st === 200 && f.length === 1 && !f[0][FLOW] && !f[0].configuration, JSON.stringify(f));
+    const s = S.subs.get('sub_ps1'); s.schedule = 'sub_sched_none'; await changed(c); [st, , f] = await portalFor('ps1');
+    ok('a booked move can only be taken back where plans can be changed', st === 200 && !f[0].configuration, JSON.stringify(f));
+    s.schedule = null; await changed(c); again();
+
+    // The Dashboard's settings change
+    S.calls.length = 0; await check(); ok('the daily check leaves them alone while nothing changed', sets('GET') === 1 && sets('POST') === 0, `${sets('GET')} ${sets('POST')}`);
+    S.sets.get('bpc_default').business_profile.headline = null; S.calls.length = 0; await check(); const newer = own().filter(x => x.active);
+    ok('and makes them again after a change', newer.length === 1 && newer[0].id !== set.id && !('business_profile[headline]' in newer[0].form) && !S.sets.get(set.id).active, JSON.stringify(own().map(x => [x.id, x.active])));
+    [st, , f] = await portalFor('ps1'); ok('the next one uses the new ones', st === 200 && f.length === 1 && f[0].configuration === newer[0].id, JSON.stringify(f));
+
+    // Whatever goes wrong with them, a client reaches their card and their bills
+    S.sets.delete(newer[0].id); [st, j, f] = await portalFor('ps1'); ok('gone from Stripe: the page opens as before', st === 200 && !!j.url && f.length === 2 && !f[1].configuration, st + JSON.stringify(f));
+    [st, , f] = await portalFor('ps1'); ok('and the next time they are made anew', st === 200 && f.length === 1 && !!f[0].configuration && f[0].configuration !== newer[0].id, JSON.stringify(f));
+    for (const [why, on] of [['refuses it', () => { S.refuse = x => x.path === '/billing_portal/configurations' && x.method === 'POST'; }], ['is down for it', () => { S.fail = x => x.path === '/billing_portal/configurations'; }], ['has no settings', () => { S.sets.get('bpc_default').active = false; }]]) {
+        forget(); S.sets.forEach(x => { if (!x.is_default) S.sets.delete(x.id); }); on(); again();
+        [st, j, f] = await portalFor('ps1'); const tries = S.calls.length; await portalFor('ps1');
+        ok(`Stripe ${why}: the page opens as before, and it isn't tried at every press`, st === 200 && f.length === 1 && !f[0].configuration && tries > 1 && S.calls.length === 1, `${st} ${tries} ${S.calls.length}`);
+        S.fail = S.refuse = null; S.sets.get('bpc_default').active = true;
+    }
+    S.refuse = x => x.path === '/billing_portal/configurations'; await check(); await check(); S.refuse = null;
+    S.fail = x => x.path === '/billing_portal/configurations'; await check(); S.fail = null;
+    ok('refused in the daily check: BytesFX is told once', db.prepare("SELECT COUNT(*) AS n FROM billing_notices WHERE key LIKE '%portal-page%'").get().n === 1, db.prepare("SELECT key FROM billing_notices WHERE key LIKE '%portal%'").all().length);
+    await check(); forget(); again(); S.gate = x => x.path === '/billing_portal/configurations' ? new Promise(r => setTimeout(r, 7000)) : undefined; const t0 = Date.now(); [st, , f] = await portalFor('ps1'); const took = Date.now() - t0; S.gate = null;
+    ok('a slow Stripe holds nobody up for long', st === 200 && !f[0].configuration && took < 5500, took);
 });
 
 // ── Other work on the same Stripe customer ──────────────────────────────────

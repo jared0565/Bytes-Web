@@ -2164,6 +2164,11 @@ async function reconcileBilling(env) {
     if (broken.length) await keepNotices(env, '', live, [{ ...problemNotice(live, '', 'daily', [], '', `The daily payment check ${stopped ? 'stopped early' : 'missed some clients'}`), ...(stopped && { key: `problem:${live}::daily:${dayOf(Date.now())}` }),
         lines: [stopped ? `The daily payment check stopped after ${looked} of ${results.length} clients, because Stripe or the Stripe key did not answer as it should.` : `The daily payment check could not finish ${broken.length} of ${results.length} clients, because of a fault on our side or a moment without an answer: ${broken.slice(0, 5).join(', ')}${broken.length > 5 ? ' and others' : ''}.`,
             'Their plans were left as they were. They are looked at again tomorrow.'] }]);
+    if (looked && !stopped) await ourPortalPage(env, live, true).catch(async err => {
+        console.error('[Billing check] The settings of Stripe\'s page:', err);
+        if (err instanceof StripeError && [400, 403, 404].includes(err.status)) await keepNotices(env, '', live, [problemNotice(live, '', 'portal-page', ['Stripe refused the settings that keep "Switch plan" off the page behind "Manage billing". Until that is put right, clients can move to a smaller plan there without first seeing what they lose.',
+            'Check that the Stripe key may write "Customer portal", and that the customer portal\'s settings are saved in Stripe.'], '', 'Stripe\'s page shows "Switch plan"')]);
+    });
     // Those sent are only kept so that the same thing is not told twice, and no key comes back after this long
     await ensureNotices(env);
     await env.DB.prepare('DELETE FROM billing_notices WHERE sent_at > 0 AND ts < ?').bind(Date.now() - 60 * DAY_MS).run();
@@ -2457,6 +2462,51 @@ async function portalFlow(env, row, planId) {
     return flow('subscription_update_confirm', { [`${item}[id]`]: items[0].id, [`${item}[price]`]: price, [`${item}[quantity]`]: '1' });
 }
 
+// The settings of Stripe's page for "Manage billing": those of the Dashboard, without the change of plan. Stripe can't show
+// there what a smaller plan takes away, and our own page does. The buttons for one move keep the Dashboard's settings: Stripe
+// only opens them for a plan that is in the settings
+const OUR_PAGE = 'no-plan-change';
+function pageWithoutMoves(from) {
+    const form = {}, features = from.features || {};
+    const put = (name, v) => {
+        if (v == null || v === '') return;
+        if (typeof v === 'object') for (const [k, x] of Object.entries(v)) put(`${name}[${k}]`, x);
+        else form[name] = String(v);
+    };
+    const { headline, privacy_policy_url, terms_of_service_url } = from.business_profile || {};
+    put('business_profile', { headline, privacy_policy_url, terms_of_service_url });
+    put('default_return_url', from.default_return_url);
+    for (const [name, what] of Object.entries({ customer_update: ['allowed_updates'], invoice_history: [], payment_method_update: ['payment_method_configuration'], subscription_cancel: ['mode', 'proration_behavior', 'cancellation_reason'] })) {
+        const f = features[name], on = !!f?.enabled;
+        put(`features[${name}]`, { enabled: on, ...(on && Object.fromEntries(what.map(k => [k, f[k]]))) });
+    }
+    if (features.subscription_pause) put('features[subscription_pause]', { enabled: false }); // the site knows no paused plan
+    put('features[subscription_update]', { enabled: false });
+    return form;
+}
+// Their id in Stripe. Made when they are first needed, and made again when the Dashboard's have changed (the daily check)
+async function ourPortalPage(env, live, look = false) {
+    const store = env.OAUTH_TOKENS, kept = `portal_page:${live}`;
+    const id = look ? null : await store.get(kept);
+    if (id) return id === 'none' ? '' : id;
+    try {
+        const all = (await stripe(env, 'GET', '/billing_portal/configurations', { active: 'true', limit: '100' })).data || [];
+        const from = all.find(s => s.is_default), ours = all.filter(s => s.metadata?.bytesfx_page === OUR_PAGE);
+        if (!from) throw new Error('No settings for the customer portal in Stripe');
+        const form = pageWithoutMoves(from), hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(form)));
+        const copy = [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('');
+        const page = ours.find(s => s.metadata.copy_of === copy)
+            || await stripe(env, 'POST', '/billing_portal/configurations', { ...form, 'metadata[bytesfx_page]': OUR_PAGE, 'metadata[copy_of]': copy });
+        await store.put(kept, page.id);
+        for (const old of ours) if (old.id !== page.id) await stripe(env, 'POST', `/billing_portal/configurations/${old.id}`, { active: 'false' }).catch(err => console.warn('[Billing] Old settings of Stripe\'s page stay:', err));
+        return page.id;
+    } catch (err) {
+        // The page then opens with the Dashboard's settings. Not tried again at every press
+        if (!look) await store.put(kept, 'none', { expirationTtl: 3600 });
+        throw err;
+    }
+}
+
 // POST /api/billing/portal — { plan } or nothing. The address of Stripe's page for changing card or plan, invoices
 // and cancelling. It works while new payments are switched off: a subscriber can always leave.
 app.post('/api/billing/portal', requireAuth, async (c) => {
@@ -2499,6 +2549,23 @@ app.post('/api/billing/portal', requireAuth, async (c) => {
             console.error('[Billing] A move could not be prepared:', clientId, plan, err);
             return null;
         });
+        // A booked move is taken back on Stripe's page, where plans can be changed
+        if (!flow && front && row.next_plan == null) {
+            const slow = new Promise(r => setTimeout(r, 4000, ''));
+            const making = ourPortalPage(env, row.live).catch(err => { console.error('[Billing] Stripe\'s page opens with a change of plan on it:', err); return ''; });
+            c.executionCtx.waitUntil(making);
+            const page = await Promise.race([making, slow]);
+            if (page) {
+                try { return c.json({ url: await open({ configuration: page }) }); }
+                catch (err) {
+                    if (![400, 404].includes(err.status)) throw err;
+                    const url = await open(); // if this fails too, the settings weren't at fault
+                    console.error('[Billing] Stripe would not use our settings for its page:', err);
+                    await env.OAUTH_TOKENS.delete(`portal_page:${row.live}`);
+                    return c.json({ url });
+                }
+            }
+        }
         if (!flow) return c.json({ url: await open() });
         // 400: Stripe's settings don't allow that page. The front page is always there
         try { return c.json({ url: await open(flow) }); }
