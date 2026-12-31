@@ -23,7 +23,7 @@ function questions(data) {
       'Yes. Tell us what you would like and the team will reply within 24 hours to change or cancel it. If you cancel, your chatbot carries on with the Free plan.'],
     ["How is my visitors' data handled?",
       ['Chats and leads are kept for your account and shown in your dashboard. Our privacy policy explains what is kept and why, and anyone can ask for their data to be deleted.',
-        'Chats and leads are kept for your account and shown in your dashboard. Our <a href="/privacy-policy.html">privacy policy</a> explains what is kept and why, and anyone can <a href="/data-deletion.html">ask for their data to be deleted</a>.']],
+        'Chats and leads are kept for your account and shown in your dashboard. Our <a href="/privacy-policy">privacy policy</a> explains what is kept and why, and anyone can <a href="/data-deletion">ask for their data to be deleted</a>.']],
   ].map(([q, a]) => ({ q, text: Array.isArray(a) ? a[0] : a, html: Array.isArray(a) ? a[1] : a }));
 }
 
