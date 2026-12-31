@@ -39,7 +39,7 @@ export function auditNotFound({
       if (!value.startsWith('/')) continue;
       const pathname = decodeURIComponent(new URL(value, 'https://web.bytesfx.com').pathname);
       const local = pathname.endsWith('/') ? pathname.slice(1) + 'index.html' : pathname.slice(1);
-      check(exists(local), '404.html links to a missing path: ' + pathname);
+      check(exists(local) || exists(local + '.html'), '404.html links to a missing path: ' + pathname); // served: x.html at /x
     }
     for (const m of html.matchAll(/<script[^>]+src="([^"]+)"/g)) check(m[1].startsWith('/'), '404.html loads an outside script: ' + m[1]);
   }

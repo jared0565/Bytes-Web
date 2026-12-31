@@ -151,7 +151,7 @@
     '<div class="bc-text">' +
       '<h2 id="bc-title">Your privacy, your call</h2>' +
       '<p id="bc-desc">We use cookies to keep the site working and, with your OK, to measure what helps and show you relevant offers. ' +
-      '<a href="/cookie-policy.html">Cookie policy</a></p>' +
+      '<a href="/cookie-policy">Cookie policy</a></p>' +
     '</div>' +
     '<div class="bc-row">' +
       '<button type="button" class="bc-btn" data-act="reject">Reject all</button>' +

@@ -44,7 +44,7 @@ export function auditShowcase({read=defaultRead,exists=defaultExists,bytes=defau
    const u=new URL(m[1],'https://web.bytesfx.com');
    const pathname=decodeURIComponent(u.pathname);
    const local=pathname.endsWith('/')?pathname.slice(1)+'index.html':pathname.slice(1);
-   check(exists(local),route+': broken local path '+pathname);
+   check(exists(local)||exists(local+'.html'),route+': broken local path '+pathname); // Cloudflare serves x.html at /x
   }
   for(const m of html.matchAll(/<img\b[^>]*src="(\/projects\/[^"]+)"[^>]*>/g)){
    const tag=m[0];

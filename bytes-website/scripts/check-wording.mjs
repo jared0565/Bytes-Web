@@ -25,7 +25,7 @@ const form = text(formLines.join(' '));
 const says = (where, copy, sentence) => check(copy.includes(sentence), `${where} does not say "${sentence}"`);
 const POLICY = 'Our Privacy Policy explains how we use your information.';
 says('the contact form', form, `${POLICY} We don't sell it.`);
-check(formLines.every(l => l.includes('href="/privacy-policy.html"')), 'the contact form does not link the Privacy Policy');
+check(formLines.every(l => l.includes('href="/privacy-policy"')), 'the contact form does not link the Privacy Policy');
 says('the sign-up page', page('onboarding/index.html'), `By continuing you agree to our Terms. ${POLICY}`);
 says('the terms', page('terms-of-service.html'), 'Our Privacy Policy explains how we use personal information.');
 
@@ -79,7 +79,7 @@ for (const p of ['index.html', 'ai-chatbot/index.html']) {
     const f = join(dist, p), html = existsSync(f) ? read(f) : '';
     const note = html.match(/<p id="chatAiNote"[^>]*>([\s\S]*?)<\/p>/);
     check(note && !/^<p[^>]*\s(hidden|style|aria-hidden)\b/.test(note[0]), `the note on ${p} is hidden, or has a style of its own`);
-    check(note && text(note[1]) === `${AI_NOTE} How we use your information` && note[1].includes('href="/privacy-policy.html"'), `the chat on ${p} does not say "${AI_NOTE}" with a link to the policy`);
+    check(note && text(note[1]) === `${AI_NOTE} How we use your information` && note[1].includes('href="/privacy-policy"'), `the chat on ${p} does not say "${AI_NOTE}" with a link to the policy`);
     check(note && html.indexOf(note[0]) < html.indexOf('id="chat-messages"'), `the note on ${p} is not above the messages`);
 }
 const widget = join(dist, 'widget.js');
